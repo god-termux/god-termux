@@ -62,6 +62,32 @@ final class TermuxInstaller {
     private static final String LOG_TAG = "TermuxInstaller";
 
     /** Performs bootstrap setup if necessary. */
+    private static ProgressDialog sWaitDialog; private static int sWaitTries, sFilesTries;
+    private static final android.os.Handler sWaitHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+
+    /** true only when the prefix really does not exist (ENOENT); any other stat error (EACCES while data is being relabelled) means "exists, not readable now" */
+    private static boolean isPrefixAbsent() {
+        try { android.system.Os.stat(TERMUX_PREFIX_DIR_PATH); return false; }
+        catch (android.system.ErrnoException e) { return e.errno == android.system.OsConstants.ENOENT; }
+    }
+
+    private static void waitForPrefix(final Activity activity, final Runnable whenDone) {
+        if (sWaitDialog == null) { sWaitTries = 0; sWaitDialog = ProgressDialog.show(activity, null, "Система обновляет доступ к данным Termux после установки. Подождите, bootstrap не переустанавливается.", true, false); }
+        if (++sWaitTries > 150) {
+            try { sWaitDialog.dismiss(); } catch (Throwable ignored) {}
+            sWaitDialog = null;
+            MessageDialogUtils.showMessage(activity, activity.getString(R.string.bootstrap_error_title),
+                "Каталог " + TERMUX_PREFIX_DIR_PATH + " не читается уже 5 минут. Данные не тронуты. Закройте Termux и откройте снова или перезагрузите телефон.", null);
+            return;
+        }
+        sWaitHandler.postDelayed(new Runnable() { @Override public void run() {
+            if (FileUtils.directoryFileExists(TERMUX_PREFIX_DIR_PATH, true) || isPrefixAbsent()) {
+                try { sWaitDialog.dismiss(); } catch (Throwable ignored) {}
+                sWaitDialog = null; setupBootstrapIfNeeded(activity, whenDone);
+            } else waitForPrefix(activity, whenDone);
+        } }, 2000);
+    }
+
     static void setupBootstrapIfNeeded(final Activity activity, final Runnable whenDone) {
         String bootstrapErrorMessage;
         Error filesDirectoryAccessibleError;
@@ -85,7 +111,17 @@ final class TermuxInstaller {
             return;
         }
 
+        if (isFilesDirectoryAccessible) sFilesTries = 0;
+        if (!isFilesDirectoryAccessible && sFilesTries++ < 150) {   // right after an update the system relabels app data; wait up to 5 minutes before complaining
+            if (sWaitDialog == null) sWaitDialog = ProgressDialog.show(activity, null, "Система обновляет доступ к данным Termux после установки. Подождите.", true, false);
+            sWaitHandler.postDelayed(new Runnable() { @Override public void run() {
+                try { sWaitDialog.dismiss(); } catch (Throwable ignored) {}
+                sWaitDialog = null; setupBootstrapIfNeeded(activity, whenDone);
+            } }, 2000);
+            return;
+        }
         if (!isFilesDirectoryAccessible) {
+            sFilesTries = 0;
             bootstrapErrorMessage = Error.getMinimalErrorString(filesDirectoryAccessibleError);
             //noinspection SdCardPath
             if (PackageUtils.isAppInstalledOnExternalStorage(activity) &&
@@ -99,6 +135,12 @@ final class TermuxInstaller {
             MessageDialogUtils.showMessage(activity,
                 activity.getString(R.string.bootstrap_error_title),
                 bootstrapErrorMessage, null);
+            return;
+        }
+
+        // Right after an update the system relabels the app data for a while and the prefix may be unreadable: it is NOT missing, so never reinstall the bootstrap over it, wait instead.
+        if (!FileUtils.directoryFileExists(TERMUX_PREFIX_DIR_PATH, true) && !isPrefixAbsent()) {
+            waitForPrefix(activity, whenDone);
             return;
         }
 

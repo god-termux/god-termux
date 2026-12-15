@@ -23,10 +23,19 @@ public final class MacroStore {
         load();
     }
 
+    private long mtime;
+
     public Macro find(String id) { for (Macro m : macros) if (m.id.equals(id)) return m; return null; }
+
+    /** Re-reads the file if another store instance (terminal / Wayland panel) changed it. */
+    public boolean reloadIfChanged() {
+        if (file.lastModified() != mtime) { load(); return true; }
+        return false;
+    }
 
     private void load() {
         macros.clear(); snippets.clear();
+        mtime = file.lastModified();
         if (!file.exists()) { seed(); save(); return; }
         try (FileInputStream in = new FileInputStream(file)) {
             ByteArrayOutputStream o = new ByteArrayOutputStream(); byte[] b = new byte[4096]; int n;
@@ -46,6 +55,7 @@ public final class MacroStore {
             JSONArray a = new JSONArray(); for (Macro m : macros) a.put(m.toJson());
             JSONArray sn = new JSONArray(); for (Snippet s : snippets) sn.put(new JSONObject().put("name", s.name).put("text", s.text).put("enter", s.enter));
             try (FileWriter w = new FileWriter(file)) { w.write(new JSONObject().put("macros", a).put("snippets", sn).toString(2)); }
+            mtime = file.lastModified();
         } catch (Throwable ignored) {}
     }
 

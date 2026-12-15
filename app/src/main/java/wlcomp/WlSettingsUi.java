@@ -60,6 +60,9 @@ final class WlSettingsUi {
         choice("Масштаб интерфейса", new String[] {"Авто", "1×", "2×", "3×"}, p.uiScale, new IntSet() { public void set(int v) { p.uiScale = v; changed(false); } }, "Размер элементов программ (целое число раз)");
         choice("Ориентация", new String[] {"Авто", "Альбомная", "Портретная"}, p.orient, new IntSet() { public void set(int v) { p.orient = v; changed(false); } }, null);
         toggle("Полный экран", "Скрыть строку состояния и кнопки навигации", p.fullscreen, new BoolSet() { public void set(boolean v) { p.fullscreen = v; changed(false); } });
+        { final int[] ev = {-1, 0, 8, 16, 24, 32}; int sel = 0; for (int i = 0; i < ev.length; i++) if (ev[i] == p.edgePad) sel = i;
+          choice("Отступ от краёв экрана", new String[] {"Авто (по скруглению экрана)", "Нет", "8 dp", "16 dp", "24 dp", "32 dp"}, sel, new IntSet() { public void set(int v) { p.edgePad = ev[v]; changed(false); } },
+              "Чтобы кнопки и картинка не обрезались скруглёнными углами"); }
         toggle("Под вырез камеры", "Использовать область вокруг выреза", p.cutout, new BoolSet() { public void set(boolean v) { p.cutout = v; changed(false); } });
         toggle("Не выключать экран", null, p.keepOn, new BoolSet() { public void set(boolean v) { p.keepOn = v; changed(false); } });
 
@@ -82,19 +85,26 @@ final class WlSettingsUi {
             toggle("Тап = клик", "Два пальца — правый клик", p.tapClick, new BoolSet() { public void set(boolean v) { p.tapClick = v; ptr(false); } });
             toggle("Тап и тяни", "Касание и сразу движение = перетаскивание", p.tapDrag, new BoolSet() { public void set(boolean v) { p.tapDrag = v; ptr(false); } });
             choice("Долгое нажатие", new String[] {"Удерживать левую кнопку", "Правый клик", "Ничего"}, p.longMode, new IntSet() { public void set(int v) { p.longMode = v; ptr(false); } }, null);
-            toggle("Кнопки ЛКМ / ПКМ", "Две экранные кнопки внизу (можно зажимать)", p.padButtons, new BoolSet() { public void set(boolean v) { p.padButtons = v; ptr(false); } });
+            toggle("Кнопки ЛКМ / СКМ / ПКМ и прокрутка", "Экранные кнопки внизу: ЛКМ (долгое нажатие — зажать для перетаскивания), СКМ, ПКМ, ▲ ▼ (можно зажимать)", p.padButtons, new BoolSet() { public void set(boolean v) { p.padButtons = v; ptr(false); } });
             slider10("Размер курсора", 0.6f, 2.5f, p.curSize, new FloatSet() { public void set(float v) { p.curSize = v; ptr(false); } });
         }
         choice("Источник указателя", new String[] {"Касания и мышь (авто)", "Только касания", "Только физическая мышь"}, p.mouseMode, new IntSet() { public void set(int v) { p.mouseMode = v; ptr(false); } },
             "Физическая мышь: движение, кнопки (левая, правая, средняя) и колесо. Родной курсор Android над окном скрыт, курсор рисует композитор. В режиме «только мышь» касания по картинке игнорируются (кнопка меню остаётся)");
+        toggle("Щипок — увеличение", "Два пальца: свести/развести — масштаб картинки, сдвиг двумя пальцами — панорама. Плашка «×N ✕» сверху сбрасывает масштаб", p.pinch, new BoolSet() { public void set(boolean v) { p.pinch = v; ptr(false); } });
+        toggle("Двойной тап — увеличение", "Конфликтует с двойным кликом (прямое касание) и «тап и тяни» (тачпад), поэтому по умолчанию выключено", p.dblZoom, new BoolSet() { public void set(boolean v) { p.dblZoom = v; ptr(false); } });
+        toggle("Следовать за курсором при увеличении", "Тачпад: картинка сдвигается, когда курсор подходит к краю экрана", p.zoomFollow, new BoolSet() { public void set(boolean v) { p.zoomFollow = v; ptr(false); } });
+        toggle("Лупа у курсора", "Круг с увеличенной областью над пальцем или курсором", p.lens, new BoolSet() { public void set(boolean v) { p.lens = v; ptr(true); } });
+        if (p.lens) slider10("Увеличение лупы", 1.5f, 4f, p.lensZoom, new FloatSet() { public void set(float v) { p.lensZoom = v; ptr(false); } });
         slider10("Скорость прокрутки", 0.3f, 4f, p.scrollSpeed, new FloatSet() { public void set(float v) { p.scrollSpeed = v; ptr(false); } });
         toggle("Обратная прокрутка", null, p.invScroll, new BoolSet() { public void set(boolean v) { p.invScroll = v; ptr(false); } });
 
         section("Клавиатура и интерфейс");
-        toggle("Панель клавиш", "Esc, Tab, Ctrl, Alt и стрелки над клавиатурой", p.keybar, new BoolSet() { public void set(boolean v) { p.keybar = v; host.applyChrome(); p.save(); } });
-        toggle("Плавающая кнопка меню", "Если выключить — меню открывается тремя пальцами или из уведомления", p.menuBtn, new BoolSet() { public void set(boolean v) { p.menuBtn = v; host.applyChrome(); p.save(); } });
-        TextView reset = ui.button("Сбросить положение кнопки меню", false, new Runnable() { public void run() { p.menuX = p.menuY = -1; host.applyChrome(); p.save(); } });
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2); lp.setMargins(ui.dp(16), ui.dp(8), ui.dp(16), 0); list.addView(reset, lp);
+        toggle("Панель клавиш", "Esc, Tab, Ctrl/Alt/Shift/Super (тап — на одну клавишу, ещё тап — блокировка), стрелки", p.keybar, new BoolSet() { public void set(boolean v) { p.keybar = v; host.applyChrome(); p.save(); } });
+        toggle("Панель клавиш всегда на экране", "Показывать и без экранной клавиатуры (с физической клавиатурой или мышью)", p.keybarPinned, new BoolSet() { public void set(boolean v) { p.keybarPinned = v; host.applyChrome(); p.save(); } });
+        toggle("Панель не перекрывает картинку", "Картинка сжимается над панелью клавиш и кнопок. Выключите, чтобы панель лежала поверх картинки", p.barPush, new BoolSet() { public void set(boolean v) { p.barPush = v; host.applyChrome(); p.save(); } });
+        toggle("Дополнительные ряды клавиш", "F1–F12, Home/End/PgUp/PgDn/Ins/Del/PrtSc/Menu и символы | ~ ` \\ { } [ ] и др.", p.allRows, new BoolSet() { public void set(boolean v) { p.allRows = v; host.applyChrome(); p.save(); } });
+        toggle("Панель макросов", "Те же кнопки, что в терминале Termux (файл ~/.termux/god-macros.json); правки видны в обоих местах", p.macroBar, new BoolSet() { public void set(boolean v) { p.macroBar = v; host.applyChrome(); p.save(); } });
+        toggle("Боковая панель быстрых кнопок", "Иконки справа: меню, клавиатура, панель клавиш, макросы, лупа, зум, режим касаний. Если выключить — меню открывается тремя пальцами", p.menuBtn, new BoolSet() { public void set(boolean v) { p.menuBtn = v; host.applyChrome(); p.save(); } });
     }
 
     private void changed(boolean rebuild) { p.save(); host.applyDisplay(); if (rebuild) fill(); else fill(); }

@@ -18,6 +18,8 @@ final class WlPrefs {
     float sens = 1f, scrollSpeed = 1f, curSize = 1f; boolean accel = true, invScroll, tapClick = true, tapDrag = true, padButtons = true; int longMode;   // 0 hold LMB, 1 right click, 2 nothing
     // keyboard / chrome
     boolean keybar = true, menuBtn = true; float menuX = -1, menuY = -1;
+    int edgePad = -1;   // dp kept free at the screen edges (rounded corners); -1 = from the corner radius reported by the system
+    boolean keybarPinned = true, barPush = true, allRows = false, macroBar, pinch = true, dblZoom, lens, zoomFollow = true; float lensZoom = 2f;
     // render: 0 platform GLES driver, 1 ANGLE (read by the native render loop from flag files in ~/.termux when the compositor starts)
     int render; boolean bench;
     int fps;           // requested display refresh rate in Hz, 0 = system default
@@ -37,13 +39,17 @@ final class WlPrefs {
         tapClick = sp.getBoolean("tap", true); tapDrag = sp.getBoolean("tapdrag", true); padButtons = sp.getBoolean("btns", true); longMode = sp.getInt("long", 0);
         fps = sp.getInt("fps", 0); pipeline = sp.getBoolean("pipeline", true); flag("wl-pipeline", pipeline);
         keybar = sp.getBoolean("keybar", true); menuBtn = sp.getBoolean("menuBtn", true); menuX = sp.getFloat("menuX", -1); menuY = sp.getFloat("menuY", -1);
+        edgePad = sp.getInt("edgePad", -1); keybarPinned = sp.getBoolean("keybarPin", true); barPush = sp.getBoolean("barPush", true); allRows = sp.getBoolean("keybarRows", false); macroBar = sp.getBoolean("macroBar", false); pinch = sp.getBoolean("pinch", true);
+        dblZoom = sp.getBoolean("dblZoom", false); lens = sp.getBoolean("lens", false); lensZoom = sp.getFloat("lensZoom", 2f); zoomFollow = sp.getBoolean("zoomFollow", true);
     }
     void save() {
         sp.edit().putInt("resMode", resMode).putInt("resPct", resPct).putInt("resW", resW).putInt("resH", resH).putInt("fit", fit).putInt("uiScale", uiScale).putInt("orient", orient)
             .putBoolean("full", fullscreen).putBoolean("keepOn", keepOn).putBoolean("cutout", cutout).putInt("touchMode", touchMode)
             .putFloat("sens", sens).putFloat("scroll", scrollSpeed).putFloat("cur", curSize).putBoolean("accel", accel).putBoolean("inv", invScroll).putBoolean("tap", tapClick)
             .putBoolean("tapdrag", tapDrag).putBoolean("btns", padButtons).putInt("long", longMode).putBoolean("keybar", keybar).putBoolean("menuBtn", menuBtn)
-            .putFloat("menuX", menuX).putFloat("menuY", menuY).putInt("render", render).putBoolean("bench", bench).putBoolean("pipeline", pipeline).putInt("fps", fps).putInt("kbMode", kbMode).putInt("mouseMode", mouseMode).apply();
+            .putFloat("menuX", menuX).putFloat("menuY", menuY).putInt("render", render).putBoolean("bench", bench).putBoolean("pipeline", pipeline).putInt("fps", fps).putInt("kbMode", kbMode).putInt("mouseMode", mouseMode)
+            .putInt("edgePad", edgePad).putBoolean("keybarPin", keybarPinned).putBoolean("barPush", barPush).putBoolean("keybarRows", allRows).putBoolean("macroBar", macroBar).putBoolean("pinch", pinch).putBoolean("dblZoom", dblZoom)
+            .putBoolean("lens", lens).putFloat("lensZoom", lensZoom).putBoolean("zoomFollow", zoomFollow).apply();
         flag("wl-angle", render == 1); flag("wl-bench", bench); flag("wl-pipeline", pipeline);
     }
     /** The native loop looks for these files when it starts (home/.termux inside the app's files dir = Termux $HOME/.termux). */

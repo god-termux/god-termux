@@ -15,7 +15,7 @@ import java.util.List;
 
 /** Bottom toolbar page with user buttons (macros) and the dialogs to create/edit them. */
 public final class MacroPanel {
-    private final TermuxActivity act; private final Ui ui; private final MacroStore store;
+    private final android.app.Activity act; private final MacroRunner.Sink sink; private final boolean wide; private final Ui ui; private final MacroStore store;
     private LinearLayout strip;
     private boolean editMode;
     private final java.util.Map<String, java.util.concurrent.atomic.AtomicBoolean> loops = new java.util.HashMap<>();
@@ -24,7 +24,13 @@ public final class MacroPanel {
 
     private interface Cb<T> { void ok(T v); }
 
-    public MacroPanel(TermuxActivity a) { act = a; ui = new Ui(a); store = new MacroStore(a); }
+    public MacroPanel(TermuxActivity a) { this(a, new MacroRunner.TermuxSink(a), false); }
+
+    /** extraKeys = offer Super / PrtSc / Menu in the editors (only for a sink that can deliver them, i.e. Wayland). */
+    public MacroPanel(android.app.Activity a, MacroRunner.Sink s, boolean extraKeys) { act = a; sink = s; wide = extraKeys; ui = new Ui(a); store = new MacroStore(a); }
+
+    /** Picks up changes made through another panel instance (terminal <-> Wayland). */
+    public void reload() { if (strip != null && store.reloadIfChanged()) refresh(); }
 
     // ---- the bar: 2 rows, scrolls sideways; first column = "+" and edit-mode toggle ------------------------------------------
     public View createBar() {
@@ -49,7 +55,8 @@ public final class MacroPanel {
     private void paint(TextView t, boolean active) {
         android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable();
         g.setCornerRadius(ui.dp(14));
-        g.setColor(active ? ui.accent : androidx.core.content.ContextCompat.getColor(act, com.termux.shared.R.color.god_surface2));
+        int base; try { base = androidx.core.content.ContextCompat.getColor(act, com.termux.shared.R.color.god_surface2); } catch (Throwable e) { base = 0xFF2A2D34; }
+        g.setColor(active ? ui.accent : base);
         t.setBackground(g); t.setTextColor(active ? (ui.dark ? 0xFF0B1220 : 0xFFFFFFFF) : ui.text);
     }
 
@@ -80,7 +87,7 @@ public final class MacroPanel {
             boolean holding; long lastTap; java.util.concurrent.atomic.AtomicBoolean holdFlag;
             final Runnable holdStart = new Runnable() { @Override public void run() {
                 holding = true; holdFlag = new java.util.concurrent.atomic.AtomicBoolean(true); paint(b, true);
-                MacroRunner.runLoop(act, m, store, holdFlag, 120); } };
+                MacroRunner.runLoop(sink, m, store, holdFlag, 120); } };
             @Override public boolean onTouch(View v, MotionEvent e) {
                 switch (e.getAction()) {
                     case MotionEvent.ACTION_DOWN:
@@ -97,16 +104,18 @@ public final class MacroPanel {
                         long now = android.os.SystemClock.uptimeMillis();
                         if (now - lastTap <= DOUBLE_TAP_MS) {                                                     // double tap = loop
                             lastTap = 0; loop = new java.util.concurrent.atomic.AtomicBoolean(true); loops.put(m.id, loop); paint(b, true);
-                            MacroRunner.runLoop(act, m, store, loop, 250); return true;
+                            MacroRunner.runLoop(sink, m, store, loop, 250); return true;
                         }
-                        lastTap = now; MacroRunner.run(act, m, store); return true;
+                        lastTap = now; MacroRunner.run(sink, m, store); return true;
                     default: return true;
                 }
             } });
         return b;
     }
 
-    private void options(final Macro m) {
+    private void options(Macro stale) {
+        if (store.reloadIfChanged()) refresh();
+        final Macro m = store.find(stale.id); if (m == null) return;
         new AlertDialog.Builder(act).setTitle(m.label).setItems(new String[]{"Изменить", "Дублировать", "Выше", "Ниже", "Удалить"}, new DialogInterface.OnClickListener() {
             @Override public void onClick(DialogInterface d, int w) {
                 int i = store.macros.indexOf(m);
@@ -125,6 +134,7 @@ public final class MacroPanel {
     }
 
     private void edit(final Macro existing) {
+        if (store.reloadIfChanged()) refresh();
         final boolean isNew = existing == null;
         final Macro m = isNew ? Macro.of("Новая кнопка") : existing.copy();
         if (!isNew) m.id = existing.id;
@@ -145,11 +155,11 @@ public final class MacroPanel {
         final AlertDialog d = new AlertDialog.Builder(act).setTitle(isNew ? "Новая кнопка" : "Изменить кнопку").setView(sv)
             .setPositiveButton("Сохранить", new DialogInterface.OnClickListener() { @Override public void onClick(DialogInterface di, int w) {
                 sync.run();
-                if (isNew) store.macros.add(m); else { int i = store.macros.indexOf(existing); if (i >= 0) store.macros.set(i, m); else store.macros.add(m); }
+                if (isNew) store.macros.add(m); else { int i = store.macros.indexOf(store.find(existing.id)); if (i >= 0) store.macros.set(i, m); else store.macros.add(m); }
                 store.save(); refresh(); } })
             .setNegativeButton("Отмена", null).setNeutralButton("Проверить", null).create();
         d.show();
-        d.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(new View.OnClickListener() { @Override public void onClick(View x) { sync.run(); MacroRunner.run(act, m, store); } });
+        d.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(new View.OnClickListener() { @Override public void onClick(View x) { sync.run(); MacroRunner.run(sink, m, store); } });
     }
 
     private void renderSteps(final Macro m, final LinearLayout box) {
@@ -192,7 +202,8 @@ public final class MacroPanel {
     }
 
     private void pickKey(final Cb<String> cb) {
-        final String[] names = MacroRunner.KEYS.keySet().toArray(new String[0]);
+        List<String> all = new ArrayList<>(MacroRunner.KEYS.keySet()); if (wide) all.addAll(MacroRunner.EXTRA_KEYS.keySet());
+        final String[] names = all.toArray(new String[0]);
         new AlertDialog.Builder(act).setTitle("Клавиша").setItems(names, new DialogInterface.OnClickListener() { @Override public void onClick(DialogInterface d, int w) { cb.ok(names[w]); } }).show();
     }
 
@@ -204,12 +215,13 @@ public final class MacroPanel {
 
     private void pickCombo(final Cb<Macro.Step> done) {
         LinearLayout v = new LinearLayout(act); v.setOrientation(LinearLayout.VERTICAL); v.setPadding(ui.dp(22), ui.dp(8), ui.dp(22), 0);
-        final CheckBox c1 = new CheckBox(act), c2 = new CheckBox(act), c3 = new CheckBox(act);
-        c1.setText("Ctrl"); c2.setText("Alt"); c3.setText("Shift"); c1.setChecked(true); v.addView(c1); v.addView(c2); v.addView(c3);
+        final CheckBox c1 = new CheckBox(act), c2 = new CheckBox(act), c3 = new CheckBox(act), c4 = new CheckBox(act);
+        c1.setText("Ctrl"); c2.setText("Alt"); c3.setText("Shift"); c4.setText("Super"); c1.setChecked(true); v.addView(c1); v.addView(c2); v.addView(c3);
+        if (wide) v.addView(c4);
         new AlertDialog.Builder(act).setTitle("Модификаторы").setView(v).setNegativeButton("Отмена", null)
             .setPositiveButton("Дальше: клавиша", new DialogInterface.OnClickListener() { @Override public void onClick(DialogInterface d, int w) {
                 final StringBuilder mods = new StringBuilder();
-                if (c1.isChecked()) mods.append("CTRL+"); if (c2.isChecked()) mods.append("ALT+"); if (c3.isChecked()) mods.append("SHIFT+");
+                if (c1.isChecked()) mods.append("CTRL+"); if (c2.isChecked()) mods.append("ALT+"); if (c3.isChecked()) mods.append("SHIFT+"); if (wide && c4.isChecked()) mods.append("SUPER+");
                 if (mods.length() > 0) mods.setLength(mods.length() - 1);
                 pickKey(new Cb<String>() { @Override public void ok(String k) { done.ok(Macro.Step.combo(mods.toString(), k)); } });
             } }).show();
