@@ -1,0 +1,212 @@
+//! Векторные иконки интерфейса, отрисованные через GPUI `PathBuilder`.
+
+use gpui::{
+    canvas, point, px, Bounds, FillOptions, FillRule, Hsla, IntoElement, PathBuilder, PathStyle,
+    Pixels, Styled as _,
+};
+
+/// Вспомогательный рисовальщик для точного переноса SVG-путей в `24x24` viewport.
+struct SvgPen<'a> {
+    builder: &'a mut PathBuilder,
+    ox: f32,
+    oy: f32,
+    scale: f32,
+    cx: f32,
+    cy: f32,
+    last_cp2: Option<(f32, f32)>,
+}
+
+impl<'a> SvgPen<'a> {
+    fn new(builder: &'a mut PathBuilder, bounds: Bounds<Pixels>) -> Option<Self> {
+        let bw = bounds.size.width.as_f32();
+        let bh = bounds.size.height.as_f32();
+        let min_side = bw.min(bh);
+        if min_side <= 0.5 {
+            return None;
+        }
+        let scale = min_side / 24.0;
+        let ox = bounds.origin.x.as_f32() + (bw - 24.0 * scale) * 0.5;
+        let oy = bounds.origin.y.as_f32() + (bh - 24.0 * scale) * 0.5;
+        Some(Self {
+            builder,
+            ox,
+            oy,
+            scale,
+            cx: 0.0,
+            cy: 0.0,
+            last_cp2: None,
+        })
+    }
+
+    #[inline]
+    fn pt(&self, x: f32, y: f32) -> gpui::Point<Pixels> {
+        point(px(self.ox + x * self.scale), px(self.oy + y * self.scale))
+    }
+
+    fn m_abs(&mut self, x: f32, y: f32) {
+        self.cx = x;
+        self.cy = y;
+        self.last_cp2 = None;
+        self.builder.move_to(self.pt(x, y));
+    }
+
+    fn l_abs(&mut self, x: f32, y: f32) {
+        self.cx = x;
+        self.cy = y;
+        self.last_cp2 = None;
+        self.builder.line_to(self.pt(x, y));
+    }
+
+    fn l_rel(&mut self, dx: f32, dy: f32) {
+        self.l_abs(self.cx + dx, self.cy + dy);
+    }
+
+    fn h_rel(&mut self, dx: f32) {
+        self.l_abs(self.cx + dx, self.cy);
+    }
+
+    fn c_abs(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
+        self.builder
+            .cubic_bezier_to(self.pt(x, y), self.pt(x1, y1), self.pt(x2, y2));
+        self.last_cp2 = Some((x2, y2));
+        self.cx = x;
+        self.cy = y;
+    }
+
+    fn c_rel(&mut self, dx1: f32, dy1: f32, dx2: f32, dy2: f32, dx: f32, dy: f32) {
+        self.c_abs(
+            self.cx + dx1,
+            self.cy + dy1,
+            self.cx + dx2,
+            self.cy + dy2,
+            self.cx + dx,
+            self.cy + dy,
+        );
+    }
+
+    fn s_abs(&mut self, x2: f32, y2: f32, x: f32, y: f32) {
+        let (x1, y1) = match self.last_cp2 {
+            Some((px2, py2)) => (2.0 * self.cx - px2, 2.0 * self.cy - py2),
+            None => (self.cx, self.cy),
+        };
+        self.c_abs(x1, y1, x2, y2, x, y);
+    }
+
+    fn s_rel(&mut self, dx2: f32, dy2: f32, dx: f32, dy: f32) {
+        self.s_abs(self.cx + dx2, self.cy + dy2, self.cx + dx, self.cy + dy);
+    }
+
+    fn close(&mut self) {
+        self.last_cp2 = None;
+        self.builder.close();
+    }
+}
+
+/// Иконка шестерёнки из оригинального `ic_settings.xml` (24x24 viewport) с вырезанным центром.
+pub fn icon_settings(size_px: f32, color: Hsla) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let mut builder = PathBuilder::fill().with_style(PathStyle::Fill(
+                FillOptions::default().with_fill_rule(FillRule::EvenOdd),
+            ));
+            let Some(mut pen) = SvgPen::new(&mut builder, bounds) else {
+                return;
+            };
+
+            // Внешний контур 8 зубцов (ic_settings.xml).
+            pen.m_abs(19.14, 12.94);
+            pen.c_rel(0.04, -0.3, 0.06, -0.61, 0.06, -0.94);
+            pen.c_rel(0.0, -0.32, -0.02, -0.64, -0.07, -0.94);
+            pen.l_rel(2.03, -1.58);
+            pen.c_rel(0.18, -0.14, 0.23, -0.41, 0.12, -0.61);
+            pen.l_rel(-1.92, -3.32);
+            pen.c_rel(-0.12, -0.22, -0.37, -0.29, -0.59, -0.22);
+            pen.l_rel(-2.39, 0.96);
+            pen.c_rel(-0.5, -0.38, -1.03, -0.7, -1.62, -0.94);
+            pen.l_abs(14.4, 2.81);
+            pen.c_rel(-0.04, -0.24, -0.24, -0.41, -0.48, -0.41);
+            pen.h_rel(-3.84);
+            pen.c_rel(-0.24, 0.0, -0.43, 0.17, -0.47, 0.41);
+            pen.l_abs(9.25, 5.35);
+            pen.c_abs(8.66, 5.59, 8.12, 5.92, 7.63, 6.29);
+            pen.l_abs(5.24, 5.33);
+            pen.c_rel(-0.22, -0.08, -0.47, 0.0, -0.59, 0.22);
+            pen.l_abs(2.74, 8.87);
+            pen.c_abs(2.62, 9.08, 2.66, 9.34, 2.86, 9.48);
+            pen.l_rel(2.03, 1.58);
+            pen.c_abs(4.84, 11.36, 4.8, 11.69, 4.8, 12.0);
+            pen.s_rel(0.02, 0.64, 0.07, 0.94);
+            pen.l_rel(-2.03, 1.58);
+            pen.c_rel(-0.18, 0.14, -0.23, 0.41, -0.12, 0.61);
+            pen.l_rel(1.92, 3.32);
+            pen.c_rel(0.12, 0.22, 0.37, 0.29, 0.59, 0.22);
+            pen.l_rel(2.39, -0.96);
+            pen.c_rel(0.5, 0.38, 1.03, 0.7, 1.62, 0.94);
+            pen.l_rel(0.36, 2.54);
+            pen.c_rel(0.05, 0.24, 0.24, 0.41, 0.48, 0.41);
+            pen.h_rel(3.84);
+            pen.c_rel(0.24, 0.0, 0.44, -0.17, 0.47, -0.41);
+            pen.l_rel(0.36, -2.54);
+            pen.c_rel(0.59, -0.24, 1.13, -0.56, 1.62, -0.94);
+            pen.l_rel(2.39, 0.96);
+            pen.c_rel(0.22, 0.08, 0.47, 0.0, 0.59, -0.22);
+            pen.l_rel(1.92, -3.32);
+            pen.c_rel(0.12, -0.22, 0.07, -0.47, -0.12, -0.61);
+            pen.l_abs(19.14, 12.94);
+            pen.close();
+
+            // Внутреннее отверстие радиуса 3.6.
+            pen.m_abs(12.0, 15.6);
+            pen.c_rel(-1.98, 0.0, -3.6, -1.62, -3.6, -3.6);
+            pen.s_rel(1.62, -3.6, 3.6, -3.6);
+            pen.s_rel(3.6, 1.62, 3.6, 3.6);
+            pen.s_abs(13.98, 15.6, 12.0, 15.6);
+            pen.close();
+
+            if let Ok(path) = builder.build() {
+                window.paint_path(path, color);
+            }
+        },
+    )
+    .w(px(size_px))
+    .h(px(size_px))
+    .flex_shrink_0()
+}
+
+/// Шеврон вправо (`M9,5 L16,12 L9,19`) из `god_ic_chevron.xml`.
+pub fn icon_chevron_right(size_px: f32, stroke_px: f32, color: Hsla) -> impl IntoElement {
+    chevron(size_px, stroke_px, color, true)
+}
+
+/// Шеврон влево (`M15,5 L8,12 L15,19`) из `god_ic_chevron_left.xml`.
+pub fn icon_chevron_left(size_px: f32, stroke_px: f32, color: Hsla) -> impl IntoElement {
+    chevron(size_px, stroke_px, color, false)
+}
+
+fn chevron(size_px: f32, stroke_px: f32, color: Hsla, right: bool) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let mut builder = PathBuilder::stroke(px(stroke_px.max(0.5)));
+            let Some(mut pen) = SvgPen::new(&mut builder, bounds) else {
+                return;
+            };
+            if right {
+                pen.m_abs(9.0, 5.0);
+                pen.l_abs(16.0, 12.0);
+                pen.l_abs(9.0, 19.0);
+            } else {
+                pen.m_abs(15.0, 5.0);
+                pen.l_abs(8.0, 12.0);
+                pen.l_abs(15.0, 19.0);
+            }
+            if let Ok(path) = builder.build() {
+                window.paint_path(path, color);
+            }
+        },
+    )
+    .w(px(size_px))
+    .h(px(size_px))
+    .flex_shrink_0()
+}

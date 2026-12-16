@@ -1,0 +1,13 @@
+[package]
+name="gpui-grid-bench"
+version="0.1.0"
+edition="2024"
+[dependencies]
+gpui={package="gpui-pre",version="=0.3.12",default-features=false,features=["bench-support"]}
+gpui_wgpu={package="gpui-pre-wgpu",version="=0.3.12",features=["bench-support"]}
+log = "0.4"
+
+[dev-dependencies]
+criterion = { version = "0.8.2", features = ["html_reports"] }
+image = { version = "0.25", default-features = false }
+anyhow = "1"

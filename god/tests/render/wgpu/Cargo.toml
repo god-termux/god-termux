@@ -1,0 +1,8 @@
+[package]
+name = "wgpu-grid-bench"
+version = "0.1.0"
+edition = "2021"
+[dependencies]
+wgpu = { version = "30.0.2", features = ["vulkan"] }
+pollster = "0.4"
+bytemuck = { version = "1", features = ["derive"] }

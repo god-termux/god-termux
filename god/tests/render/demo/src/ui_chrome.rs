@@ -1,0 +1,2073 @@
+//! GPUI-хром интерфейса `god-termux` по спецификации `SPEC-UI.md`.
+
+use std::rc::Rc;
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    canvas, div, px, AnyElement, App, ClickEvent, DispatchPhase, ElementId, FontWeight,
+    HitboxBehavior, Hsla, InteractiveElement, IntoElement, LongPressEvent, ParentElement, Pixels,
+    SharedString, StatefulInteractiveElement, Styled, TouchDragEvent, TouchPhase, Window,
+};
+
+use crate::icons::{icon_chevron_left, icon_chevron_right, icon_settings};
+use crate::pages::PageKind;
+use crate::theme::ThemePalette;
+
+const DRAWER_WIDTH_DP: f32 = 288.0;
+const DRAWER_MARGIN_DP: f32 = 8.0;
+const DRAWER_SPAN_DP: f32 = DRAWER_WIDTH_DP + DRAWER_MARGIN_DP * 2.0;
+const TOOLBAR_ROW_HEIGHT_DP: f32 = 37.5;
+const EXTRA_KEY_POPUP_DRAG_UP_DP: f32 = 14.0;
+const EXTRA_KEY_TAP_SLOP_DP: f32 = 40.0;
+
+/// Описание одной кнопки на панели `ExtraKeys`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UiExtraKey {
+    pub label: String,
+    pub popup_label: Option<String>,
+    pub active: bool,
+    pub locked: bool,
+}
+
+/// Описание кнопки макроса на странице `Macros`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UiMacroItem {
+    pub name: String,
+}
+
+/// Снимок строки сеанса для списка в шторке.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionEntryView {
+    pub index: usize,
+    pub id: u64,
+    pub name: String,
+    pub osc_title: String,
+    pub active: bool,
+    pub running: bool,
+    pub exit_code: Option<i32>,
+}
+
+/// Текущая страница нижнего тулбара.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ToolbarPage {
+    Macros = 0,
+    ExtraKeys = 1,
+    TextInput = 2,
+}
+
+/// Активное модальное окно или меню поверх терминала.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ModalState {
+    None,
+    ContextMenu,
+    SessionMenu {
+        session_index: usize,
+    },
+    SelectUrlList {
+        urls: Vec<String>,
+    },
+    SelectUrlAction {
+        url: String,
+    },
+    ConfirmPaste {
+        text: String,
+    },
+    RenameSession {
+        session_index: usize,
+        buffer: String,
+    },
+    StyleDialog,
+    HelpDialog,
+}
+
+/// Команды пользовательского интерфейса, передаваемые в корневую модель.
+#[derive(Clone, Debug)]
+pub enum UiCommand {
+    SelectSession(usize),
+    NewSession,
+    CloseSession(usize),
+    OpenSessionMenu(usize),
+    StartRenameSession(usize),
+    ConfirmRenameSession(usize),
+    CancelModal,
+    OpenDrawer,
+    CloseDrawer,
+    ToggleDrawer,
+    ToggleKeyboard,
+    ToggleToolbarNav,
+    SetToolbarPage(ToolbarPage),
+    PressExtraKey {
+        row: usize,
+        col: usize,
+        use_popup: bool,
+    },
+    RunMacro(usize),
+    SubmitTextInput,
+    ClearTextInput,
+    BackspaceTextInput,
+    CopySelection,
+    PasteRequest,
+    ConfirmPaste(String),
+    SelectAll,
+    ClearSelection,
+    OpenContextMenu,
+    OpenUrlPicker,
+    PickUrl(String),
+    UrlCopy(String),
+    UrlOpen(String),
+    UrlShare(String),
+    ShareTranscript,
+    ShareSelection,
+    ResetTerminal,
+    KillCurrentProcess,
+    ChangeFontSize(f32),
+    ToggleDarkTheme,
+    ReloadConfig,
+    ToggleKeepScreenOn,
+    ToggleWakeLock,
+    OpenStyle,
+    OpenHelp,
+    OpenSettings,
+    OpenPage(PageKind),
+    ToggleHud,
+    QuitApp,
+}
+
+/// Снимок состояния UI-хрома, передаваемый в функции рендера.
+#[derive(Clone, Debug)]
+pub struct ChromeProps {
+    pub dark_theme: bool,
+    pub drawer_open: bool,
+    pub drawer_drag_offset: Option<f32>,
+    pub sessions: Vec<SessionEntryView>,
+    pub toolbar_visible: bool,
+    pub toolbar_nav_visible: bool,
+    pub toolbar_page: ToolbarPage,
+    pub extra_keys: Vec<Vec<UiExtraKey>>,
+    pub macros: Vec<UiMacroItem>,
+    pub text_input_buffer: String,
+    pub has_selection: bool,
+    pub current_pid: Option<i32>,
+    pub font_size: f32,
+    pub keep_screen_on: bool,
+    pub wake_lock_held: bool,
+    pub hud: bool,
+    pub modal: ModalState,
+}
+
+/// Приёмник команд из интерактивных элементов интерфейса.
+pub type CommandSink = Rc<dyn Fn(UiCommand, &mut Window, &mut App)>;
+
+/// Ручка шторки `18x96dp` по вертикальному центру у левого края (`activity_termux.xml`).
+pub fn render_drawer_handle(theme: &ThemePalette, on_cmd: CommandSink) -> impl IntoElement {
+    let _p = crate::prof::scope("chrome.handle");
+    let handle = div()
+        .id("drawer-handle")
+        .w(px(18.0))
+        .h(px(96.0))
+        .p(px(2.0))
+        .bg(theme.handle)
+        .border_1()
+        .border_color(theme.handle_line)
+        .rounded_r(px(12.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .occlude()
+        .active(|s| s.opacity(0.75))
+        .on_click(move |_: &ClickEvent, window, cx| {
+            cx.stop_propagation();
+            on_cmd(UiCommand::OpenDrawer, window, cx);
+        })
+        .child(icon_chevron_right(14.0, 1.8, theme.accent.opacity(0.55)));
+
+    // Внешний контейнер без occlude/обработчиков не перехватывает клики по терминалу.
+    div()
+        .absolute()
+        .left_0()
+        .top_0()
+        .bottom_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(handle)
+}
+
+/// Левая выдвижная шторка сеансов шириной `288dp` с затемнением фона.
+pub fn render_drawer(
+    props: &ChromeProps,
+    theme: &ThemePalette,
+    safe_top: Pixels,
+    safe_bottom: Pixels,
+    on_cmd: CommandSink,
+) -> impl IntoElement {
+    let _p = crate::prof::scope("chrome.drawer");
+    if !props.drawer_open && props.drawer_drag_offset.is_none() {
+        return empty_overlay();
+    }
+
+    let shift_x = drawer_shift_x(props.drawer_open, props.drawer_drag_offset);
+    let openness = ((DRAWER_SPAN_DP + shift_x) / DRAWER_SPAN_DP).clamp(0.0, 1.0);
+
+    let cmd_scrim = on_cmd.clone();
+    let cmd_settings = on_cmd.clone();
+    let cmd_kb = on_cmd.clone();
+    let cmd_new = on_cmd.clone();
+
+    let header = div()
+        .w_full()
+        .pl(px(22.0))
+        .pr(px(14.0))
+        .pt(px(26.0))
+        .pb(px(10.0))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .flex_shrink_0()
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .text_size(px(22.0))
+                .font_weight(FontWeight::BOLD)
+                .text_color(theme.text)
+                .truncate()
+                .child("god-termux"),
+        )
+        .child(
+            div()
+                .id("drawer-settings-btn")
+                .size(px(48.0))
+                .p(px(10.0))
+                .rounded_full()
+                .bg(theme.surface2)
+                .flex()
+                .items_center()
+                .justify_center()
+                .flex_shrink_0()
+                .occlude()
+                .active(|s| s.opacity(0.75))
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    cmd_settings(UiCommand::OpenSettings, window, cx);
+                })
+                .child(icon_settings(24.0, theme.text)),
+        );
+
+    let sessions_list = div()
+        .id("drawer-sessions-list")
+        .flex_1()
+        .min_h(px(0.0))
+        .w_full()
+        .pt(px(4.0))
+        .pb(px(8.0))
+        .overflow_y_scroll()
+        .restrict_scroll_to_axis()
+        .flex()
+        .flex_col()
+        .children(
+            props
+                .sessions
+                .iter()
+                .map(|entry| render_session_row(entry, theme, on_cmd.clone())),
+        );
+
+    let footer = div()
+        .w_full()
+        .pl(px(14.0))
+        .pr(px(14.0))
+        .pt(px(6.0))
+        .pb(px(18.0))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(12.0))
+        .flex_shrink_0()
+        .child(
+            div()
+                .id("drawer-keyboard-btn")
+                .flex_1()
+                .min_w(px(0.0))
+                .h(px(56.0))
+                .bg(theme.glass2)
+                .rounded(px(14.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(theme.accent)
+                .text_size(px(14.0))
+                .font_weight(FontWeight::MEDIUM)
+                .occlude()
+                .active(|s| s.opacity(0.78))
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    cmd_kb(UiCommand::ToggleKeyboard, window, cx);
+                })
+                .child("Keyboard"),
+        )
+        .child(
+            div()
+                .id("drawer-new-session-btn")
+                .flex_1()
+                .min_w(px(0.0))
+                .h(px(56.0))
+                .bg(theme.accent)
+                .rounded(px(14.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(theme.on_accent)
+                .text_size(px(14.0))
+                .font_weight(FontWeight::MEDIUM)
+                .occlude()
+                .active(|s| s.opacity(0.78))
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    cmd_new(UiCommand::NewSession, window, cx);
+                })
+                .child("New session"),
+        );
+
+    let panel = div()
+        .id("drawer-panel")
+        .size_full()
+        .relative()
+        .flex()
+        .flex_col()
+        .overflow_hidden()
+        .occlude()
+        .child(crate::fastcard::decor(theme.glass, theme.glass_line, 28.0, 1.0))
+        .on_click(|_, _, cx| cx.stop_propagation())
+        .child(header)
+        .child(sessions_list)
+        .child(footer);
+
+    div()
+        .id("drawer-scrim")
+        .absolute()
+        .inset_0()
+        .overflow_hidden()
+        .bg(theme.scrim.opacity(openness))
+        .occlude()
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            cmd_scrim(UiCommand::CloseDrawer, window, cx);
+        })
+        .child(
+            div()
+                .absolute()
+                .top(safe_top)
+                .bottom(safe_bottom)
+                .left(px(shift_x))
+                .w(px(DRAWER_SPAN_DP))
+                .p(px(DRAWER_MARGIN_DP))
+                .child(panel),
+        )
+        .into_any_element()
+}
+
+fn drawer_shift_x(drawer_open: bool, drag_offset: Option<f32>) -> f32 {
+    match drag_offset {
+        Some(raw) if raw <= 0.0 => raw.clamp(-DRAWER_SPAN_DP, 0.0),
+        Some(raw) if !drawer_open => {
+            (raw.clamp(0.0, DRAWER_SPAN_DP) - DRAWER_SPAN_DP).clamp(-DRAWER_SPAN_DP, 0.0)
+        }
+        Some(_) | None => 0.0,
+    }
+}
+
+fn render_session_row(
+    entry: &SessionEntryView,
+    theme: &ThemePalette,
+    on_cmd: CommandSink,
+) -> impl IntoElement {
+    let idx = entry.index;
+    let exited_nonzero = !entry.running && matches!(entry.exit_code, Some(code) if code != 0);
+    let title_color = if exited_nonzero {
+        theme.danger
+    } else {
+        theme.text
+    };
+    let subtitle_color = if exited_nonzero {
+        theme.danger
+    } else {
+        theme.text2
+    };
+
+    let primary_label = format!("[{}] {}", idx + 1, entry.name);
+    let secondary_label = if !entry.running {
+        let code = entry.exit_code.unwrap_or(0);
+        if entry.osc_title.is_empty() {
+            format!("завершён ({code})")
+        } else {
+            format!("{} ({code})", entry.osc_title)
+        }
+    } else {
+        entry.osc_title.clone()
+    };
+
+    let cmd_select = on_cmd.clone();
+    let cmd_long = on_cmd.clone();
+    let cmd_menu = on_cmd;
+
+    let long_press_sensor = canvas(
+        |bounds, window, _cx| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+        move |_bounds, hitbox, window, _cx| {
+            let cmd_cb = cmd_long.clone();
+            window.on_mouse_event(move |event: &LongPressEvent, phase, window, cx| {
+                if phase == DispatchPhase::Bubble
+                    && event.phase == TouchPhase::Started
+                    && !window.default_prevented()
+                    && hitbox.is_hovered(window)
+                {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    cmd_cb(UiCommand::OpenSessionMenu(idx), window, cx);
+                }
+            });
+        },
+    )
+    .absolute()
+    .inset_0();
+
+    let text_col = div()
+        .flex_1()
+        .min_w(px(0.0))
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .child(
+            div()
+                .text_size(px(15.0))
+                .font_weight(FontWeight::BOLD)
+                .text_color(title_color)
+                .truncate()
+                .when(!entry.running, |el| el.line_through())
+                .child(primary_label),
+        )
+        .when(!secondary_label.is_empty(), |el| {
+            el.child(
+                div()
+                    .text_size(px(13.0))
+                    .italic()
+                    .text_color(subtitle_color)
+                    .truncate()
+                    .when(!entry.running, |sub| sub.line_through())
+                    .child(secondary_label),
+            )
+        });
+
+    let menu_btn = div()
+        .id(("session-menu-btn", entry.id))
+        .w(px(32.0))
+        .h(px(34.0))
+        .rounded(px(10.0))
+        .bg(theme.surface2.opacity(0.75))
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .text_color(theme.text2)
+        .text_size(px(15.0))
+        .font_weight(FontWeight::BOLD)
+        .occlude()
+        .active(|s| s.opacity(0.65))
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            cmd_menu(UiCommand::OpenSessionMenu(idx), window, cx);
+        })
+        .child("⋯");
+
+    div()
+        .id(("session-row", entry.id))
+        .min_h(px(60.0))
+        .relative()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .when_else(
+            entry.active,
+            |el| {
+                el.mx(px(10.0))
+                    .my(px(3.0))
+                    .pl(px(22.0))
+                    .pr(px(12.0))
+                    .py(px(12.0))
+                    .bg(theme.accent_soft)
+                    .border_1()
+                    .border_color(theme.accent)
+                    .rounded(px(16.0))
+            },
+            |el| el.pl(px(26.0)).pr(px(14.0)).py(px(10.0)),
+        )
+        .active(|s| s.opacity(0.78))
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            cmd_select(UiCommand::SelectSession(idx), window, cx);
+        })
+        .child(long_press_sensor)
+        .child(text_col)
+        .child(menu_btn)
+}
+
+/// Плавающая панель действий при активном выделении текста в терминале.
+pub fn render_selection_bar(theme: &ThemePalette, on_cmd: CommandSink) -> impl IntoElement {
+    let _p = crate::prof::scope("chrome.selbar");
+    let copy_btn = action_chip(
+        "sel-copy",
+        "Копировать",
+        theme.accent,
+        theme.on_accent,
+        UiCommand::CopySelection,
+        on_cmd.clone(),
+    );
+    let paste_btn = action_chip(
+        "sel-paste",
+        "Вставить",
+        theme.surface2,
+        theme.text,
+        UiCommand::PasteRequest,
+        on_cmd.clone(),
+    );
+    let all_btn = action_chip(
+        "sel-all",
+        "Всё",
+        theme.surface2,
+        theme.text,
+        UiCommand::SelectAll,
+        on_cmd.clone(),
+    );
+    let url_btn = action_chip(
+        "sel-url",
+        "Ссылка",
+        theme.surface2,
+        theme.text,
+        UiCommand::OpenUrlPicker,
+        on_cmd.clone(),
+    );
+    let menu_btn = action_chip(
+        "sel-menu",
+        "Меню",
+        theme.surface2,
+        theme.text,
+        UiCommand::OpenContextMenu,
+        on_cmd.clone(),
+    );
+    let close_btn = action_chip(
+        "sel-close",
+        "×",
+        theme.surface2,
+        theme.text2,
+        UiCommand::ClearSelection,
+        on_cmd,
+    );
+
+    let bar = div()
+        .id("selection-bar")
+        .max_w_full()
+        .p(px(4.0))
+        .bg(theme.glass)
+        .border_1()
+        .border_color(theme.glass_line)
+        .rounded(px(18.0))
+        .overflow_x_scroll()
+        .restrict_scroll_to_axis()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(4.0))
+        .occlude()
+        .on_click(|_, _, cx| cx.stop_propagation())
+        .child(copy_btn)
+        .child(paste_btn)
+        .child(all_btn)
+        .child(url_btn)
+        .child(menu_btn)
+        .child(close_btn);
+
+    div()
+        .absolute()
+        .top(px(10.0))
+        .left_0()
+        .right_0()
+        .px(px(10.0))
+        .flex()
+        .justify_center()
+        .child(bar)
+}
+
+/// Нижний тулбар: полоса навигации `toolbar_nav` (`34dp`) и страницы (`Macros` / `ExtraKeys` / `TextInput`).
+pub fn render_toolbar(
+    props: &ChromeProps,
+    theme: &ThemePalette,
+    on_cmd: CommandSink,
+) -> impl IntoElement {
+    let _p = crate::prof::scope("chrome.toolbar");
+    if !props.toolbar_visible {
+        return div().w_0().h_0().into_any_element();
+    }
+
+    let rows_count = props.extra_keys.len().max(1);
+    let pager_height = TOOLBAR_ROW_HEIGHT_DP * (rows_count as f32);
+
+    let page_view = match props.toolbar_page {
+        ToolbarPage::Macros => render_macros_page(props, theme, pager_height, on_cmd.clone()),
+        ToolbarPage::ExtraKeys => {
+            render_extra_keys_page(props, theme, pager_height, on_cmd.clone())
+        }
+        ToolbarPage::TextInput => {
+            render_text_input_page(props, theme, pager_height, on_cmd.clone())
+        }
+    };
+
+    div()
+        .id("toolbar-root")
+        .w_full()
+        .flex()
+        .flex_col()
+        .flex_shrink_0()
+        .occlude()
+        .on_click(|_, _, cx| cx.stop_propagation())
+        .when(props.toolbar_nav_visible, |el| {
+            el.child(render_toolbar_nav(props.toolbar_page, theme, on_cmd))
+        })
+        .child(page_view)
+        .into_any_element()
+}
+
+fn render_toolbar_nav(
+    page: ToolbarPage,
+    theme: &ThemePalette,
+    on_cmd: CommandSink,
+) -> impl IntoElement {
+    let (label_text, prev_page, next_page) = match page {
+        ToolbarPage::Macros => ("●○○   Макросы", None, Some(ToolbarPage::ExtraKeys)),
+        ToolbarPage::ExtraKeys => (
+            "○●○   Клавиши",
+            Some(ToolbarPage::Macros),
+            Some(ToolbarPage::TextInput),
+        ),
+        ToolbarPage::TextInput => ("○○●   Ввод текста", Some(ToolbarPage::ExtraKeys), None),
+    };
+
+    let cmd_prev = on_cmd.clone();
+    let cmd_next = on_cmd.clone();
+    let cmd_menu = on_cmd.clone();
+    let cmd_hide_nav = on_cmd;
+
+    let left_btn = div()
+        .id("toolbar-nav-left")
+        .w(px(76.0))
+        .h_full()
+        .mr(px(4.0))
+        .p(px(5.0))
+        .bg(theme.glass2)
+        .rounded(px(12.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .when(prev_page.is_none(), |el| el.opacity(0.3))
+        .when_some(prev_page, |el, target| {
+            el.active(|s| s.opacity(0.75))
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    cmd_prev(UiCommand::SetToolbarPage(target), window, cx);
+                })
+        })
+        .child(icon_chevron_left(20.0, 2.0, theme.text));
+
+    let right_btn = div()
+        .id("toolbar-nav-right")
+        .w(px(76.0))
+        .h_full()
+        .ml(px(4.0))
+        .p(px(5.0))
+        .bg(theme.glass2)
+        .rounded(px(12.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .when(next_page.is_none(), |el| el.opacity(0.3))
+        .when_some(next_page, |el, target| {
+            el.active(|s| s.opacity(0.75))
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    cmd_next(UiCommand::SetToolbarPage(target), window, cx);
+                })
+        })
+        .child(icon_chevron_right(20.0, 2.0, theme.text));
+
+    let center_strip = div()
+        .flex_1()
+        .min_w(px(0.0))
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .gap(px(6.0))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .text_center()
+                .text_size(px(12.0))
+                .text_color(theme.text2)
+                .truncate()
+                .child(label_text),
+        )
+        .child(
+            div()
+                .id("toolbar-nav-menu")
+                .h(px(24.0))
+                .px(px(8.0))
+                .rounded(px(8.0))
+                .bg(theme.surface2)
+                .flex()
+                .items_center()
+                .justify_center()
+                .flex_shrink_0()
+                .text_size(px(11.0))
+                .text_color(theme.text2)
+                .active(|s| s.opacity(0.72))
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    cmd_menu(UiCommand::OpenContextMenu, window, cx);
+                })
+                .child("Меню"),
+        )
+        .child(
+            div()
+                .id("toolbar-nav-toggle")
+                .h(px(24.0))
+                .px(px(8.0))
+                .rounded(px(8.0))
+                .bg(theme.surface2)
+                .flex()
+                .items_center()
+                .justify_center()
+                .flex_shrink_0()
+                .text_size(px(11.0))
+                .text_color(theme.text2)
+                .active(|s| s.opacity(0.72))
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    cmd_hide_nav(UiCommand::ToggleToolbarNav, window, cx);
+                })
+                .child("Скрыть"),
+        );
+
+    div()
+        .w_full()
+        .h(px(34.0))
+        .py(px(2.0))
+        .px(px(4.0))
+        .bg(theme.bg)
+        .border_t_1()
+        .border_color(theme.outline)
+        .flex()
+        .flex_row()
+        .items_center()
+        .child(left_btn)
+        .child(center_strip)
+        .child(right_btn)
+}
+
+fn render_extra_keys_page(
+    props: &ChromeProps,
+    theme: &ThemePalette,
+    pager_height: f32,
+    on_cmd: CommandSink,
+) -> AnyElement {
+    div()
+        .w_full()
+        .h(px(pager_height))
+        .p(px(2.0))
+        .bg(theme.toolbar_bg)
+        .flex()
+        .flex_col()
+        .gap(px(3.0))
+        .children(props.extra_keys.iter().enumerate().map(|(row_idx, row)| {
+            div()
+                .w_full()
+                .flex_1()
+                .min_h(px(0.0))
+                .flex()
+                .flex_row()
+                .gap(px(3.0))
+                .children(row.iter().enumerate().map(|(col_idx, key)| {
+                    render_extra_key_button(row_idx, col_idx, key, theme, on_cmd.clone())
+                }))
+        }))
+        .into_any_element()
+}
+
+fn render_extra_key_button(
+    row: usize,
+    col: usize,
+    key: &UiExtraKey,
+    theme: &ThemePalette,
+    on_cmd: CommandSink,
+) -> impl IntoElement {
+    let label_color = if key.active || key.locked {
+        theme.accent
+    } else {
+        theme.text
+    };
+    let cmd_click = on_cmd.clone();
+    let has_popup = key.popup_label.is_some();
+
+    let btn = div()
+        .id(("extra-key", row * 1024 + col))
+        .flex_1()
+        .min_w(px(0.0))
+        .h_full()
+        .relative()
+        .px(px(2.0))
+        .bg(theme.surface2)
+        .rounded(px(14.0))
+        .when(key.active || key.locked, |el| {
+            el.border_1().border_color(theme.accent.opacity(0.45))
+        })
+        .flex()
+        .items_center()
+        .justify_center()
+        .active(|s| s.opacity(0.72))
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            cmd_click(
+                UiCommand::PressExtraKey {
+                    row,
+                    col,
+                    use_popup: false,
+                },
+                window,
+                cx,
+            );
+        })
+        .when(has_popup, |el| {
+            let cmd_touch = on_cmd;
+            let drag_sensor = canvas(
+                |bounds, window, _cx| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+                move |_bounds, hitbox, window, _cx| {
+                    let cmd_cb = cmd_touch.clone();
+                    window.on_mouse_event(move |event: &TouchDragEvent, phase, window, cx| {
+                        if phase != DispatchPhase::Bubble {
+                            return;
+                        }
+                        match event.phase {
+                            TouchPhase::Started
+                                if !window.default_prevented() && hitbox.is_hovered(window) =>
+                            {
+                                window.prevent_default();
+                                cx.stop_propagation();
+                            }
+                            TouchPhase::Moved if hitbox.is_hovered(window) => {
+                                cx.stop_propagation();
+                            }
+                            TouchPhase::Ended if hitbox.is_hovered(window) => {
+                                cx.stop_propagation();
+                                let dx = (event.position.x - event.start_position.x).as_f32();
+                                let dy = (event.position.y - event.start_position.y).as_f32();
+                                if dy <= -EXTRA_KEY_POPUP_DRAG_UP_DP {
+                                    cmd_cb(
+                                        UiCommand::PressExtraKey {
+                                            row,
+                                            col,
+                                            use_popup: true,
+                                        },
+                                        window,
+                                        cx,
+                                    );
+                                } else if dx.abs() < EXTRA_KEY_TAP_SLOP_DP
+                                    && dy.abs() < EXTRA_KEY_TAP_SLOP_DP
+                                {
+                                    cmd_cb(
+                                        UiCommand::PressExtraKey {
+                                            row,
+                                            col,
+                                            use_popup: false,
+                                        },
+                                        window,
+                                        cx,
+                                    );
+                                }
+                            }
+                            TouchPhase::Cancelled if hitbox.is_hovered(window) => {
+                                cx.stop_propagation();
+                            }
+                            TouchPhase::Started
+                            | TouchPhase::Moved
+                            | TouchPhase::Ended
+                            | TouchPhase::Cancelled => {}
+                        }
+                    });
+                },
+            )
+            .absolute()
+            .inset_0();
+            el.child(drag_sensor)
+        })
+        .child(
+            div()
+                .text_size(px(12.0))
+                .font_weight(FontWeight::BOLD)
+                .text_color(label_color)
+                .whitespace_nowrap()
+                .truncate()
+                .child(key.label.clone()),
+        )
+        .when_some(key.popup_label.clone(), |el, popup| {
+            el.child(
+                div()
+                    .absolute()
+                    .top(px(2.0))
+                    .right(px(6.0))
+                    .text_size(px(9.0))
+                    .text_color(theme.text2)
+                    .child(popup),
+            )
+        })
+        .when(key.locked, |el| {
+            el.child(
+                div()
+                    .absolute()
+                    .bottom(px(2.0))
+                    .w(px(20.0))
+                    .h(px(2.0))
+                    .rounded_full()
+                    .bg(theme.accent),
+            )
+        });
+
+    btn
+}
+
+fn render_text_input_page(
+    props: &ChromeProps,
+    theme: &ThemePalette,
+    pager_height: f32,
+    on_cmd: CommandSink,
+) -> AnyElement {
+    let cmd_focus = on_cmd.clone();
+    let cmd_bs = on_cmd.clone();
+    let cmd_clear = on_cmd.clone();
+    let cmd_submit = on_cmd;
+
+    let has_text = !props.text_input_buffer.is_empty();
+    let field_content = if has_text {
+        props.text_input_buffer.clone()
+    } else {
+        "Введите текст для отправки в терминал...".to_owned()
+    };
+
+    div()
+        .w_full()
+        .h(px(pager_height))
+        .px(px(6.0))
+        .py(px(6.0))
+        .bg(theme.toolbar_bg)
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(4.0))
+        .child(
+            div()
+                .id("toolbar-text-input-field")
+                .flex_1()
+                .min_w(px(0.0))
+                .h(px(34.0))
+                .px(px(10.0))
+                .bg(theme.surface2)
+                .border_1()
+                .border_color(theme.outline)
+                .rounded(px(12.0))
+                .flex()
+                .items_center()
+                .overflow_hidden()
+                .active(|s| s.opacity(0.8))
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    cmd_focus(UiCommand::ToggleKeyboard, window, cx);
+                })
+                .child(
+                    div()
+                        .w_full()
+                        .text_size(px(13.0))
+                        .text_color(if has_text {
+                            theme.text
+                        } else {
+                            theme.text2.opacity(0.75)
+                        })
+                        .truncate()
+                        .child(field_content),
+                ),
+        )
+        .child(action_chip(
+            "toolbar-input-bs",
+            "⌫",
+            theme.surface2,
+            theme.text,
+            UiCommand::BackspaceTextInput,
+            cmd_bs,
+        ))
+        .child(action_chip(
+            "toolbar-input-clear",
+            "Очистить",
+            theme.surface2,
+            theme.text2,
+            UiCommand::ClearTextInput,
+            cmd_clear,
+        ))
+        .child(action_chip(
+            "toolbar-input-send",
+            "Отправить",
+            theme.accent,
+            theme.on_accent,
+            UiCommand::SubmitTextInput,
+            cmd_submit,
+        ))
+        .into_any_element()
+}
+
+fn render_macros_page(
+    props: &ChromeProps,
+    theme: &ThemePalette,
+    pager_height: f32,
+    on_cmd: CommandSink,
+) -> AnyElement {
+    if props.macros.is_empty() {
+        let cmd_keys = on_cmd.clone();
+        let cmd_menu = on_cmd;
+        return div()
+            .w_full()
+            .h(px(pager_height))
+            .px(px(10.0))
+            .bg(theme.toolbar_bg)
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .text_size(px(12.0))
+                    .text_color(theme.text2)
+                    .truncate()
+                    .child("Макросов нет (добавьте в настройках или конфиге)"),
+            )
+            .child(action_chip(
+                "macros-empty-keys",
+                "Клавиши",
+                theme.surface2,
+                theme.text,
+                UiCommand::SetToolbarPage(ToolbarPage::ExtraKeys),
+                cmd_keys,
+            ))
+            .child(action_chip(
+                "macros-empty-menu",
+                "Меню",
+                theme.surface2,
+                theme.accent,
+                UiCommand::OpenContextMenu,
+                cmd_menu,
+            ))
+            .into_any_element();
+    }
+
+    let use_two_rows = pager_height >= 60.0 && props.macros.len() > 2;
+    let strip =
+        div()
+            .id("toolbar-macros-scroll")
+            .size_full()
+            .overflow_x_scroll()
+            .restrict_scroll_to_axis()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(4.0))
+            .when_else(
+                use_two_rows,
+                |el| {
+                    let col_count = props.macros.len().div_ceil(2);
+                    el.children((0..col_count).map(|col_idx| {
+                        let top_idx = col_idx * 2;
+                        let bot_idx = top_idx + 1;
+                        div()
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.0))
+                            .child(render_macro_pill(
+                                top_idx,
+                                &props.macros[top_idx],
+                                theme,
+                                true,
+                                on_cmd.clone(),
+                            ))
+                            .when(bot_idx < props.macros.len(), |col_el| {
+                                col_el.child(render_macro_pill(
+                                    bot_idx,
+                                    &props.macros[bot_idx],
+                                    theme,
+                                    true,
+                                    on_cmd.clone(),
+                                ))
+                            })
+                    }))
+                },
+                |el| {
+                    el.children(props.macros.iter().enumerate().map(|(idx, item)| {
+                        render_macro_pill(idx, item, theme, false, on_cmd.clone())
+                    }))
+                },
+            );
+
+    div()
+        .w_full()
+        .h(px(pager_height))
+        .p(px(2.0))
+        .bg(theme.toolbar_bg)
+        .child(strip)
+        .into_any_element()
+}
+
+fn render_macro_pill(
+    index: usize,
+    item: &UiMacroItem,
+    theme: &ThemePalette,
+    half_height: bool,
+    on_cmd: CommandSink,
+) -> impl IntoElement {
+    div()
+        .id(("macro-btn", index))
+        .min_w(px(64.0))
+        .px(px(12.0))
+        .when_else(
+            half_height,
+            |el| el.flex_1().min_h(px(0.0)),
+            |el| el.h_full(),
+        )
+        .bg(theme.surface2)
+        .rounded(px(14.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(13.0))
+        .font_weight(FontWeight::BOLD)
+        .text_color(theme.text)
+        .whitespace_nowrap()
+        .active(|s| s.opacity(0.72))
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            on_cmd(UiCommand::RunMacro(index), window, cx);
+        })
+        .child(item.name.clone())
+}
+
+/// Модальные диалоги и контекстные меню интерфейса.
+pub fn render_modal(
+    props: &ChromeProps,
+    theme: &ThemePalette,
+    on_cmd: CommandSink,
+) -> impl IntoElement {
+    let _p = crate::prof::scope("chrome.modal");
+    match &props.modal {
+        ModalState::None => empty_overlay(),
+        ModalState::ContextMenu => render_context_menu_modal(props, theme, on_cmd),
+        ModalState::SessionMenu { session_index } => {
+            render_session_menu_modal(*session_index, props, theme, on_cmd)
+        }
+        ModalState::SelectUrlList { urls } => render_url_list_modal(urls, theme, on_cmd),
+        ModalState::SelectUrlAction { url } => render_url_action_modal(url, theme, on_cmd),
+        ModalState::ConfirmPaste { text } => render_confirm_paste_modal(text, theme, on_cmd),
+        ModalState::RenameSession {
+            session_index,
+            buffer,
+        } => render_rename_session_modal(*session_index, buffer, theme, on_cmd),
+        ModalState::StyleDialog => render_style_modal(props, theme, on_cmd),
+        ModalState::HelpDialog => render_help_modal(theme, on_cmd),
+    }
+}
+
+fn render_context_menu_modal(
+    props: &ChromeProps,
+    theme: &ThemePalette,
+    on_cmd: CommandSink,
+) -> AnyElement {
+    let kill_label = match props.current_pid {
+        Some(pid) => format!("Kill process ({pid})"),
+        None => "Kill process".to_owned(),
+    };
+
+    let list = div()
+        .id("context-menu-list")
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .child(modal_menu_item(
+            "ctx-url",
+            "Select URL",
+            None,
+            theme.text,
+            false,
+            theme,
+            Some(UiCommand::OpenUrlPicker),
+            on_cmd.clone(),
+        ))
+        .child(modal_menu_item(
+            "ctx-share-transcript",
+            "Share transcript",
+            None,
+            theme.text,
+            false,
+            theme,
+            Some(UiCommand::ShareTranscript),
+            on_cmd.clone(),
+        ))
+        .when(props.has_selection, |el| {
+            el.child(modal_menu_item(
+                "ctx-share-sel",
+                "Share selected text",
+                None,
+                theme.text,
+                false,
+                theme,
+                Some(UiCommand::ShareSelection),
+                on_cmd.clone(),
+            ))
+        })
+        .child(modal_menu_item(
+            "ctx-reset",
+            "Reset",
+            None,
+            theme.text,
+            false,
+            theme,
+            Some(UiCommand::ResetTerminal),
+            on_cmd.clone(),
+        ))
+        .child(modal_menu_item(
+            "ctx-kill",
+            kill_label,
+            None,
+            if props.current_pid.is_some() {
+                theme.danger
+            } else {
+                theme.text2.opacity(0.45)
+            },
+            props.current_pid.is_none(),
+            theme,
+            props.current_pid.map(|_| UiCommand::KillCurrentProcess),
+            on_cmd.clone(),
+        ))
+        .child(modal_menu_item(
+            "ctx-style",
+            "Style",
+            None,
+            theme.text,
+            false,
+            theme,
+            Some(UiCommand::OpenStyle),
+            on_cmd.clone(),
+        ))
+        .child(modal_menu_item(
+            "ctx-keep-screen",
+            "Keep screen on",
+            props.keep_screen_on.then_some("●"),
+            theme.text,
+            false,
+            theme,
+            Some(UiCommand::ToggleKeepScreenOn),
+            on_cmd.clone(),
+        ))
+        .child(modal_menu_item(
+            "ctx-wake-lock",
+            "Wake lock",
+            props.wake_lock_held.then_some("●"),
+            theme.text,
+            false,
+            theme,
+            Some(UiCommand::ToggleWakeLock),
+            on_cmd.clone(),
+        ))
+        .child(modal_menu_item(
+            "ctx-toolbar-nav",
+            "Toolbar nav",
+            props.toolbar_nav_visible.then_some("●"),
+            theme.text,
+            false,
+            theme,
+            Some(UiCommand::ToggleToolbarNav),
+            on_cmd.clone(),
+        ))
+        .child(modal_menu_item(
+            "ctx-help",
+            "Help",
+            None,
+            theme.text,
+            false,
+            theme,
+            Some(UiCommand::OpenHelp),
+            on_cmd.clone(),
+        ))
+        .child(modal_menu_item(
+            "ctx-settings",
+            "Settings",
+            None,
+            theme.text,
+            false,
+            theme,
+            Some(UiCommand::OpenSettings),
+            on_cmd.clone(),
+        ));
+
+    modal_shell(
+        "modal-context-menu",
+        "Меню терминала",
+        340.0,
+        theme,
+        on_cmd.clone(),
+        list,
+        vec![modal_button(
+            "ctx-close",
+            "Закрыть",
+            theme.surface2,
+            theme.text,
+            UiCommand::CancelModal,
+            on_cmd,
+        )],
+    )
+}
+
+fn render_session_menu_modal(
+    session_index: usize,
+    props: &ChromeProps,
+    theme: &ThemePalette,
+    on_cmd: CommandSink,
+) -> AnyElement {
+    let title = props
+        .sessions
+        .iter()
+        .find(|s| s.index == session_index)
+        .map(|s| format!("[{}] {}", s.index + 1, s.name))
+        .unwrap_or_else(|| format!("Сеанс #{}", session_index + 1));
+
+    let body = div()
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .child(modal_menu_item(
+            "session-rename",
+            "Переименовать",
+            None,
+            theme.text,
+            false,
+            theme,
+            Some(UiCommand::StartRenameSession(session_index)),
+            on_cmd.clone(),
+        ))
+        .child(modal_menu_item(
+            "session-close",
+            "Закрыть сеанс",
+            None,
+            theme.danger,
+            false,
+            theme,
+            Some(UiCommand::CloseSession(session_index)),
+            on_cmd.clone(),
+        ));
+
+    modal_shell(
+        "modal-session-menu",
+        title,
+        320.0,
+        theme,
+        on_cmd.clone(),
+        body,
+        vec![modal_button(
+            "session-menu-cancel",
+            "Отмена",
+            theme.surface2,
+            theme.text,
+            UiCommand::CancelModal,
+            on_cmd,
+        )],
+    )
+}
+
+fn render_url_list_modal(urls: &[String], theme: &ThemePalette, on_cmd: CommandSink) -> AnyElement {
+    let body = if urls.is_empty() {
+        div()
+            .py(px(12.0))
+            .text_size(px(14.0))
+            .text_color(theme.text2)
+            .child("Ссылок на экране и в истории нет")
+    } else {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .children(urls.iter().enumerate().map(|(idx, url)| {
+                let cmd_cb = on_cmd.clone();
+                let picked = url.clone();
+                div()
+                    .id(("url-list-item", idx))
+                    .w_full()
+                    .px(px(12.0))
+                    .py(px(10.0))
+                    .bg(theme.surface2)
+                    .rounded(px(12.0))
+                    .text_size(px(13.0))
+                    .text_color(theme.accent)
+                    .truncate()
+                    .active(|s| s.opacity(0.75))
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        cmd_cb(UiCommand::PickUrl(picked.clone()), window, cx);
+                    })
+                    .child(url.clone())
+            }))
+    };
+
+    modal_shell(
+        "modal-url-list",
+        "Ссылки в терминале",
+        420.0,
+        theme,
+        on_cmd.clone(),
+        body,
+        vec![modal_button(
+            "url-list-close",
+            "Закрыть",
+            theme.surface2,
+            theme.text,
+            UiCommand::CancelModal,
+            on_cmd,
+        )],
+    )
+}
+
+fn render_url_action_modal(url: &str, theme: &ThemePalette, on_cmd: CommandSink) -> AnyElement {
+    let url_box = div()
+        .w_full()
+        .p(px(10.0))
+        .bg(theme.surface2)
+        .rounded(px(12.0))
+        .text_size(px(12.0))
+        .text_color(theme.accent)
+        .truncate()
+        .child(url.to_owned());
+
+    let body = div()
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .child(url_box)
+        .child(modal_menu_item(
+            "url-act-copy",
+            "Копировать",
+            None,
+            theme.text,
+            false,
+            theme,
+            Some(UiCommand::UrlCopy(url.to_owned())),
+            on_cmd.clone(),
+        ))
+        .child(modal_menu_item(
+            "url-act-open",
+            "Открыть",
+            None,
+            theme.text,
+            false,
+            theme,
+            Some(UiCommand::UrlOpen(url.to_owned())),
+            on_cmd.clone(),
+        ))
+        .child(modal_menu_item(
+            "url-act-share",
+            "Поделиться",
+            None,
+            theme.text,
+            false,
+            theme,
+            Some(UiCommand::UrlShare(url.to_owned())),
+            on_cmd.clone(),
+        ));
+
+    modal_shell(
+        "modal-url-action",
+        "Действие со ссылкой",
+        380.0,
+        theme,
+        on_cmd.clone(),
+        body,
+        vec![modal_button(
+            "url-act-cancel",
+            "Отмена",
+            theme.surface2,
+            theme.text,
+            UiCommand::CancelModal,
+            on_cmd,
+        )],
+    )
+}
+
+fn render_confirm_paste_modal(text: &str, theme: &ThemePalette, on_cmd: CommandSink) -> AnyElement {
+    let preview: String = text.chars().take(600).collect();
+    let truncated_hint = (text.chars().count() > 600).then_some("…");
+
+    let body = div()
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .child(
+            div()
+                .text_size(px(13.0))
+                .text_color(theme.text2)
+                .child("Текст содержит переносы строк или управляющие символы, которые могут сразу выполнить команды в терминале."),
+        )
+        .child(
+            div()
+                .id("confirm-paste-preview")
+                .w_full()
+                .max_h(px(130.0))
+                .p(px(10.0))
+                .bg(theme.surface2)
+                .border_1()
+                .border_color(theme.outline)
+                .rounded(px(12.0))
+                .overflow_y_scroll()
+                .text_size(px(12.0))
+                .text_color(theme.text)
+                .child(match truncated_hint {
+                    Some(suffix) => format!("{preview}{suffix}"),
+                    None => preview,
+                }),
+        );
+
+    modal_shell(
+        "modal-confirm-paste",
+        "Подтвердить вставку",
+        420.0,
+        theme,
+        on_cmd.clone(),
+        body,
+        vec![
+            modal_button(
+                "paste-cancel",
+                "Отмена",
+                theme.surface2,
+                theme.text,
+                UiCommand::CancelModal,
+                on_cmd.clone(),
+            ),
+            modal_button(
+                "paste-confirm",
+                "Вставить",
+                theme.accent,
+                theme.on_accent,
+                UiCommand::ConfirmPaste(text.to_owned()),
+                on_cmd,
+            ),
+        ],
+    )
+}
+
+fn render_rename_session_modal(
+    session_index: usize,
+    buffer: &str,
+    theme: &ThemePalette,
+    on_cmd: CommandSink,
+) -> AnyElement {
+    let has_text = !buffer.is_empty();
+    let display = if has_text {
+        buffer.to_owned()
+    } else {
+        "Нажмите, чтобы ввести имя сеанса...".to_owned()
+    };
+
+    let cmd_kb = on_cmd.clone();
+    let cmd_bs = on_cmd.clone();
+    let cmd_clr = on_cmd.clone();
+
+    let body = div()
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .child(
+            div()
+                .id("rename-session-input")
+                .w_full()
+                .min_h(px(42.0))
+                .px(px(12.0))
+                .py(px(8.0))
+                .bg(theme.surface2)
+                .border_1()
+                .border_color(theme.accent.opacity(0.65))
+                .rounded(px(12.0))
+                .flex()
+                .items_center()
+                .active(|s| s.opacity(0.8))
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    cmd_kb(UiCommand::ToggleKeyboard, window, cx);
+                })
+                .child(
+                    div()
+                        .w_full()
+                        .text_size(px(14.0))
+                        .text_color(if has_text {
+                            theme.text
+                        } else {
+                            theme.text2.opacity(0.75)
+                        })
+                        .truncate()
+                        .child(display),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .justify_end()
+                .gap(px(6.0))
+                .child(action_chip(
+                    "rename-bs",
+                    "⌫",
+                    theme.surface2,
+                    theme.text,
+                    UiCommand::BackspaceTextInput,
+                    cmd_bs,
+                ))
+                .child(action_chip(
+                    "rename-clear",
+                    "Очистить",
+                    theme.surface2,
+                    theme.text2,
+                    UiCommand::ClearTextInput,
+                    cmd_clr,
+                )),
+        );
+
+    modal_shell(
+        "modal-rename-session",
+        "Переименовать сеанс",
+        380.0,
+        theme,
+        on_cmd.clone(),
+        body,
+        vec![
+            modal_button(
+                "rename-cancel",
+                "Отмена",
+                theme.surface2,
+                theme.text,
+                UiCommand::CancelModal,
+                on_cmd.clone(),
+            ),
+            modal_button(
+                "rename-save",
+                "Сохранить",
+                theme.accent,
+                theme.on_accent,
+                UiCommand::ConfirmRenameSession(session_index),
+                on_cmd,
+            ),
+        ],
+    )
+}
+
+fn render_style_modal(
+    props: &ChromeProps,
+    theme: &ThemePalette,
+    on_cmd: CommandSink,
+) -> AnyElement {
+    let font_row = div()
+        .w_full()
+        .px(px(12.0))
+        .py(px(10.0))
+        .bg(theme.surface2)
+        .rounded(px(12.0))
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .child(
+            div()
+                .text_size(px(14.0))
+                .text_color(theme.text)
+                .child("Размер шрифта"),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .child(action_chip(
+                    "style-font-dec",
+                    "−",
+                    theme.surface,
+                    theme.text,
+                    UiCommand::ChangeFontSize(-1.0),
+                    on_cmd.clone(),
+                ))
+                .child(
+                    div()
+                        .min_w(px(48.0))
+                        .text_center()
+                        .text_size(px(14.0))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(theme.accent)
+                        .child(format!("{:.0} pt", props.font_size)),
+                )
+                .child(action_chip(
+                    "style-font-inc",
+                    "+",
+                    theme.surface,
+                    theme.text,
+                    UiCommand::ChangeFontSize(1.0),
+                    on_cmd.clone(),
+                )),
+        );
+
+    let theme_row = modal_menu_item(
+        "style-theme-toggle",
+        "Тема оформления",
+        Some(if props.dark_theme {
+            "Тёмная"
+        } else {
+            "Светлая"
+        }),
+        theme.text,
+        false,
+        theme,
+        Some(UiCommand::ToggleDarkTheme),
+        on_cmd.clone(),
+    );
+
+    let reload_btn = modal_menu_item(
+        "style-reload-cfg",
+        "Перечитать termux.properties / colors.properties",
+        None,
+        theme.accent,
+        false,
+        theme,
+        Some(UiCommand::ReloadConfig),
+        on_cmd.clone(),
+    );
+
+    let body = div()
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .child(font_row)
+        .child(theme_row)
+        .child(reload_btn);
+
+    modal_shell(
+        "modal-style",
+        "Оформление (Style)",
+        400.0,
+        theme,
+        on_cmd.clone(),
+        body,
+        vec![modal_button(
+            "style-close",
+            "Закрыть",
+            theme.surface2,
+            theme.text,
+            UiCommand::CancelModal,
+            on_cmd,
+        )],
+    )
+}
+
+fn render_help_modal(theme: &ThemePalette, on_cmd: CommandSink) -> AnyElement {
+    let lines = [
+        (
+            "Тап по терминалу",
+            "Открывает ссылку под пальцем или вызывает клавиатуру.",
+        ),
+        (
+            "Долгое нажатие",
+            "Включает выделение текста и панель копирования.",
+        ),
+        (
+            "Щипок двумя пальцами",
+            "Плавно меняет размер шрифта терминала.",
+        ),
+        ("Прокрутка свайпом", "Листает историю терминала с инерцией."),
+        (
+            "Ручка слева (18×96dp)",
+            "Открывает шторку сеансов и настроек.",
+        ),
+        (
+            "Долгое нажатие на сеанс",
+            "Меню переименования и закрытия сеанса.",
+        ),
+        (
+            "Свайп вверх по extra-key",
+            "Вводит альтернативный popup-символ (например «|» на «-»).",
+        ),
+        (
+            "Toolbar nav",
+            "Переключает страницы тулбара: Макросы / Клавиши / Ввод текста.",
+        ),
+    ];
+
+    let body = div()
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .children(lines.into_iter().map(|(head, desc)| {
+            div()
+                .w_full()
+                .p(px(10.0))
+                .bg(theme.surface2)
+                .rounded(px(12.0))
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(theme.text)
+                        .child(head),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(theme.text2)
+                        .child(desc),
+                )
+        }));
+
+    modal_shell(
+        "modal-help",
+        "Справка god-termux",
+        420.0,
+        theme,
+        on_cmd.clone(),
+        body,
+        vec![modal_button(
+            "help-close",
+            "Понятно",
+            theme.accent,
+            theme.on_accent,
+            UiCommand::CancelModal,
+            on_cmd,
+        )],
+    )
+}
+
+fn modal_shell(
+    id: &'static str,
+    title: impl Into<SharedString>,
+    max_width: f32,
+    theme: &ThemePalette,
+    on_cmd: CommandSink,
+    body: impl IntoElement,
+    footer_buttons: Vec<AnyElement>,
+) -> AnyElement {
+    let header = div()
+        .w_full()
+        .px(px(16.0))
+        .pt(px(14.0))
+        .pb(px(10.0))
+        .border_b_1()
+        .border_color(theme.outline)
+        .flex_shrink_0()
+        .text_size(px(16.0))
+        .font_weight(FontWeight::BOLD)
+        .text_color(theme.text)
+        .truncate()
+        .child(title.into());
+
+    let scroll_body = div()
+        .id((id, 1usize))
+        .w_full()
+        .flex_initial()
+        .min_h(px(0.0))
+        .px(px(14.0))
+        .py(px(12.0))
+        .overflow_y_scroll()
+        .restrict_scroll_to_axis()
+        .child(body);
+
+    let footer = div()
+        .w_full()
+        .px(px(14.0))
+        .pt(px(8.0))
+        .pb(px(12.0))
+        .border_t_1()
+        .border_color(theme.outline)
+        .flex_shrink_0()
+        .flex()
+        .flex_row()
+        .justify_end()
+        .gap(px(8.0))
+        .children(footer_buttons);
+
+    let card = div()
+        .id((id, 2usize))
+        .w_full()
+        .max_w(px(max_width))
+        .max_h_full()
+        .relative()
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+        .occlude()
+        .on_click(|_, _, cx| cx.stop_propagation())
+        .child(crate::fastcard::decor(theme.glass, theme.glass_line, 22.0, 1.0))
+        .child(header)
+        .child(scroll_body)
+        .child(footer);
+
+    div()
+        .id("modal-backdrop")
+        .absolute()
+        .inset_0()
+        .p(px(16.0))
+        .bg(theme.scrim)
+        .flex()
+        .items_center()
+        .justify_center()
+        .occlude()
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            on_cmd(UiCommand::CancelModal, window, cx);
+        })
+        .child(card)
+        .into_any_element()
+}
+
+fn modal_menu_item(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    right_badge: Option<&'static str>,
+    text_color: Hsla,
+    disabled: bool,
+    theme: &ThemePalette,
+    cmd: Option<UiCommand>,
+    on_cmd: CommandSink,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .w_full()
+        .min_h(px(40.0))
+        .px(px(12.0))
+        .py(px(8.0))
+        .bg(theme.surface2)
+        .rounded(px(12.0))
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .when(!disabled, |el| el.active(|s| s.opacity(0.75)))
+        .when_some(cmd.filter(|_| !disabled), |el, command| {
+            el.on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                on_cmd(command.clone(), window, cx);
+            })
+        })
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .text_size(px(14.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(text_color)
+                .truncate()
+                .child(label.into()),
+        )
+        .when_some(right_badge, |el, badge| {
+            el.child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(13.0))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(theme.accent)
+                    .child(badge),
+            )
+        })
+}
+
+fn modal_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    bg: Hsla,
+    fg: Hsla,
+    cmd: UiCommand,
+    on_cmd: CommandSink,
+) -> AnyElement {
+    div()
+        .id(id)
+        .h(px(38.0))
+        .px(px(16.0))
+        .bg(bg)
+        .rounded(px(12.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(13.0))
+        .font_weight(FontWeight::BOLD)
+        .text_color(fg)
+        .active(|s| s.opacity(0.76))
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            on_cmd(cmd.clone(), window, cx);
+        })
+        .child(label.into())
+        .into_any_element()
+}
+
+fn action_chip(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    bg: Hsla,
+    fg: Hsla,
+    cmd: UiCommand,
+    on_cmd: CommandSink,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .h(px(32.0))
+        .px(px(10.0))
+        .bg(bg)
+        .rounded(px(12.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .text_size(px(12.0))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(fg)
+        .whitespace_nowrap()
+        .active(|s| s.opacity(0.75))
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            on_cmd(cmd.clone(), window, cx);
+        })
+        .child(label.into())
+}
+
+fn empty_overlay() -> AnyElement {
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .w_0()
+        .h_0()
+        .into_any_element()
+}

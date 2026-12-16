@@ -1,0 +1,888 @@
+//! Управление сеансами терминала (`Session`, `SessionManager`), обработка OSC/BEL, выделения, URL и мыши.
+
+use std::sync::mpsc::Sender;
+
+use vt100::{Callbacks, MouseProtocolEncoding, MouseProtocolMode};
+
+use crate::{config::CursorStyle, pty, ui_chrome::SessionEntryView};
+
+/// Максимальное число одновременных сеансов (`PLAN.md`, шаг 1).
+pub const MAX_SESSIONS: usize = 8;
+
+/// Максимальный объём сырого лога вывода на сеанс для reflow при смене колонок (`1 МиБ`).
+const MAX_RAW_LOG_BYTES: usize = 1 << 20;
+
+/// Вид события мыши для отчёта в TUI-приложение (`vim`, `tmux`, `htop`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MouseReportKind {
+    LeftDown,
+    LeftDrag,
+    LeftUp,
+    WheelUp,
+    WheelDown,
+}
+
+/// Перехватчик управляющих последовательностей `vt100` (OSC `0`/`2`, OSC `52`, `BEL`, `DECSCUSR`).
+#[derive(Default)]
+pub struct VtCallbacks {
+    pub osc_title: String,
+    pub cursor_style_override: Option<CursorStyle>,
+    pub bell_pending: bool,
+    pub clipboard_pending: Option<String>,
+    pub replaying: bool,
+}
+
+impl Callbacks for VtCallbacks {
+    fn audible_bell(&mut self, _: &mut vt100::Screen) {
+        if !self.replaying {
+            self.bell_pending = true;
+        }
+    }
+
+    fn set_window_title(&mut self, _: &mut vt100::Screen, title: &[u8]) {
+        let decoded = String::from_utf8_lossy(title);
+        let cleaned: String = decoded.chars().filter(|c| !c.is_control()).collect();
+        self.osc_title = cleaned.trim().to_string();
+    }
+
+    fn copy_to_clipboard(&mut self, _: &mut vt100::Screen, _ty: &[u8], data: &[u8]) {
+        if self.replaying {
+            return;
+        }
+        if let Some(bytes) = decode_base64(data) {
+            if let Ok(text) = String::from_utf8(bytes) {
+                self.clipboard_pending = Some(text);
+            }
+        }
+    }
+
+    fn unhandled_csi(
+        &mut self,
+        _: &mut vt100::Screen,
+        i1: Option<u8>,
+        i2: Option<u8>,
+        params: &[&[u16]],
+        c: char,
+    ) {
+        // DECSCUSR: `CSI Ps SP q` — смена формы курсора из vim/fish/zsh.
+        if i1 == Some(b' ') && i2.is_none() && c == 'q' {
+            let code = params
+                .first()
+                .and_then(|group| group.first())
+                .copied()
+                .unwrap_or(0);
+            self.cursor_style_override = match code {
+                0 => None,
+                1 | 2 => Some(CursorStyle::Block),
+                3 | 4 => Some(CursorStyle::Underline),
+                5 | 6 => Some(CursorStyle::Bar),
+                _ => self.cursor_style_override,
+            };
+        }
+    }
+}
+
+/// Один терминальный сеанс с собственным парсером `vt100`, историей прокрутки и PTY.
+pub struct Session {
+    pub id: u64,
+    pub custom_name: Option<String>,
+    pub shell_name: String,
+    pub parser: vt100::Parser<VtCallbacks>,
+    pub scrollback_limit: usize,
+    raw_log: Vec<u8>,
+    pub fd: i32,
+    pub pid: i32,
+    pub writer_tx: Option<Sender<Vec<u8>>>,
+    pub running: bool,
+    pub exit_code: Option<i32>,
+    pub selection: Option<(usize, usize)>,
+    pub selection_anchor: (usize, usize),
+    scroll_accum: f32,
+}
+
+impl Session {
+    /// Создаёт новый сеанс заданного размера сетки и глубины scrollback.
+    pub fn new(id: u64, rows: u16, cols: u16, scrollback_limit: usize) -> Self {
+        let parser = vt100::Parser::new_with_callbacks(
+            rows.max(2),
+            cols.max(8),
+            scrollback_limit,
+            VtCallbacks::default(),
+        );
+        Self {
+            id,
+            custom_name: None,
+            shell_name: "bash".to_string(),
+            parser,
+            scrollback_limit,
+            raw_log: Vec::with_capacity(16384),
+            fd: -1,
+            pid: 0,
+            writer_tx: None,
+            running: false,
+            exit_code: None,
+            selection: None,
+            selection_anchor: (0, 0),
+            scroll_accum: 0.0,
+        }
+    }
+
+    /// Привязывает запущенный PTY к сеансу.
+    pub fn attach_pty(&mut self, spawned: pty::PtySpawned) {
+        self.fd = spawned.fd;
+        self.pid = spawned.pid;
+        self.shell_name = spawned.shell_name;
+        self.writer_tx = Some(spawned.writer_tx);
+        self.running = true;
+        self.exit_code = None;
+    }
+
+    /// Имя сеанса для списка в шторке (пользовательское имя или имя процесса).
+    pub fn display_name(&self) -> &str {
+        if let Some(custom) = &self.custom_name {
+            if !custom.trim().is_empty() {
+                return custom.trim();
+            }
+        }
+        &self.shell_name
+    }
+
+    /// Текущий OSC-заголовок окна (`OSC 0` / `OSC 2`).
+    pub fn osc_title(&self) -> &str {
+        &self.parser.callbacks().osc_title
+    }
+
+    /// Эффективный стиль курсора (с учётом `DECSCUSR`, если приложение переопределило его).
+    pub fn effective_cursor_style(&self, config_default: CursorStyle) -> CursorStyle {
+        self.parser
+            .callbacks()
+            .cursor_style_override
+            .unwrap_or(config_default)
+    }
+
+    /// Подаёт порцию байтов из PTY в `vt100::Parser` и возвращает `(bell_triggered, osc52_clipboard)`.
+    pub fn feed(&mut self, bytes: &[u8]) -> (bool, Option<String>) {
+    let _p = crate::prof::scope("vt.feed");
+        if bytes.is_empty() {
+            return (false, None);
+        }
+        self.parser.process(bytes);
+        self.raw_log.extend_from_slice(bytes);
+        if self.raw_log.len() > MAX_RAW_LOG_BYTES {
+            let mut cut = self.raw_log.len() - MAX_RAW_LOG_BYTES / 2;
+            if let Some(nl) = self.raw_log[cut..].iter().position(|&b| b == b'\n') {
+                cut += nl + 1;
+            }
+            self.raw_log.drain(..cut);
+        }
+        let cb = self.parser.callbacks_mut();
+        let bell = std::mem::replace(&mut cb.bell_pending, false);
+        let clip = cb.clipboard_pending.take();
+        (bell, clip)
+    }
+
+    /// Помечает сеанс завершённым и выводит итоговую строку статуса.
+    pub fn mark_exited(&mut self, code: Option<i32>) {
+        self.running = false;
+        self.exit_code = code;
+        self.writer_tx = None;
+        self.fd = -1;
+        self.pid = 0;
+        let msg = match code {
+            Some(0) | None => "\r\n[Процесс завершён — нажмите Enter]\r\n".to_string(),
+            Some(c) => format!("\r\n[Процесс завершён (код {c}) — нажмите Enter]\r\n"),
+        };
+        let _ = self.feed(msg.as_bytes());
+    }
+
+    /// Меняет размер терминальной сетки и отправляет `TIOCSWINSZ` в PTY.
+    ///
+    /// В основном буфере переигрывает `raw_log` для честного reflow длинных строк;
+    /// в альтернативном экране (`vim`, `htop`, `tmux`) мгновенно меняет сетку без задержки.
+    pub fn resize(&mut self, rows: u16, cols: u16) {
+    let _p = crate::prof::scope("vt.resize");
+        let rows = rows.clamp(2, 240);
+        let cols = cols.clamp(8, 320);
+        if self.parser.screen().size() == (rows, cols) {
+            return;
+        }
+        self.selection = None;
+        if self.parser.screen().alternate_screen() {
+            self.parser.screen_mut().set_size(rows, cols);
+        } else {
+            let prev_title = self.parser.callbacks().osc_title.clone();
+            let prev_cursor = self.parser.callbacks().cursor_style_override;
+            let cb = VtCallbacks {
+                osc_title: prev_title,
+                cursor_style_override: prev_cursor,
+                bell_pending: false,
+                clipboard_pending: None,
+                replaying: true,
+            };
+            let mut next = vt100::Parser::new_with_callbacks(rows, cols, self.scrollback_limit, cb);
+            next.process(&self.raw_log);
+            next.callbacks_mut().replaying = false;
+            self.parser = next;
+        }
+        if self.fd >= 0 {
+            pty::resize(self.fd, rows, cols);
+        }
+    }
+
+    /// Обновляет глубину scrollback при перезагрузке конфигурации.
+    pub fn set_scrollback_limit(&mut self, limit: usize) {
+        if self.scrollback_limit == limit {
+            return;
+        }
+        self.scrollback_limit = limit;
+        if !self.parser.screen().alternate_screen() {
+            let (rows, cols) = self.parser.screen().size();
+            let prev_title = self.parser.callbacks().osc_title.clone();
+            let prev_cursor = self.parser.callbacks().cursor_style_override;
+            let cb = VtCallbacks {
+                osc_title: prev_title,
+                cursor_style_override: prev_cursor,
+                bell_pending: false,
+                clipboard_pending: None,
+                replaying: true,
+            };
+            let mut next = vt100::Parser::new_with_callbacks(rows, cols, limit, cb);
+            next.process(&self.raw_log);
+            next.callbacks_mut().replaying = false;
+            self.parser = next;
+        }
+    }
+
+    /// Отправляет сырые байты в PTY, сбрасывая выделение и возвращая прокрутку вниз.
+    pub fn send_bytes(&mut self, bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
+        self.selection = None;
+        self.parser.screen_mut().set_scrollback(0);
+        if let Some(tx) = &self.writer_tx {
+            let _ = tx.send(bytes.to_vec());
+        }
+    }
+
+    /// Вставляет текст с учётом режима `bracketed paste` (`\x1b[200~..\x1b[201~`).
+    pub fn paste_text(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        if self.parser.screen().bracketed_paste() {
+            // Защита от инъекции закрывающей последовательности внутри вставляемого буфера.
+            let sanitized = text.replace("\x1b[201~", "").replace("\x1b[200~", "");
+            let mut out = Vec::with_capacity(sanitized.len() + 12);
+            out.extend_from_slice(b"\x1b[200~");
+            out.extend_from_slice(sanitized.as_bytes());
+            out.extend_from_slice(b"\x1b[201~");
+            self.send_bytes(&out);
+        } else {
+            let normalized = text.replace("\r\n", "\r").replace('\n', "\r");
+            self.send_bytes(normalized.as_bytes());
+        }
+    }
+
+    /// Полный сброс терминального состояния (`RIS`, `ESC c`).
+    pub fn reset_terminal(&mut self) {
+        self.selection = None;
+        self.parser.screen_mut().set_scrollback(0);
+        self.parser.process(b"\x1bc");
+    }
+
+    /// Посылает `SIGHUP` группе процессов текущего сеанса.
+    pub fn kill_process(&self) {
+        if self.running && self.pid > 0 {
+            // SAFETY: `self.pid > 0` — PID дочернего процесса сеанса (лидера группы после `setsid`).
+            unsafe {
+                if libc::kill(-self.pid, libc::SIGHUP) < 0 {
+                    libc::kill(self.pid, libc::SIGHUP);
+                }
+            }
+        }
+    }
+
+    /// Активен ли в текущем экране режим отчёта о событиях мыши.
+    pub fn mouse_reporting_active(&self) -> bool {
+        self.parser.screen().mouse_protocol_mode() != MouseProtocolMode::None
+    }
+
+    /// Кодирует и отправляет событие мыши в PTY, если режим мыши включён приложением.
+    pub fn report_mouse(&mut self, kind: MouseReportKind, row: u16, col: u16) -> bool {
+        let screen = self.parser.screen();
+        let mode = screen.mouse_protocol_mode();
+        if mode == MouseProtocolMode::None {
+            return false;
+        }
+        let encoding = screen.mouse_protocol_encoding();
+        let Some(seq) = encode_mouse_sequence(mode, encoding, kind, row, col) else {
+            return false;
+        };
+        if let Some(tx) = &self.writer_tx {
+            let _ = tx.send(seq);
+        }
+        true
+    }
+
+    /// Прокручивает историю на дробное число строк (`> 0` — вверх в историю, `< 0` — вниз к курсору).
+    pub fn scroll_lines(&mut self, delta_lines: f32) -> bool {
+        self.scroll_accum += delta_lines;
+        let step = self.scroll_accum.trunc() as i32;
+        if step == 0 {
+            return false;
+        }
+        self.scroll_accum -= step as f32;
+        let screen = self.parser.screen_mut();
+        let prev = screen.scrollback();
+        let next = (prev as i32 + step).max(0) as usize;
+        screen.set_scrollback(next);
+        let actual = screen.scrollback();
+        if actual != prev {
+            self.selection = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Возвращает текущую и максимальную доступную глубину прокрутки `(current_offset, max_offset)`.
+    pub fn scrollback_metrics(&mut self) -> (usize, usize) {
+    let _p = crate::prof::scope("gfx.scrollmeta");
+        let current = self.parser.screen().scrollback();
+        self.parser.screen_mut().set_scrollback(usize::MAX);
+        let max_scroll = self.parser.screen().scrollback();
+        self.parser.screen_mut().set_scrollback(current);
+        (current, max_scroll)
+    }
+
+    /// Возвращает текст текущего выделения.
+    pub fn selected_text(&self) -> String {
+        let Some((a, b)) = self.selection else {
+            return String::new();
+        };
+        let screen = self.parser.screen();
+        let (rows, cols) = screen.size();
+        let c = cols.max(1) as usize;
+        let max_idx = (rows as usize * c).saturating_sub(1);
+        let a = a.min(max_idx);
+        let b = b.min(max_idx).max(a);
+        screen.contents_between(
+            (a / c) as u16,
+            (a % c) as u16,
+            (b / c) as u16,
+            (b % c + 1) as u16,
+        )
+    }
+
+    /// Выделяет весь видимый экран и возвращает выделенный текст.
+    pub fn select_all_visible(&mut self) -> String {
+        let (rows, cols) = self.parser.screen().size();
+        let total = rows as usize * cols as usize;
+        if total > 0 {
+            self.selection_anchor = (0, total - 1);
+            self.selection = Some((0, total - 1));
+        }
+        self.selected_text()
+    }
+
+    /// Находит границы непробельного слова вокруг индекса ячейки `idx` (с учётом переноса строк).
+    pub fn word_bounds_at(&self, idx: usize) -> (usize, usize) {
+        let screen = self.parser.screen();
+        let (rows, cols) = screen.size();
+        let c = cols.max(1) as usize;
+        let limit = rows as usize * c;
+        if limit == 0 {
+            return (0, 0);
+        }
+        let idx = idx.min(limit - 1);
+        let occupied = |j: usize| {
+            screen
+                .cell((j / c) as u16, (j % c) as u16)
+                .is_some_and(|v| v.is_wide_continuation() || !v.contents().trim().is_empty())
+        };
+        // Допуск в 1 ячейку по горизонтали внутри той же строки для неточного касания пальцем.
+        let pos = if occupied(idx) {
+            idx
+        } else if idx % c > 0 && occupied(idx - 1) {
+            idx - 1
+        } else if idx % c + 1 < c && occupied(idx + 1) {
+            idx + 1
+        } else {
+            idx
+        };
+
+        let mut a = pos;
+        let mut b = pos;
+        if occupied(pos) {
+            while a > 0 && (a % c != 0 || screen.row_wrapped((a / c - 1) as u16)) && occupied(a - 1)
+            {
+                a -= 1;
+            }
+            while b + 1 < limit
+                && (b % c + 1 < c || screen.row_wrapped((b / c) as u16))
+                && occupied(b + 1)
+            {
+                b += 1;
+            }
+        }
+        (a, b)
+    }
+
+    /// Начинает выделение слова по долгому нажатию или двойному тапу.
+    pub fn select_word_at(&mut self, idx: usize) -> String {
+        let bounds = self.word_bounds_at(idx);
+        self.selection_anchor = bounds;
+        self.selection = Some(bounds);
+        self.selected_text()
+    }
+
+    /// Обновляет выделение при ведении пальца после долгого нажатия (без отрыва пальца).
+    pub fn extend_selection_to(&mut self, idx: usize) {
+        let (rows, cols) = self.parser.screen().size();
+        let limit = (rows as usize * cols as usize).saturating_sub(1);
+        let idx = idx.min(limit);
+        let (a, b) = self.selection_anchor;
+        self.selection = Some((a.min(idx), b.max(idx)));
+    }
+
+    /// Проверяет, находится ли под ячейкой `idx` кликабельная `http(s)://` ссылка.
+    pub fn url_at_cell(&self, idx: usize) -> Option<String> {
+        let screen = self.parser.screen();
+        let (rows, cols) = screen.size();
+        let c = cols.max(1) as usize;
+        let limit = rows as usize * c;
+        if idx >= limit {
+            return None;
+        }
+        let cell_occupied = screen
+            .cell((idx / c) as u16, (idx % c) as u16)
+            .is_some_and(|v| v.is_wide_continuation() || !v.contents().trim().is_empty());
+        if !cell_occupied {
+            return None;
+        }
+        let (a, b) = self.word_bounds_at(idx);
+        let token = screen.contents_between(
+            (a / c) as u16,
+            (a % c) as u16,
+            (b / c) as u16,
+            (b % c + 1) as u16,
+        );
+        clean_url_token(&token)
+    }
+
+    /// Собирает весь текст сеанса (история + видимый экран) со склейкой перенесённых строк.
+    pub fn extract_transcript(&mut self) -> String {
+    let _p = crate::prof::scope("vt.transcript");
+        let saved = self.parser.screen().scrollback();
+        self.parser.screen_mut().set_scrollback(usize::MAX);
+        let max_off = self.parser.screen().scrollback();
+        let (rows, cols) = self.parser.screen().size();
+        let step = rows.max(1) as usize;
+        let mut text = String::new();
+
+        let mut off = max_off;
+        loop {
+            self.parser.screen_mut().set_scrollback(off);
+            let count = if off == 0 {
+                rows
+            } else {
+                rows.min(off as u16)
+            };
+            let screen = self.parser.screen();
+            for (r, line) in screen.rows(0, cols).take(count as usize).enumerate() {
+                if screen.row_wrapped(r as u16) {
+                    text.push_str(&line);
+                } else {
+                    text.push_str(line.trim_end());
+                    text.push('\n');
+                }
+            }
+            if off == 0 {
+                break;
+            }
+            off = off.saturating_sub(step);
+        }
+        self.parser.screen_mut().set_scrollback(saved);
+
+        while text.ends_with("\n\n") {
+            text.pop();
+        }
+        text
+    }
+
+    /// Извлекает уникальные `http(s)://` ссылки из истории и экрана (сначала самые свежие, до 50 шт.).
+    pub fn extract_urls(&mut self) -> Vec<String> {
+    let _p = crate::prof::scope("vt.urls");
+        let transcript = self.extract_transcript();
+        let mut found: Vec<String> = Vec::new();
+        for token in transcript.split(|ch: char| ch.is_whitespace() || "<>\"'`()[]{}".contains(ch))
+        {
+            if let Some(url) = clean_url_token(token) {
+                if let Some(pos) = found.iter().position(|u| u == &url) {
+                    found.remove(pos);
+                }
+                found.push(url);
+            }
+        }
+        found.reverse();
+        found.truncate(50);
+        found
+    }
+}
+
+/// Менеджер до `MAX_SESSIONS` параллельных сеансов терминала.
+pub struct SessionManager {
+    sessions: Vec<Session>,
+    active: usize,
+    next_id: u64,
+}
+
+impl SessionManager {
+    /// Создаёт пустой менеджер сеансов.
+    pub fn new() -> Self {
+        Self {
+            sessions: Vec::with_capacity(MAX_SESSIONS),
+            active: 0,
+            next_id: 1,
+        }
+    }
+
+    /// Количество открытых сеансов.
+    pub fn len(&self) -> usize {
+        self.sessions.len()
+    }
+
+    /// Пуст ли список сеансов.
+    pub fn is_empty(&self) -> bool {
+        self.sessions.is_empty()
+    }
+
+    /// Достигнут ли лимит `MAX_SESSIONS`.
+    pub fn is_full(&self) -> bool {
+        self.sessions.len() >= MAX_SESSIONS
+    }
+
+    /// Индекс активного сеанса.
+    pub fn active_index(&self) -> usize {
+        self.active
+    }
+
+    /// Ссылка на активный сеанс.
+    pub fn active(&self) -> Option<&Session> {
+        self.sessions.get(self.active)
+    }
+
+    /// Изменяемая ссылка на активный сеанс.
+    pub fn active_mut(&mut self) -> Option<&mut Session> {
+        self.sessions.get_mut(self.active)
+    }
+
+    /// Ссылка на сеанс по индексу в списке.
+    pub fn get(&self, index: usize) -> Option<&Session> {
+        self.sessions.get(index)
+    }
+
+    /// Изменяемая ссылка на сеанс по индексу в списке.
+    pub fn get_mut(&mut self, index: usize) -> Option<&mut Session> {
+        self.sessions.get_mut(index)
+    }
+
+    /// Изменяемая ссылка на сеанс по уникальному `id` (безопасна для фоновых потоков чтения PTY).
+    pub fn by_id_mut(&mut self, id: u64) -> Option<&mut Session> {
+        self.sessions.iter_mut().find(|s| s.id == id)
+    }
+
+    /// Итератор по всем сеансам.
+    pub fn iter_mut(&mut self) -> std::slice::IterMut<'_, Session> {
+        self.sessions.iter_mut()
+    }
+
+    /// Создаёт новый сеанс, делает его активным и возвращает его уникальный `id`.
+    pub fn add_session(&mut self, rows: u16, cols: u16, scrollback_limit: usize) -> Option<u64> {
+        if self.is_full() {
+            return None;
+        }
+        let id = self.next_id;
+        self.next_id += 1;
+        let session = Session::new(id, rows, cols, scrollback_limit);
+        self.sessions.push(session);
+        self.active = self.sessions.len() - 1;
+        Some(id)
+    }
+
+    /// Переключает активный сеанс по индексу.
+    pub fn switch_to(&mut self, index: usize) -> bool {
+        if index < self.sessions.len() {
+            self.active = index;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Переключает на следующий/предыдущий сеанс по кругу.
+    pub fn cycle(&mut self, forward: bool) {
+        let len = self.sessions.len();
+        if len <= 1 {
+            return;
+        }
+        self.active = if forward {
+            (self.active + 1) % len
+        } else {
+            (self.active + len - 1) % len
+        };
+    }
+
+    /// Закрывает сеанс по индексу (посылая `SIGHUP`, если процесс ещё жив).
+    pub fn close_at(&mut self, index: usize) -> bool {
+        if index >= self.sessions.len() {
+            return false;
+        }
+        let removed = self.sessions.remove(index);
+        removed.kill_process();
+        if self.sessions.is_empty() {
+            self.active = 0;
+        } else if self.active >= self.sessions.len() {
+            self.active = self.sessions.len() - 1;
+        } else if index < self.active {
+            self.active -= 1;
+        }
+        true
+    }
+
+    /// Завершает все живые процессы при полном выходе из приложения.
+    pub fn kill_all(&mut self) {
+        for s in &self.sessions {
+            s.kill_process();
+        }
+    }
+
+    /// Формирует снимки строк сеансов для левой шторки `ui_chrome::render_drawer`.
+    pub fn views(&self) -> Vec<SessionEntryView> {
+        self.sessions
+            .iter()
+            .enumerate()
+            .map(|(index, s)| SessionEntryView {
+                index,
+                id: s.id,
+                name: s.display_name().to_string(),
+                osc_title: s.osc_title().to_string(),
+                active: index == self.active,
+                running: s.running,
+                exit_code: s.exit_code,
+            })
+            .collect()
+    }
+}
+
+/// Кодирует событие мыши в соответствии с `MouseProtocolMode` и `MouseProtocolEncoding`.
+pub fn encode_mouse_sequence(
+    mode: MouseProtocolMode,
+    encoding: MouseProtocolEncoding,
+    kind: MouseReportKind,
+    row: u16,
+    col: u16,
+) -> Option<Vec<u8>> {
+    match (mode, kind) {
+        (MouseProtocolMode::None, _) => return None,
+        (MouseProtocolMode::Press, MouseReportKind::LeftUp | MouseReportKind::LeftDrag) => {
+            return None;
+        }
+        (MouseProtocolMode::PressRelease, MouseReportKind::LeftDrag) => return None,
+        _ => {}
+    }
+
+    let cx = u32::from(col) + 1;
+    let cy = u32::from(row) + 1;
+
+    match encoding {
+        MouseProtocolEncoding::Sgr => {
+            let (cb, suffix) = match kind {
+                MouseReportKind::LeftDown => (0u8, 'M'),
+                MouseReportKind::LeftDrag => (32u8, 'M'),
+                MouseReportKind::LeftUp => (0u8, 'm'),
+                MouseReportKind::WheelUp => (64u8, 'M'),
+                MouseReportKind::WheelDown => (65u8, 'M'),
+            };
+            Some(format!("\x1b[<{cb};{cx};{cy}{suffix}").into_bytes())
+        }
+        MouseProtocolEncoding::Default => {
+            if cx > 223 || cy > 223 {
+                return None;
+            }
+            let cb = match kind {
+                MouseReportKind::LeftDown => 0u8,
+                MouseReportKind::LeftDrag => 32u8,
+                MouseReportKind::LeftUp => 3u8,
+                MouseReportKind::WheelUp => 64u8,
+                MouseReportKind::WheelDown => 65u8,
+            };
+            Some(vec![
+                0x1b,
+                b'[',
+                b'M',
+                32 + cb,
+                (32 + cx) as u8,
+                (32 + cy) as u8,
+            ])
+        }
+        MouseProtocolEncoding::Utf8 => {
+            if cx > 2015 || cy > 2015 {
+                return None;
+            }
+            let cb = match kind {
+                MouseReportKind::LeftDown => 0u8,
+                MouseReportKind::LeftDrag => 32u8,
+                MouseReportKind::LeftUp => 3u8,
+                MouseReportKind::WheelUp => 64u8,
+                MouseReportKind::WheelDown => 65u8,
+            };
+            let mut out = vec![0x1b, b'[', b'M', 32 + cb];
+            let mut buf = [0u8; 4];
+            for coord in [cx, cy] {
+                if let Some(ch) = char::from_u32(32 + coord) {
+                    out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+                } else {
+                    return None;
+                }
+            }
+            Some(out)
+        }
+    }
+}
+
+fn clean_url_token(raw: &str) -> Option<String> {
+    let start = [raw.find("https://"), raw.find("http://")]
+        .into_iter()
+        .flatten()
+        .min()?;
+    let slice = &raw[start..];
+    let end_trimmed = slice.trim_end_matches(|ch: char| ".,;:!?)]}>\"'`".contains(ch));
+    if end_trimmed.len() > "https://a.b".len() - 1 {
+        Some(end_trimmed.to_string())
+    } else {
+        None
+    }
+}
+
+fn decode_base64(input: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    let mut acc = 0u32;
+    let mut bits = 0u8;
+    for &b in input {
+        if b.is_ascii_whitespace() || b == b'=' {
+            continue;
+        }
+        let val = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        acc = (acc << 6) | u32::from(val);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((acc >> bits) & 0xFF) as u8);
+        }
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn osc_title_bell_decscusr_and_osc52_work_and_suppress_on_resize_replay() {
+        let mut s = Session::new(1, 24, 40, 200);
+        let (bell, clip) = s.feed(
+            b"\x1b]2;u0_a318@localhost: ~/god-termux\x07\x1b[5 q\x1b]52;c;SGVsbG8=\x07hello\x07",
+        );
+        assert!(bell, "literal BEL outside OSC must trigger bell");
+        assert_eq!(clip.as_deref(), Some("Hello"));
+        assert_eq!(s.osc_title(), "u0_a318@localhost: ~/god-termux");
+        assert_eq!(
+            s.effective_cursor_style(CursorStyle::Block),
+            CursorStyle::Bar
+        );
+
+        // Resize replays raw_log without re-firing bell or OSC 52 clipboard.
+        s.resize(24, 20);
+        assert_eq!(s.osc_title(), "u0_a318@localhost: ~/god-termux");
+        assert_eq!(
+            s.effective_cursor_style(CursorStyle::Block),
+            CursorStyle::Bar
+        );
+        assert!(!s.parser.callbacks().bell_pending);
+        assert!(s.parser.callbacks().clipboard_pending.is_none());
+    }
+
+    #[test]
+    fn wrapped_urls_extracted_across_narrow_columns() {
+        let mut s = Session::new(1, 10, 20, 100);
+        s.feed(b"Visit https://github.com/zed-industries/zed/releases/tag/v0.170.0, now!\r\n");
+        let urls = s.extract_urls();
+        assert_eq!(
+            urls,
+            vec!["https://github.com/zed-industries/zed/releases/tag/v0.170.0"]
+        );
+        // Cell inside wrapped URL resolves the entire URL on single tap.
+        assert_eq!(
+            s.url_at_cell(10).as_deref(),
+            Some("https://github.com/zed-industries/zed/releases/tag/v0.170.0")
+        );
+    }
+
+    #[test]
+    fn sgr_and_x10_mouse_encoding() {
+        assert_eq!(
+            encode_mouse_sequence(
+                MouseProtocolMode::PressRelease,
+                MouseProtocolEncoding::Sgr,
+                MouseReportKind::LeftDown,
+                4,
+                9
+            ),
+            Some(b"\x1b[<0;10;5M".to_vec())
+        );
+        assert_eq!(
+            encode_mouse_sequence(
+                MouseProtocolMode::PressRelease,
+                MouseProtocolEncoding::Sgr,
+                MouseReportKind::LeftUp,
+                4,
+                9
+            ),
+            Some(b"\x1b[<0;10;5m".to_vec())
+        );
+        assert_eq!(
+            encode_mouse_sequence(
+                MouseProtocolMode::Press,
+                MouseProtocolEncoding::Default,
+                MouseReportKind::WheelUp,
+                0,
+                0
+            ),
+            Some(vec![0x1b, b'[', b'M', 96, 33, 33])
+        );
+    }
+
+    #[test]
+    fn session_manager_enforces_limit_and_tracks_active_on_close() {
+        let mut mgr = SessionManager::new();
+        for _ in 0..MAX_SESSIONS {
+            assert!(mgr.add_session(24, 80, 500).is_some());
+        }
+        assert!(mgr.is_full());
+        assert!(mgr.add_session(24, 80, 500).is_none());
+        mgr.switch_to(2);
+        assert_eq!(mgr.active_index(), 2);
+        mgr.close_at(1);
+        assert_eq!(mgr.active_index(), 1);
+        assert_eq!(mgr.len(), MAX_SESSIONS - 1);
+    }
+}

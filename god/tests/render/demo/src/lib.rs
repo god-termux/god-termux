@@ -1,0 +1,1311 @@
+//! Корень приложения: сеансы, состояние интерфейса и сборка GPUI-вида из модулей
+//! `renderer` (терминал и жесты), `ui_chrome` (шторка, тулбар, меню), `session`, `config`.
+
+mod config;
+mod fastcard;
+mod icons;
+mod jni_bridge;
+mod keymap;
+mod pages;
+mod platform_wrap;
+mod prof;
+mod pty;
+mod radial;
+mod renderer;
+mod session;
+mod theme;
+mod ui_chrome;
+
+use std::{
+    path::PathBuf,
+    rc::Rc,
+    sync::{Arc, Mutex, MutexGuard},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+use gpui::{
+    div, prelude::*, px, rgb, App, Application, Context, IntoElement, Render, Window, WindowOptions,
+};
+use gpui_mobile::android::jni;
+
+use config::{BellMode, MacroStep, TermuxConfig};
+use keymap::{encode_key_combo, encode_named_key, encode_text_input, KeyOutput, ModState, ModifiersState};
+use renderer::{
+    render_terminal_canvas, CanvasAction, RendererCache, SessionSnapshotTarget, TerminalPaintInput,
+};
+use session::SessionManager;
+use pages::{PageCmd, PageData, PageEffect, PageSink};
+use radial::{render_radial, RadialState};
+use theme::ThemePalette;
+use ui_chrome::{
+    render_drawer, render_drawer_handle, render_modal, render_selection_bar, render_toolbar,
+    ChromeProps, CommandSink, ModalState, ToolbarPage, UiCommand, UiExtraKey, UiMacroItem,
+};
+
+/// Куда направлять текст, пришедший из IME.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Route {
+    Terminal,
+    TextInput,
+    Rename,
+    Field,
+}
+
+/// Общее состояние, доступное из потоков PTY, JNI и главного потока GPUI.
+struct Core {
+    sessions: SessionManager,
+    config: TermuxConfig,
+    mods: ModifiersState,
+    last_tap: [u64; 4],
+    repaint: async_channel::Sender<()>,
+    home: PathBuf,
+    route: Route,
+    text_buf: String,
+    rename_buf: String,
+    rename_index: usize,
+    wake_lock: bool,
+    quit: bool,
+    pages: PageData,
+}
+
+type Shared = Arc<Mutex<Core>>;
+
+fn lock(core: &Shared) -> MutexGuard<'_, Core> {
+    let _p = prof::scope("lock.core");
+    core.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+impl Core {
+    fn repaint(&self) {
+        let _ = self.repaint.try_send(());
+    }
+
+    fn app_cursor(&self) -> bool {
+        self.sessions
+            .active()
+            .is_some_and(|s| s.parser.screen().application_cursor())
+    }
+
+    fn notify_service(&self) {
+        jni_bridge::update_service_notification(self.sessions.len(), self.wake_lock);
+    }
+
+    /// Отправляет байты активному сеансу. Если процесс завершён, Enter закрывает сеанс.
+    fn send_input(&mut self, bytes: &[u8]) {
+        let Some(s) = self.sessions.active_mut() else {
+            return;
+        };
+        if !s.running {
+            if bytes.contains(&b'\r') {
+                let idx = self.sessions.active_index();
+                self.sessions.close_at(idx);
+                self.after_close();
+            }
+            return;
+        }
+        s.send_bytes(bytes);
+        self.repaint();
+    }
+
+    fn after_close(&mut self) {
+        self.notify_service();
+        if self.sessions.is_empty() {
+            self.quit = true;
+            jni_bridge::request_shutdown();
+        }
+        self.repaint();
+    }
+
+    /// Текст из IME или с экранной клавиатуры с учётом Ctrl/Alt/Fn.
+    fn commit_text(&mut self, text: &str) {
+    let _p = prof::scope("core.commit");
+        match self.route {
+            Route::TextInput => {
+                for ch in text.chars() {
+                    match ch {
+                        '\u{7f}' | '\u{8}' => {
+                            self.text_buf.pop();
+                        }
+                        '\n' | '\r' => {
+                            let t = std::mem::take(&mut self.text_buf);
+                            let mut out = t.into_bytes();
+                            out.push(b'\r');
+                            self.send_input(&out);
+                        }
+                        c => self.text_buf.push(c),
+                    }
+                }
+                self.repaint();
+            }
+            Route::Rename => {
+                for ch in text.chars() {
+                    match ch {
+                        '\u{7f}' | '\u{8}' => {
+                            self.rename_buf.pop();
+                        }
+                        '\n' | '\r' => self.apply_rename(),
+                        c => self.rename_buf.push(c),
+                    }
+                }
+                self.repaint();
+            }
+            Route::Field => {
+                if self.pages.field_focused {
+                    let digits_only = self.pages.kind == Some(pages::PageKind::Adb);
+                    for ch in text.chars() {
+                        match ch {
+                            '\u{7f}' | '\u{8}' => {
+                                self.pages.field.pop();
+                            }
+                            '\n' | '\r' => {}
+                            c if digits_only => {
+                                if c.is_ascii_digit() && self.pages.field.len() < 6 {
+                                    self.pages.field.push(c);
+                                }
+                            }
+                            c => self.pages.field.push(c),
+                        }
+                    }
+                }
+                self.repaint();
+            }
+            Route::Terminal => {
+                let app = self.app_cursor();
+                let mut mods = self.mods;
+                let out = encode_text_input(text, &mut mods, app);
+                self.mods = mods;
+                self.run_output(out);
+            }
+        }
+    }
+
+    fn run_output(&mut self, out: KeyOutput) {
+        match out {
+            KeyOutput::Bytes(b) => self.send_input(&b),
+            KeyOutput::Paste => self.paste_clipboard(),
+            _ => self.repaint(),
+        }
+    }
+
+    fn apply_rename(&mut self) {
+        let name = self.rename_buf.trim().to_string();
+        if let Some(s) = self.sessions.get_mut(self.rename_index) {
+            s.custom_name = if name.is_empty() { None } else { Some(name) };
+        }
+        self.route = Route::Terminal;
+        self.repaint();
+    }
+
+    fn paste_clipboard(&mut self) {
+        let text = jni_bridge::get_clipboard();
+        if let Some(s) = self.sessions.active_mut() {
+            s.paste_text(&text);
+        }
+        self.repaint();
+    }
+
+    fn copy_selection(&mut self) {
+        if let Some(s) = self.sessions.active_mut() {
+            let text = s.selected_text();
+            if !text.is_empty() {
+                jni_bridge::set_clipboard(&text);
+            }
+            s.selection = None;
+        }
+        self.repaint();
+    }
+
+    /// Аппаратная клавиатура: `(keyCode, unicode, ctrl, alt, shift)`.
+    fn hardware_key(&mut self, code: i32, unicode: i32, ctrl: bool, alt: bool, shift: bool) -> bool {
+    let _p = prof::scope("core.hwkey");
+        let mut mods: ModifiersState = self.mods;
+        if ctrl && mods.ctrl == ModState::Off {
+            mods.ctrl = ModState::OneShot;
+        }
+        if alt && mods.alt == ModState::Off {
+            mods.alt = ModState::OneShot;
+        }
+        if shift && mods.shift == ModState::Off {
+            mods.shift = ModState::OneShot;
+        }
+        let app = self.app_cursor();
+        let name = match code {
+            19 => Some("UP"),
+            20 => Some("DOWN"),
+            21 => Some("LEFT"),
+            22 => Some("RIGHT"),
+            61 => Some("TAB"),
+            111 => Some("ESC"),
+            92 => Some("PGUP"),
+            93 => Some("PGDN"),
+            122 => Some("HOME"),
+            123 => Some("END"),
+            112 => Some("DEL"),
+            124 => Some("INS"),
+            131..=142 => Some(["F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12"]
+                [(code - 131) as usize]),
+            _ => None,
+        };
+        if code == 124 && shift {
+            self.paste_clipboard();
+            return true;
+        }
+        let ch = u32::try_from(unicode).ok().and_then(char::from_u32).filter(|c| *c != '\0');
+        if ctrl && shift {
+            match ch {
+                Some('c') | Some('C') => {
+                    self.copy_selection();
+                    return true;
+                }
+                Some('v') | Some('V') => {
+                    self.paste_clipboard();
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        let out = if let Some(n) = name {
+            encode_named_key(n, &mut mods, app)
+        } else if let Some(c) = ch {
+            encode_text_input(&c.to_string(), &mut mods, app)
+        } else {
+            return false;
+        };
+        mods.consume_oneshots();
+        self.mods = mods;
+        self.run_output(out);
+        true
+    }
+}
+
+/// Создаёт сеанс и запускает для него PTY.
+fn start_session(core: &Shared, rows: u16, cols: u16) -> bool {
+    let _p = prof::scope("pty.spawn");
+    let (id, home, scroll) = {
+        let mut c = lock(core);
+        let scroll = c.config.scrollback_rows;
+        let Some(id) = c.sessions.add_session(rows, cols, scroll) else {
+            return false;
+        };
+        (id, c.home.clone(), scroll)
+    };
+    let _ = scroll;
+    let env = jni_bridge::get_termux_env_block();
+    let out_core = core.clone();
+    let exit_core = core.clone();
+    let callbacks = pty::PtyCallbacks {
+        on_output: Box::new(move |bytes: &[u8]| {
+            let _p = prof::scope("pty.feed");
+            let (bell, clip, mode) = {
+                let mut c = lock(&out_core);
+                let mode = c.config.bell;
+                let r = c.sessions.by_id_mut(id).map(|s| s.feed(bytes));
+                c.repaint();
+                match r {
+                    Some((b, cl)) => (b, cl, mode),
+                    None => (false, None, mode),
+                }
+            };
+            if bell && mode == BellMode::Vibrate {
+                jni_bridge::haptic(2);
+            }
+            if let Some(text) = clip {
+                jni_bridge::set_clipboard(&text);
+            }
+        }),
+        on_exit: Box::new(move |code| {
+            let mut c = lock(&exit_core);
+            if let Some(s) = c.sessions.by_id_mut(id) {
+                s.mark_exited(code);
+            }
+            c.repaint();
+        }),
+    };
+    match pty::spawn_session(rows, cols, id, &home, &env, callbacks) {
+        Ok(spawned) => {
+            let mut c = lock(core);
+            if let Some(s) = c.sessions.by_id_mut(id) {
+                s.attach_pty(spawned);
+            }
+            c.notify_service();
+            c.repaint();
+        }
+        Err(e) => {
+            log::error!("PTY: {e}");
+            let mut c = lock(core);
+            if let Some(s) = c.sessions.by_id_mut(id) {
+                let _ = s.feed(format!("PTY: {e}\r\n").as_bytes());
+            }
+            c.repaint();
+        }
+    }
+    true
+}
+
+/// Корневой вид: состояние интерфейса, который не нужен потокам PTY.
+struct Root {
+    core: Shared,
+    cache: Arc<Mutex<RendererCache>>,
+    target: Arc<Mutex<Option<SessionSnapshotTarget>>>,
+    drawer_open: bool,
+    drawer_drag: Option<f32>,
+    toolbar_visible: bool,
+    nav_visible: bool,
+    page: ToolbarPage,
+    modal: ModalState,
+    dark: bool,
+    font_size: f32,
+    font_gen: u64,
+    custom_font: Option<Arc<Vec<u8>>>,
+    keep_screen_on: bool,
+    keyboard_shown: bool,
+    blink_on: bool,
+    radial: Option<RadialState>,
+    viewport: (f32, f32),
+    hud: bool,
+    prof_paused: bool,
+    prof_collapsed: bool,
+    prof_sync: bool,
+    /// Автотест кадров (файл ~/.termux/gpui-gfx.conf, строка bench=1): до этого момента рисуем кадры непрерывно.
+    bench_until: Option<Instant>,
+    bench_scene: String,
+    prof_rows: Vec<prof::Row>,
+    /// Момент последнего ввода, ещё не отражённого в кадре (для замера «ввод→кадр»).
+    input_at: Option<Instant>,
+    last_render: Option<Instant>,
+    last_gap_ms: f32,
+}
+
+impl Root {
+    fn new(core: Shared) -> Self {
+        let (font_size, custom_font) = {
+            let c = lock(&core);
+            (c.config.default_font_size, c.config.custom_font.clone().map(Arc::new))
+        };
+        let c2 = core.clone();
+        let target = SessionSnapshotTarget::new(move |f| {
+            let mut g = lock(&c2);
+            if let Some(s) = g.sessions.active_mut() {
+                f(s);
+            }
+        });
+        Self {
+            core,
+            cache: Arc::new(Mutex::new(RendererCache::default())),
+            target: Arc::new(Mutex::new(Some(target))),
+            drawer_open: false,
+            drawer_drag: None,
+            toolbar_visible: true,
+            nav_visible: false,
+            page: ToolbarPage::ExtraKeys,
+            modal: ModalState::None,
+            dark: true,
+            font_size,
+            font_gen: 1,
+            custom_font,
+            keep_screen_on: false,
+            keyboard_shown: false,
+            blink_on: true,
+            radial: None,
+            viewport: (1080.0, 2400.0),
+            hud: false,
+            prof_paused: false,
+            prof_collapsed: false,
+            prof_sync: false,
+            bench_until: None,
+            bench_scene: String::new(),
+            prof_rows: Vec::new(),
+            input_at: None,
+            last_render: None,
+            last_gap_ms: 1000.0,
+        }
+    }
+
+    fn set_keyboard(&mut self, show: bool) {
+        self.keyboard_shown = show;
+        if show {
+            gpui_mobile::show_keyboard();
+        } else {
+            gpui_mobile::hide_keyboard();
+        }
+    }
+
+    fn sync_route(&mut self) {
+        let mut c = lock(&self.core);
+        c.route = if c.pages.kind.is_some() {
+            Route::Field
+        } else if matches!(self.modal, ModalState::RenameSession { .. }) {
+            Route::Rename
+        } else if self.toolbar_visible && self.page == ToolbarPage::TextInput {
+            Route::TextInput
+        } else {
+            Route::Terminal
+        };
+    }
+
+    fn grid_size(&self) -> (u16, u16) {
+        let c = lock(&self.core);
+        c.sessions
+            .active()
+            .map(|s| s.parser.screen().size())
+            .unwrap_or((24, 80))
+    }
+
+    fn canvas_action(&mut self, action: CanvasAction, cx: &mut Context<Self>) {
+    let _p = prof::scope("ui.canvas_act");
+        self.input_at.get_or_insert_with(Instant::now);
+        match action {
+            CanvasAction::OpenUrlPrompt(url) => self.modal = ModalState::SelectUrlAction { url },
+            CanvasAction::ShowIme => self.set_keyboard(true),
+            CanvasAction::HapticLongPress => jni_bridge::haptic(1),
+            CanvasAction::DrawerDrag(off) => self.drawer_drag = off,
+            CanvasAction::SetDrawerOpen(open) => {
+                self.drawer_open = open;
+                self.drawer_drag = None;
+            }
+            CanvasAction::StepFontSize(d) => self.change_font(d),
+            CanvasAction::Repaint => {}
+            CanvasAction::RadialStart(x, y) => {
+                let labels: Vec<String> = lock(&self.core)
+                    .config
+                    .macros
+                    .iter()
+                    .map(|m| m.name.clone())
+                    .collect();
+                self.radial = RadialState::new(x, y, &labels, self.viewport);
+                if self.radial.is_some() {
+                    jni_bridge::haptic(1);
+                }
+            }
+            CanvasAction::RadialMove(x, y) => {
+                if let Some(r) = self.radial.as_mut() {
+                    if r.move_to(x, y) {
+                        jni_bridge::haptic(0);
+                    }
+                }
+            }
+            CanvasAction::RadialEnd(..) => {
+                if let Some(r) = self.radial.take() {
+                    if let Some(i) = r.sel {
+                        self.run_macro(i);
+                    }
+                }
+            }
+            CanvasAction::RadialCancel => self.radial = None,
+        }
+        self.sync_route();
+        cx.notify();
+    }
+
+    fn change_font(&mut self, delta: f32) {
+        self.font_size = (self.font_size + delta).clamp(6.0, 48.0);
+    }
+
+    fn run_macro(&mut self, index: usize) {
+        let (steps, tx_core) = {
+            let c = lock(&self.core);
+            (
+                c.config.macros.get(index).map(|m| m.steps.clone()),
+                self.core.clone(),
+            )
+        };
+        let Some(steps) = steps else { return };
+        std::thread::spawn(move || {
+            for step in steps {
+                match step {
+                    MacroStep::Text(t) => lock(&tx_core).send_input(t.as_bytes()),
+                    MacroStep::Key(k) => {
+                        let mut c = lock(&tx_core);
+                        let app = c.app_cursor();
+                        for out in encode_key_combo(&k, app) {
+                            c.run_output(out);
+                        }
+                    }
+                    MacroStep::DelayMs(ms) => std::thread::sleep(Duration::from_millis(ms.min(5000))),
+                    MacroStep::Clipboard => lock(&tx_core).paste_clipboard(),
+                }
+            }
+        });
+    }
+
+    fn press_extra_key(&mut self, row: usize, col: usize, use_popup: bool) {
+        let mut c = lock(&self.core);
+        let Some(mut spec) = c.config.extra_keys.get(row).and_then(|r| r.get(col)).cloned() else {
+            return;
+        };
+        if use_popup {
+            if let Some(p) = spec.popup.clone() {
+                spec = *p;
+            }
+        }
+        if let Some(seq) = spec.macro_seq.clone() {
+            let app = c.app_cursor();
+            for out in encode_key_combo(&seq, app) {
+                c.run_output(out);
+            }
+            return;
+        }
+        let name = spec.key.to_uppercase();
+        let now = now_ms();
+        match name.as_str() {
+            "CTRL" => {
+                let mut l = c.last_tap[0];
+                c.mods.ctrl.on_tap(now, &mut l);
+                c.last_tap[0] = l;
+            }
+            "ALT" => {
+                let mut l = c.last_tap[1];
+                c.mods.alt.on_tap(now, &mut l);
+                c.last_tap[1] = l;
+            }
+            "SHIFT" => {
+                let mut l = c.last_tap[2];
+                c.mods.shift.on_tap(now, &mut l);
+                c.last_tap[2] = l;
+            }
+            "FN" => {
+                let mut l = c.last_tap[3];
+                c.mods.fn_mod.on_tap(now, &mut l);
+                c.last_tap[3] = l;
+            }
+            _ => {
+                let app = c.app_cursor();
+                let mut mods = c.mods;
+                let out = encode_named_key(&spec.key, &mut mods, app);
+                c.mods = mods;
+                drop(c);
+                self.run_ui_output(out);
+                return;
+            }
+        }
+        c.repaint();
+    }
+
+    fn run_ui_output(&mut self, out: KeyOutput) {
+        match out {
+            KeyOutput::ToggleKeyboard => {
+                let show = !self.keyboard_shown;
+                self.set_keyboard(show);
+            }
+            KeyOutput::ToggleDrawer => self.drawer_open = !self.drawer_open,
+            KeyOutput::ToggleToolbar => self.toolbar_visible = !self.toolbar_visible,
+            other => lock(&self.core).run_output(other),
+        }
+    }
+
+    fn handle(&mut self, cmd: UiCommand, cx: &mut Context<Self>) {
+    let _p = prof::scope("ui.handle");
+        self.input_at.get_or_insert_with(Instant::now);
+        match cmd {
+            UiCommand::SelectSession(i) => {
+                lock(&self.core).sessions.switch_to(i);
+                self.drawer_open = false;
+            }
+            UiCommand::NewSession => {
+                let (rows, cols) = self.grid_size();
+                start_session(&self.core, rows, cols);
+                self.drawer_open = false;
+            }
+            UiCommand::CloseSession(i) => {
+                let mut c = lock(&self.core);
+                c.sessions.close_at(i);
+                c.after_close();
+                self.modal = ModalState::None;
+            }
+            UiCommand::OpenSessionMenu(i) => self.modal = ModalState::SessionMenu { session_index: i },
+            UiCommand::StartRenameSession(i) => {
+                let mut c = lock(&self.core);
+                let name = c.sessions.get(i).map(|s| s.display_name().to_string()).unwrap_or_default();
+                c.rename_buf = name.clone();
+                c.rename_index = i;
+                self.modal = ModalState::RenameSession { session_index: i, buffer: name };
+                drop(c);
+                self.set_keyboard(true);
+            }
+            UiCommand::ConfirmRenameSession(_) => {
+                lock(&self.core).apply_rename();
+                self.modal = ModalState::None;
+            }
+            UiCommand::CancelModal => self.modal = ModalState::None,
+            UiCommand::OpenDrawer => self.drawer_open = true,
+            UiCommand::CloseDrawer => self.drawer_open = false,
+            UiCommand::ToggleDrawer => self.drawer_open = !self.drawer_open,
+            UiCommand::ToggleKeyboard => {
+                let show = !self.keyboard_shown;
+                self.set_keyboard(show);
+            }
+            UiCommand::ToggleToolbarNav => self.nav_visible = !self.nav_visible,
+            UiCommand::SetToolbarPage(p) => self.page = p,
+            UiCommand::PressExtraKey { row, col, use_popup } => self.press_extra_key(row, col, use_popup),
+            UiCommand::RunMacro(i) => self.run_macro(i),
+            UiCommand::SubmitTextInput => {
+                let mut c = lock(&self.core);
+                let mut out = std::mem::take(&mut c.text_buf).into_bytes();
+                out.push(b'\r');
+                c.send_input(&out);
+            }
+            UiCommand::ClearTextInput => lock(&self.core).text_buf.clear(),
+            UiCommand::BackspaceTextInput => {
+                lock(&self.core).text_buf.pop();
+            }
+            UiCommand::CopySelection => lock(&self.core).copy_selection(),
+            UiCommand::PasteRequest => {
+                let text = jni_bridge::get_clipboard();
+                if text.contains('\n') {
+                    self.modal = ModalState::ConfirmPaste { text };
+                } else if let Some(s) = lock(&self.core).sessions.active_mut() {
+                    s.paste_text(&text);
+                }
+            }
+            UiCommand::ConfirmPaste(text) => {
+                if let Some(s) = lock(&self.core).sessions.active_mut() {
+                    s.paste_text(&text);
+                }
+                self.modal = ModalState::None;
+            }
+            UiCommand::SelectAll => {
+                if let Some(s) = lock(&self.core).sessions.active_mut() {
+                    let _ = s.select_all_visible();
+                }
+                self.modal = ModalState::None;
+            }
+            UiCommand::ClearSelection => {
+                if let Some(s) = lock(&self.core).sessions.active_mut() {
+                    s.selection = None;
+                }
+                self.modal = ModalState::None;
+            }
+            UiCommand::OpenContextMenu => self.modal = ModalState::ContextMenu,
+            UiCommand::OpenUrlPicker => {
+                let urls = lock(&self.core)
+                    .sessions
+                    .active_mut()
+                    .map(|s| s.extract_urls())
+                    .unwrap_or_default();
+                self.modal = if urls.is_empty() {
+                    ModalState::None
+                } else {
+                    ModalState::SelectUrlList { urls }
+                };
+            }
+            UiCommand::PickUrl(url) => self.modal = ModalState::SelectUrlAction { url },
+            UiCommand::UrlCopy(url) => {
+                jni_bridge::set_clipboard(&url);
+                self.modal = ModalState::None;
+            }
+            UiCommand::UrlOpen(url) => {
+                jni_bridge::open_url(&url);
+                self.modal = ModalState::None;
+            }
+            UiCommand::UrlShare(url) => {
+                jni_bridge::share_text("", &url);
+                self.modal = ModalState::None;
+            }
+            UiCommand::ShareTranscript => {
+                let text = lock(&self.core)
+                    .sessions
+                    .active_mut()
+                    .map(|s| s.extract_transcript())
+                    .unwrap_or_default();
+                jni_bridge::share_text("Transcript", &text);
+                self.modal = ModalState::None;
+            }
+            UiCommand::ShareSelection => {
+                let text = lock(&self.core)
+                    .sessions
+                    .active()
+                    .map(|s| s.selected_text())
+                    .unwrap_or_default();
+                if !text.is_empty() {
+                    jni_bridge::share_text("", &text);
+                }
+                self.modal = ModalState::None;
+            }
+            UiCommand::ResetTerminal => {
+                if let Some(s) = lock(&self.core).sessions.active_mut() {
+                    s.reset_terminal();
+                }
+                self.modal = ModalState::None;
+            }
+            UiCommand::KillCurrentProcess => {
+                if let Some(s) = lock(&self.core).sessions.active() {
+                    s.kill_process();
+                }
+                self.modal = ModalState::None;
+            }
+            UiCommand::ChangeFontSize(d) => self.change_font(d),
+            UiCommand::ToggleDarkTheme => self.dark = !self.dark,
+            UiCommand::ReloadConfig => {
+                let cfg = TermuxConfig::load();
+                let mut c = lock(&self.core);
+                self.custom_font = cfg.custom_font.clone().map(Arc::new);
+                self.font_gen += 1;
+                let limit = cfg.scrollback_rows;
+                c.config = cfg;
+                for s in c.sessions.iter_mut() {
+                    s.set_scrollback_limit(limit);
+                }
+            }
+            UiCommand::ToggleKeepScreenOn => {
+                self.keep_screen_on = !self.keep_screen_on;
+                jni_bridge::set_keep_screen_on(self.keep_screen_on);
+            }
+            UiCommand::ToggleWakeLock => {
+                let mut c = lock(&self.core);
+                c.wake_lock = jni_bridge::toggle_wake_lock();
+                c.notify_service();
+            }
+            UiCommand::OpenStyle => self.modal = ModalState::StyleDialog,
+            UiCommand::OpenHelp => self.modal = ModalState::HelpDialog,
+            UiCommand::OpenSettings => {
+                self.modal = ModalState::None;
+                self.drawer_open = false;
+                pages::open(&self.core, pages::PageKind::Settings);
+            }
+            UiCommand::ToggleHud => {
+                self.hud = !self.hud;
+                self.prof_paused = false;
+                self.prof_collapsed = false;
+                prof::reset();
+                prof::set_enabled(self.hud);
+                if !self.hud {
+                    self.prof_sync = false;
+                    gpui_wgpu::SYNC_GPU.store(false, std::sync::atomic::Ordering::Relaxed);
+                }
+                self.modal = ModalState::None;
+            }
+            UiCommand::OpenPage(kind) => {
+                self.modal = ModalState::None;
+                self.drawer_open = false;
+                pages::open(&self.core, kind);
+            }
+            UiCommand::QuitApp => {
+                lock(&self.core).sessions.kill_all();
+                jni_bridge::request_shutdown();
+            }
+        }
+        self.sync_route();
+        cx.notify();
+    }
+
+    fn handle_page(&mut self, cmd: PageCmd, cx: &mut Context<Self>) {
+    let _p = prof::scope("ui.page_cmd");
+        self.input_at.get_or_insert_with(Instant::now);
+        if let PageCmd::Ui(ui) = cmd {
+            self.handle(ui, cx);
+            return;
+        }
+        let focus = matches!(cmd, PageCmd::FocusField);
+        match pages::handle(&self.core, cmd) {
+            PageEffect::None => {}
+            PageEffect::OpenDevSettings => jni_bridge::open_dev_settings(),
+            PageEffect::NewSessionWith(command) => {
+                pages::close(&self.core);
+                let (rows, cols) = self.grid_size();
+                if start_session(&self.core, rows, cols) {
+                    lock(&self.core).send_input(format!("{command}\r").as_bytes());
+                }
+            }
+        }
+        if focus {
+            self.set_keyboard(true);
+        }
+        self.sync_route();
+        cx.notify();
+    }
+
+    /// Шапка профайлера: FPS (кадры, реально нарисованные за последнюю секунду), худший кадр и задержка ввода.
+    fn hud_text(&self) -> Option<String> {
+        if !self.hud {
+            return None;
+        }
+        let row = |name: &str| self.prof_rows.iter().find(|r| r.name == name);
+        let fps = match row("gpui.frame(всё)") {
+            Some(f) => format!("{:.0} FPS · кадр ср {:.0} макс {:.0} мс", f.per_sec, f.avg_ms, f.max_ms),
+            None => "0 FPS (экран не меняется)".to_string(),
+        };
+        Some(match row("lat.ввод→кадр") {
+            Some(l) => format!("{fps}\nввод→кадр ср {:.0} пик {:.0} мс", l.avg_ms, l.all_max_ms),
+            None => fps,
+        })
+    }
+
+    fn props(&self) -> ChromeProps {
+    let _p = prof::scope("ui.props");
+        let c = lock(&self.core);
+        let m = c.mods;
+        let state_of = |name: &str| -> ModState {
+            match name {
+                "CTRL" => m.ctrl,
+                "ALT" => m.alt,
+                "SHIFT" => m.shift,
+                "FN" => m.fn_mod,
+                _ => ModState::Off,
+            }
+        };
+        let extra_keys = c
+            .config
+            .extra_keys
+            .iter()
+            .map(|row| {
+                row.iter()
+                    .map(|k| {
+                        let st = state_of(&k.key.to_uppercase());
+                        UiExtraKey {
+                            label: if c.config.all_caps { k.display.to_uppercase() } else { k.display.clone() },
+                            popup_label: k.popup.as_ref().map(|p| p.display.clone()),
+                            active: st.is_active(),
+                            locked: st.is_locked(),
+                        }
+                    })
+                    .collect()
+            })
+            .collect();
+        let modal = match &self.modal {
+            ModalState::RenameSession { session_index, .. } => ModalState::RenameSession {
+                session_index: *session_index,
+                buffer: c.rename_buf.clone(),
+            },
+            other => other.clone(),
+        };
+        ChromeProps {
+            dark_theme: self.dark,
+            drawer_open: self.drawer_open,
+            drawer_drag_offset: self.drawer_drag,
+            sessions: c.sessions.views(),
+            toolbar_visible: self.toolbar_visible,
+            toolbar_nav_visible: self.nav_visible,
+            toolbar_page: self.page,
+            extra_keys,
+            macros: c
+                .config
+                .macros
+                .iter()
+                .map(|m| UiMacroItem { name: m.name.clone() })
+                .collect(),
+            text_input_buffer: c.text_buf.clone(),
+            has_selection: c.sessions.active().is_some_and(|s| s.selection.is_some()),
+            current_pid: c.sessions.active().filter(|s| s.running).map(|s| s.pid),
+            font_size: self.font_size,
+            keep_screen_on: self.keep_screen_on,
+            wake_lock_held: c.wake_lock,
+            hud: self.hud,
+            modal,
+        }
+    }
+}
+
+impl Render for Root {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let weak = cx.entity().downgrade();
+        let w1 = weak.clone();
+        let on_cmd: CommandSink = Rc::new(move |cmd, _window, app| {
+            let _ = w1.update(app, |this, cx| this.handle(cmd, cx));
+        });
+        let w2 = weak.clone();
+        let on_action: Rc<dyn Fn(CanvasAction, &mut Window, &mut App)> =
+            Rc::new(move |action, _window, app| {
+                let _ = w2.update(app, |this, cx| this.canvas_action(action, cx));
+            });
+
+        if self.bench_until.is_some_and(|t| Instant::now() < t) {
+            window.request_animation_frame();
+        }
+        if self.bench_until.is_some() && self.bench_scene == "blank" {
+            return div().size_full().bg(rgb(0x101216)).into_any_element();
+        }
+        if self.bench_until.is_some() && (self.bench_scene.starts_with("rr") || self.bench_scene.starts_with("bb")) {
+            // rrN: только скругление; bbN: только граница.
+            let rounded = self.bench_scene.starts_with("rr");
+            let n: usize = self.bench_scene[2..].parse().unwrap_or(1);
+            let mut d = div().size_full().relative().bg(rgb(0x101216));
+            for i in 0..n {
+                let mut l = div().absolute().top(px(8.0 + i as f32)).left(px(8.0)).right(px(8.0)).bottom(px(8.0)).bg(gpui::rgba(0x40608040));
+                if rounded { l = l.rounded(px(24.0)); } else { l = l.border_1().border_color(gpui::rgba(0x80a0c0ff)); }
+                d = d.child(l);
+            }
+            return d.into_any_element();
+        }
+        if self.bench_until.is_some() && (self.bench_scene.starts_with("fgrid") || self.bench_scene.starts_with("ogrid")) {
+            // fgridN / ogridN: N карточек подряд на весь экран (как настройки): плоскими кусками / обычным скруглённым квадом.
+            let fast = self.bench_scene.starts_with("fgrid");
+            let n: usize = self.bench_scene[5..].parse().unwrap_or(1);
+            let bg = gpui::rgb(0x1e2025);
+            let line = gpui::rgba(0xffffff22);
+            let mut d = div().size_full().bg(rgb(0x101216)).flex().flex_col().gap(px(8.0)).p(px(8.0));
+            for _ in 0..n {
+                let mut c = div().flex_1().w_full().relative();
+                if fast {
+                    c = c.child(fastcard::decor(bg.into(), line.into(), 16.0, 1.0));
+                } else {
+                    c = c.bg(bg).border_1().border_color(line).rounded(px(16.0));
+                }
+                d = d.child(c);
+            }
+            return d.into_any_element();
+        }
+        if self.bench_until.is_some() && (self.bench_scene.starts_with("fast") || self.bench_scene.starts_with("opq")) {
+            // fastN: карточки плоскими кусками; opqN: те же карточки обычным скруглённым прямоугольником.
+            let fast = self.bench_scene.starts_with("fast");
+            let n: usize = self.bench_scene[if fast { 4 } else { 3 }..].parse().unwrap_or(1);
+            let bg = gpui::rgb(0x1e2025);
+            let line = gpui::rgba(0xffffff22);
+            let mut d = div().size_full().relative().bg(rgb(0x101216));
+            for i in 0..n {
+                let mut c = div().absolute().top(px(8.0 + i as f32)).left(px(8.0)).right(px(8.0)).bottom(px(8.0)).relative();
+                if fast {
+                    c = c.child(fastcard::decor(bg.into(), line.into(), 16.0, 1.0));
+                } else {
+                    c = c.bg(bg).border_1().border_color(line).rounded(px(16.0));
+                }
+                d = d.child(c);
+            }
+            return d.into_any_element();
+        }
+        if self.bench_until.is_some() && self.bench_scene.starts_with("round") {
+            let n: usize = self.bench_scene[5..].parse().unwrap_or(1);
+            let mut d = div().size_full().relative().bg(rgb(0x101216));
+            for i in 0..n {
+                d = d.child(
+                    div().absolute().top(px(8.0 + i as f32)).left(px(8.0)).right(px(8.0)).bottom(px(8.0))
+                        .rounded(px(24.0)).border_1().border_color(gpui::rgba(0x80a0c0ff))
+                        .bg(gpui::rgba(0x40608040)),
+                );
+            }
+            return d.into_any_element();
+        }
+        if self.bench_until.is_some() && self.bench_scene == "text" {
+            let mut d = div().size_full().bg(rgb(0x101216)).flex().flex_col().text_size(px(14.0)).text_color(rgb(0xe0e0e0));
+            for i in 0..70 {
+                d = d.child(format!("{i:02} Привет, мир! The quick brown fox jumps over the lazy dog 0123456789 ~/god-termux $ ls -la"));
+            }
+            return d.into_any_element();
+        }
+        if self.bench_until.is_some() && self.bench_scene.starts_with("layers") {
+            // Диагностика: N полноэкранных полупрозрачных слоёв (цена заполнения).
+            let n: usize = self.bench_scene[6..].parse().unwrap_or(1);
+            let mut d = div().size_full().relative().bg(rgb(0x101216));
+            for i in 0..n {
+                d = d.child(div().absolute().top_0().left_0().size_full().bg(gpui::rgba(0x40608040 + ((i as u32) & 3))));
+            }
+            return d.into_any_element();
+        }
+        let t0 = Instant::now();
+        if let Some(prev) = self.last_render.replace(t0) {
+            // Ритм кадров считаем только внутри непрерывного движения (прокрутка, инерция): два коротких интервала подряд.
+            let gap = t0.duration_since(prev).as_secs_f32() * 1000.0;
+            if gap < 100.0 && self.last_gap_ms < 100.0 {
+                prof::record("frame.в движении", Duration::from_secs_f32(gap / 1000.0));
+            }
+            self.last_gap_ms = gap;
+        }
+        let vp = window.viewport_size();
+        self.viewport = (vp.width.into(), vp.height.into());
+        let w3 = weak.clone();
+        let on_page: PageSink = Rc::new(move |cmd, _window, app| {
+            let _ = w3.update(app, |this, cx| this.handle_page(cmd, cx));
+        });
+        let mut page_data = lock(&self.core).pages.clone();
+        if page_data.kind == Some(pages::PageKind::Settings) {
+            let c = lock(&self.core);
+            page_data.settings = pages::SettingsInfo {
+                sessions: c.sessions.len(),
+                font_size: self.font_size,
+                dark: self.dark,
+                wake_lock: c.wake_lock,
+                keep_screen: self.keep_screen_on,
+                toolbar_nav: self.nav_visible,
+                profiler: self.hud,
+            };
+        }
+        let props = self.props();
+        let theme = ThemePalette::for_mode(self.dark);
+        let ins = window.insets();
+        let eff = ins.effective();
+        let page_open = page_data.kind.is_some();
+        // All pages cover the viewport with an opaque background and occlude input.
+        // Keep the modal, radial menu and profiler above them.
+        static UNDERLAY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let show_terminal = !page_open || *UNDERLAY.get_or_init(|| {
+            prof::conf("underlay").as_deref() == Some("1")
+        });
+
+        if self.hud && !self.prof_paused {
+            self.prof_rows = prof::snapshot();
+        }
+        let hud_text = self.hud_text();
+        let w4 = weak.clone();
+        let on_prof: prof::ProfSink = Rc::new(move |cmd, _w, app| {
+            let _ = w4.update(app, |this, cx| {
+                match cmd {
+                    prof::ProfCmd::Reset => prof::reset(),
+                    prof::ProfCmd::TogglePause => this.prof_paused = !this.prof_paused,
+                    prof::ProfCmd::Collapse => this.prof_collapsed = true,
+                    prof::ProfCmd::ToggleSync => {
+                        this.prof_sync = !this.prof_sync;
+                        gpui_wgpu::SYNC_GPU.store(this.prof_sync, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    prof::ProfCmd::Expand => this.prof_collapsed = false,
+                    prof::ProfCmd::Close => {
+                        this.hud = false;
+                        prof::set_enabled(false);
+                        this.prof_sync = false;
+                        gpui_wgpu::SYNC_GPU.store(false, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
+                cx.notify();
+            });
+        });
+        let panel = if self.hud {
+            Some(prof::render_panel(&self.prof_rows, hud_text.as_deref().unwrap_or(""), self.prof_paused, self.prof_collapsed, self.prof_sync, ins.safe_area.top, on_prof))
+        } else {
+            None
+        };
+        let tree = div()
+            .size_full()
+            .relative()
+            .when(show_terminal, |root| {
+                let (palette, cursor_style, bg) = {
+                    let c = lock(&self.core);
+                    let style = c
+                        .sessions
+                        .active()
+                        .map(|s| s.effective_cursor_style(c.config.cursor_style))
+                        .unwrap_or(c.config.cursor_style);
+                    (c.config.palette.clone(), style, c.config.palette.bg)
+                };
+
+                let input = TerminalPaintInput {
+                    font_size: self.font_size,
+                    font_gen: self.font_gen,
+                    custom_font: self.custom_font.clone(),
+                    palette,
+                    cursor_style,
+                    cursor_blink_on: self.blink_on,
+                    drawer_open: self.drawer_open,
+                    modal_open: !matches!(self.modal, ModalState::None),
+                    theme: theme.clone(),
+                };
+                let canvas = render_terminal_canvas(
+                    self.target.clone(),
+                    self.cache.clone(),
+                    input,
+                    on_action,
+                );
+
+                root.bg(rgb(bg))
+                    .child(
+                        div()
+                            .size_full()
+                            .flex()
+                            .flex_col()
+                            .pt(ins.safe_area.top)
+                            .pb(eff.bottom)
+                            .pl(eff.left.max(px(3.0)))
+                            .pr(eff.right.max(px(3.0)))
+                            .child(div().flex_1().min_h_0().w_full().when(!page_open, |d| d.child(canvas)))
+                            .when(props.has_selection, |d| {
+                                d.child(render_selection_bar(&theme, on_cmd.clone()))
+                            })
+                            .child(render_toolbar(&props, &theme, on_cmd.clone())),
+                    )
+                    .when(!props.drawer_open, |d| {
+                        d.child(render_drawer_handle(&theme, on_cmd.clone()))
+                    })
+                    .child(render_drawer(
+                        &props,
+                        &theme,
+                        ins.safe_area.top,
+                        eff.bottom,
+                        on_cmd.clone(),
+                    ))
+            })
+            .children(pages::render_page(
+                &page_data,
+                self.dark,
+                ins.safe_area.top,
+                eff.bottom,
+                on_page,
+            ))
+            .child(render_modal(&props, &theme, on_cmd))
+            .children(self.radial.as_ref().map(|r| render_radial(r, &theme)))
+            .children(panel)
+            .into_any_element();
+        prof::record("ui.render", t0.elapsed());
+        if let Some(at) = self.input_at.take() {
+            // Время от касания до начала перерисовки (без показа кадра на экране).
+            prof::record("lat.ввод→кадр", t0.duration_since(at));
+        }
+        tree
+    }
+}
+
+#[no_mangle]
+fn android_main(app: android_activity::AndroidApp) {
+    let _ = gpui_mobile::PROBE.set(prof::record);
+    let _ = gpui_wgpu::PROBE.set(prof::record);
+    android_logger::init_once(
+        android_logger::Config::default()
+            .with_tag("TerminalDemo")
+            .with_max_level(log::LevelFilter::Info),
+    );
+    jni::install_panic_hook();
+    let (tx, rx) = async_channel::bounded(1);
+    let home = app
+        .internal_data_path()
+        .unwrap_or_else(|| "/data/data/dev.godtermux.rust/files".into());
+    let config = TermuxConfig::load();
+    let blink_ms = config.cursor_blink_ms;
+    let core: Shared = Arc::new(Mutex::new(Core {
+        sessions: SessionManager::new(),
+        config,
+        mods: ModifiersState::default(),
+        last_tap: [0; 4],
+        repaint: tx.clone(),
+        home,
+        route: Route::Terminal,
+        text_buf: String::new(),
+        rename_buf: String::new(),
+        rename_index: 0,
+        wake_lock: false,
+        quit: false,
+        pages: PageData::default(),
+    }));
+
+    {
+        let c_repaint = tx.clone();
+        let c_text = core.clone();
+        let c_key = core.clone();
+        let c_service = core.clone();
+        jni_bridge::register_callbacks(
+            move || {
+                let _ = c_repaint.try_send(());
+            },
+            move |text| lock(&c_text).commit_text(&text),
+            move |code, uni, ctrl, alt, shift| lock(&c_key).hardware_key(code, uni, ctrl, alt, shift),
+            move |kind| {
+                if kind == 0 {
+                    let mut c = lock(&c_service);
+                    c.sessions.kill_all();
+                    c.quit = true;
+                    c.repaint();
+                }
+            },
+        );
+    }
+
+    let _platform = jni::init_platform(&app);
+    let shared = jni::shared_platform().expect("platform");
+    let platform = platform_wrap::TerminalPlatform::wrap(shared.into_rc());
+    let run_core = core.clone();
+    Application::with_platform(platform).run(move |cx| {
+        let sink = run_core.clone();
+        gpui_mobile::set_text_input_callback(Some(Box::new(move |s: &str| {
+            lock(&sink).commit_text(s);
+        })));
+        start_session(&run_core, 24, 80);
+        let window_core = run_core.clone();
+        cx.open_window(WindowOptions::default(), move |_, cx| {
+            cx.new(|cx| {
+                cx.spawn(async move |weak, cx| {
+                    while rx.recv().await.is_ok() {
+                        if weak.update(cx, |_: &mut Root, cx| cx.notify()).is_err() {
+                            break;
+                        }
+                    }
+                })
+                .detach();
+                cx.spawn(async move |weak, cx| loop {
+                    cx.background_executor().timer(Duration::from_millis(500)).await;
+                    if weak
+                        .update(cx, |t: &mut Root, cx| {
+                            if t.hud && !t.prof_paused {
+                                cx.notify();
+                            }
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                })
+                .detach();
+                if blink_ms > 0 {
+                    cx.spawn(async move |weak, cx| loop {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(blink_ms))
+                            .await;
+                        if weak
+                            .update(cx, |t: &mut Root, cx| {
+                                t.blink_on = !t.blink_on;
+                                cx.notify();
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    })
+                    .detach();
+                }
+                if prof::conf("bench").as_deref() == Some("1") {
+                    let secs: u64 = prof::conf("bench_secs").and_then(|v| v.parse().ok()).unwrap_or(5);
+                    let core2 = window_core.clone();
+                    cx.spawn(async move |weak, cx| {
+                        cx.background_executor().timer(Duration::from_secs(4)).await;
+                        let _ = weak.update(cx, |t: &mut Root, cx| {
+                            t.bench_scene = prof::conf("scene").unwrap_or_else(|| "settings".into());
+                            if t.bench_scene == "settings" {
+                                pages::open(&core2, pages::PageKind::Settings);
+                            }
+                            match t.bench_scene.as_str() {
+                                "drawer" => t.handle(UiCommand::OpenDrawer, cx),
+                                "modal" => t.handle(UiCommand::OpenHelp, cx),
+                                _ => {}
+                            }
+                            prof::reset();
+                            prof::set_enabled(true);
+                            t.bench_until = Some(Instant::now() + Duration::from_secs(secs));
+                            cx.notify();
+                        });
+                        for i in 0..secs + 1 {
+                            cx.background_executor().timer(Duration::from_secs(1)).await;
+                            let rows = prof::snapshot();
+                            let pick = |n: &str| {
+                                rows.iter()
+                                    .find(|r| r.name.starts_with(n))
+                                    .map(|r| format!("{:.1}/с ср {:.1} макс {:.1}", r.per_sec, r.avg_ms, r.max_ms))
+                                    .unwrap_or_else(|| "-".into())
+                            };
+                            log::info!(
+                                "BENCH t={i} frame[{}] present[{}] acquire[{}] render[{}] gpuwait[{}] timestamp[{}] ui.render[{}]",
+                                pick("gpui.frame"),
+                                pick("gpu.3"),
+                                pick("gpu.1"),
+                                pick("gpu.2 render"),
+                                pick("gpu.2b"),
+                                pick("gpu.2c"),
+                                pick("ui.render"),
+                            );
+                        }
+                        let _ = weak.update(cx, |t: &mut Root, cx| {
+                            t.bench_until = None;
+                            prof::set_enabled(false);
+                            cx.notify();
+                        });
+                        log::info!("BENCH done");
+                    })
+                    .detach();
+                }
+                Root::new(window_core)
+            })
+        })
+        .expect("terminal window");
+    });
+    lock(&core).sessions.kill_all();
+}

@@ -1,0 +1,14 @@
+# Android 16, Mali-G57 MC2, Vulkan PanVK, wgpu 30.0.2, GPUI 0.3.12
+# CPU 6-7
+wgpu frames=120 median_ms=14.435 p95_ms=20.947
+GPUI frames=120 median_ms=21.363 p95_ms=26.798
+GPUI frames=120 median_ms=22.832 p95_ms=31.753
+wgpu frames=120 median_ms=13.551 p95_ms=19.609
+# CPU 0-7 (taskset -c 0-7 ./compare.sh)
+wgpu frames=120 median_ms=11.453 p95_ms=17.001
+GPUI frames=120 median_ms=22.530 p95_ms=27.058
+GPUI frames=120 median_ms=21.401 p95_ms=27.554
+wgpu frames=120 median_ms=10.730 p95_ms=16.108
+# Terminal canvas, 80x40 Droid Sans Mono, CPU 0-7, 960x640, Vulkan PanVK Mali-G57 MC2
+GPUI text 80x40 median_ms=14.319 p95_ms=19.823
+GPUI text 80x40 median_ms=14.262 p95_ms=19.179
