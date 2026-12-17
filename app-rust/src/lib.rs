@@ -673,12 +673,19 @@ impl Root {
             CanvasAction::SelectionScroll(edge) => self.set_selection_scroll(edge, cx),
             CanvasAction::Repaint => {}
             CanvasAction::RadialStart(x, y) => {
-                let labels: Vec<String> = lock(&self.core)
+                let mut c = lock(&self.core);
+                if let Some(s) = c.sessions.active_mut() {
+                    s.selection = None;
+                }
+                let labels: Vec<String> = c
                     .config
-                    .macros.items
+                    .macros
+                    .items
                     .iter()
+                    .take(radial::MAX_ITEMS)
                     .map(|m| m.name.clone())
                     .collect();
+                drop(c);
                 self.radial = RadialState::new(x, y, &labels, self.viewport);
                 if self.radial.is_some() {
                     jni_bridge::haptic(1);
@@ -691,8 +698,9 @@ impl Root {
                     }
                 }
             }
-            CanvasAction::RadialEnd(..) => {
-                if let Some(r) = self.radial.take() {
+            CanvasAction::RadialEnd(x, y) => {
+                if let Some(mut r) = self.radial.take() {
+                    r.move_to(x, y);
                     if let Some(i) = r.sel {
                         macro_player::start(&self.core, i, Trigger::Once, None);
                     }

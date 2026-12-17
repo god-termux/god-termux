@@ -620,6 +620,52 @@ fn split_touch_survives_redraw_and_cancel() {
                     r.handle(UiCommand::SetToolbarPage(ToolbarPage::Macros), cx)
                 });
                 w.draw(cx).clear(cx);
+                // Two completed taps and a held third touch, even over a selection handle.
+                let area = columns[1].rect;
+                let (x, y) = (area.x + area.w / 2., area.y + area.h / 2.);
+                let touch = |phase, x, y, w: &mut Window, cx: &mut App| {
+                    w.dispatch_event(
+                        PlatformInput::Touch(TouchEvent {
+                            id: TouchId(41),
+                            phase,
+                            position: point(px(x), px(y)),
+                            predicted_position: None,
+                            force: None,
+                        }),
+                        cx,
+                    );
+                    w.draw(cx).clear(cx);
+                };
+                for cancel in [true, false] {
+                    tap(x, y, w, cx);
+                    tap(x, y, w, cx);
+                    touch(Started, x, y, w, cx);
+                    assert!(root.read(cx).radial.is_none());
+                    // This synchronous test blocks the UI loop, so the first move delivers the deadline.
+                    std::thread::sleep(radial::HOLD);
+                    touch(Moved, x, y, w, cx);
+                    let ring = root
+                        .read(cx)
+                        .radial
+                        .as_ref()
+                        .expect("third touch opens wheel");
+                    let (rx, ry) = (ring.cx, ring.cy);
+                    assert!(!root.read(cx).props().has_selection);
+                    touch(Moved, rx, ry - 96., w, cx);
+                    assert_eq!(root.read(cx).radial.as_ref().unwrap().sel, Some(0));
+                    // The actual release point wins, even without a final move event.
+                    touch(Ended, rx, if cancel { ry } else { ry - 96. }, w, cx);
+                    assert!(root.read(cx).radial.is_none());
+                    if cancel {
+                        assert!(!lock(&core).player.is_playing());
+                        assert!(right_rx.try_recv().is_err());
+                    } else {
+                        assert_eq!(right_rx.recv_timeout(Duration::from_secs(2)).unwrap(), [3]);
+                    }
+                }
+                // A just-executed macro can still be highlighted in the last scene.
+                root.update(cx, |r, cx| r.handle(UiCommand::StopMacros, cx));
+                w.draw(cx).clear(cx);
                 let pill = w
                     .rendered_scene()
                     .quads

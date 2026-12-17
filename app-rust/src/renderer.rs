@@ -24,6 +24,7 @@ use gpui::{
 use crate::{
     config::{ColorPalette, CursorStyle},
     line_cache::LineCache,
+    radial,
     session::{MouseReportKind, Session},
     theme::{argb, ThemePalette},
 };
@@ -80,9 +81,7 @@ pub struct RendererCache {
     drawer_offset: Option<f32>,
     pinch_scale: f32,
     mouse_down_reported: bool,
-    /// Момент третьего тапа и его позиция: следом долгое нажатие откроет радиальное меню.
-    radial_arm: Option<(std::time::Instant, f32, f32)>,
-    radial_active: bool,
+    radial: radial::Gesture,
 }
 
 impl Default for RendererCache {
@@ -101,8 +100,7 @@ impl Default for RendererCache {
             drawer_offset: None,
             pinch_scale: 1.0,
             mouse_down_reported: false,
-            radial_arm: None,
-            radial_active: false,
+            radial: Default::default(),
         }
     }
 }
@@ -283,6 +281,9 @@ pub fn render_terminal_canvas(
             cache_arc.lock().unwrap_or_else(|e| e.into_inner()).lines = lines;
 
             // Когда открыто модальное окно или шторка полностью открыта, жесты холста не перехватываются.
+            if !input.focused || input.modal_open || input.drawer_open {
+                cache_arc.lock().unwrap().radial = Default::default();
+            }
             if input.modal_open || input.drawer_open {
                 return;
             }
@@ -912,7 +913,7 @@ fn register_canvas_gestures(
             if !focused && ev.touch_phase == TouchPhase::Started {
                 on_action(CanvasAction::FocusPane(pane_id), window, cx);
             }
-            if cache_arc.lock().map(|c| c.radial_active).unwrap_or(false) {
+            if cache_arc.lock().unwrap().radial.open {
                 cx.stop_propagation();
                 return;
             }
@@ -972,7 +973,7 @@ fn register_canvas_gestures(
         return;
     }
 
-    // Capture the grip before the expanded divider target can steal it.
+    // Give the third touch priority over selection grips, and grips priority over dividers.
     {
         let hitbox = hitbox.clone();
         let session_arc = session_arc.clone();
@@ -983,14 +984,85 @@ fn register_canvas_gestures(
             if phase != DispatchPhase::Capture {
                 return;
             }
+            if ev.phase != TouchPhase::Started {
+                let mut state = cache.lock().unwrap();
+                if let Some(start) = state.radial.holding {
+                    let (x, y) = (ev.position.x.as_f32(), ev.position.y.as_f32());
+                    let (sx, sy) = (ev.start_position.x.as_f32(), ev.start_position.y.as_f32());
+                    // The event may reach us before the timer callback on a busy frame.
+                    let show = ev.phase != TouchPhase::Cancelled
+                        && start.elapsed() >= radial::HOLD
+                        && state.radial.activate(start);
+                    let open = state.radial.open;
+                    let quick = state.radial.quick();
+                    if ev.phase != TouchPhase::Moved || state.radial.too_far(x - sx, y - sy) {
+                        state.radial = Default::default();
+                    }
+                    drop(state);
+                    if show {
+                        on_action(CanvasAction::RadialStart(sx, sy), window, cx);
+                    }
+                    match ev.phase {
+                        TouchPhase::Moved if open => {
+                            on_action(CanvasAction::RadialMove(x, y), window, cx)
+                        }
+                        TouchPhase::Ended if open => {
+                            on_action(CanvasAction::RadialEnd(x, y), window, cx)
+                        }
+                        TouchPhase::Cancelled if open => {
+                            on_action(CanvasAction::RadialCancel, window, cx)
+                        }
+                        TouchPhase::Ended if quick => handle_single_tap(
+                            ev.start_position,
+                            rows,
+                            cols,
+                            &session_arc,
+                            &cache,
+                            &on_action,
+                            window,
+                            cx,
+                        ),
+                        _ => {}
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
+            }
             match ev.phase {
                 TouchPhase::Started => {
-                    cache.lock().unwrap().selection_grab = None;
-                    if !hitbox.is_hovered(window) {
-                        return;
-                    }
+                    let now = std::time::Instant::now();
                     let sx = ev.start_position.x.as_f32();
                     let sy = ev.start_position.y.as_f32();
+                    let mut state = cache.lock().unwrap();
+                    state.selection_grab = None;
+                    if !hitbox.is_hovered(window) {
+                        state.radial = Default::default();
+                        return;
+                    }
+                    let third = state.radial.begin(now, sx, sy);
+                    drop(state);
+                    if third {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        let weak = Arc::downgrade(&cache);
+                        let action = on_action.clone();
+                        window
+                            .spawn(cx, async move |cx| {
+                                cx.background_executor()
+                                    .timer(radial::HOLD.saturating_sub(now.elapsed()))
+                                    .await;
+                                let _ = cx.update(move |window, cx| {
+                                    let Some(cache) = weak.upgrade() else {
+                                        return;
+                                    };
+                                    if cache.lock().unwrap().radial.activate(now) {
+                                        action(CanvasAction::RadialStart(sx, sy), window, cx);
+                                    }
+                                });
+                            })
+                            .detach();
+                        return;
+                    }
                     let ox = bounds.origin.x.as_f32();
                     let oy = bounds.origin.y.as_f32();
                     let mut grab = None;
@@ -1058,30 +1130,6 @@ fn register_canvas_gestures(
                     if !bounds.contains(&ev.start_position) {
                         return;
                     }
-                    let armed = cache_arc
-                        .lock()
-                        .map(|mut c| {
-                            let ok = c.radial_arm.take().is_some_and(|(t, x, y)| {
-                                t.elapsed().as_millis() < 1500
-                                    && (x - ev.position.x.as_f32()).hypot(y - ev.position.y.as_f32())
-                                        < 60.0
-                            });
-                            if ok {
-                                c.radial_active = true;
-                            }
-                            ok
-                        })
-                        .unwrap_or(false);
-                    if armed {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                        on_action(
-                            CanvasAction::RadialStart(ev.position.x.as_f32(), ev.position.y.as_f32()),
-                            window,
-                            cx,
-                        );
-                        return;
-                    }
                     let idx = cache_arc
                         .lock()
                         .map(|c| c.point_to_cell(ev.position, rows, cols).0)
@@ -1106,15 +1154,6 @@ fn register_canvas_gestures(
                     }
                 }
                 TouchPhase::Moved => {
-                    if cache_arc.lock().map(|c| c.radial_active).unwrap_or(false) {
-                        cx.stop_propagation();
-                        on_action(
-                            CanvasAction::RadialMove(ev.position.x.as_f32(), ev.position.y.as_f32()),
-                            window,
-                            cx,
-                        );
-                        return;
-                    }
                     if cache_arc.lock().unwrap().selecting_word {
                         move_selection(ev.position, (0., 0.), window, cx);
                     }
@@ -1123,19 +1162,6 @@ fn register_canvas_gestures(
                     if std::mem::take(&mut cache_arc.lock().unwrap().selecting_word) {
                         on_action(CanvasAction::SelectionScroll(None), window, cx);
                         cx.stop_propagation();
-                    }
-                    let was = cache_arc
-                        .lock()
-                        .map(|mut c| std::mem::replace(&mut c.radial_active, false))
-                        .unwrap_or(false);
-                    if was {
-                        cx.stop_propagation();
-                        let action = if ev.phase == TouchPhase::Ended {
-                            CanvasAction::RadialEnd(ev.position.x.as_f32(), ev.position.y.as_f32())
-                        } else {
-                            CanvasAction::RadialCancel
-                        };
-                        on_action(action, window, cx);
                     }
                 }
             }
@@ -1205,17 +1231,15 @@ fn register_canvas_gestures(
 
             let mut reported_mouse = false;
             let mut double_selected = false;
-            let mut triple = false;
             if let Ok(mut s_guard) = session_arc.lock() {
                 if let Some(target) = s_guard.as_mut() {
                     target.with_active_session(|session| {
                         if session.mouse_reporting_active() {
                             reported_mouse =
                                 session.report_mouse(MouseReportKind::LeftDown, row, col);
-                        } else if ev.click_count == 3 {
-                            session.selection = None;
-                            triple = true;
-                        } else if ev.click_count >= 2 {
+                        } else if ev.click_count == 2 {
+                            // GPUI can still count the tap after a wheel release as
+                            // click three. Re-selecting here would intercept the next tap.
                             session.select_word_at(idx);
                             double_selected = true;
                         }
@@ -1225,20 +1249,9 @@ fn register_canvas_gestures(
 
             if let Ok(mut cache) = cache_arc.lock() {
                 cache.mouse_down_reported = reported_mouse;
-                cache.radial_arm = if triple {
-                    Some((
-                        std::time::Instant::now(),
-                        ev.position.x.as_f32(),
-                        ev.position.y.as_f32(),
-                    ))
-                } else {
-                    None
-                };
+                cache.radial.tapped(std::time::Instant::now());
             }
-            if triple {
-                cx.stop_propagation();
-                on_action(CanvasAction::Repaint, window, cx);
-            } else if double_selected {
+            if double_selected {
                 cx.stop_propagation();
                 on_action(CanvasAction::HapticLongPress, window, cx);
                 on_action(CanvasAction::Repaint, window, cx);
@@ -1301,7 +1314,7 @@ fn register_canvas_gestures(
                 return;
             }
 
-            if !hitbox.is_hovered(window) || ev.click_count >= 2 {
+            if !hitbox.is_hovered(window) || ev.click_count == 2 {
                 return;
             }
 

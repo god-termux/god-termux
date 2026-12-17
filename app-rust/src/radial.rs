@@ -1,6 +1,8 @@
 //! Радиальное меню макросов: «тап, тап, тап-и-удержание» открывает кольцо кнопок вокруг пальца
 //! (`RadialMenu`/`RadialGesture` форка): ведите к кнопке и отпустите, центр — отмена.
 
+use std::time::{Duration, Instant};
+
 use gpui::{div, px, AnyElement, FontWeight, IntoElement, ParentElement, Styled};
 
 use crate::theme::{argb, ThemePalette};
@@ -9,7 +11,72 @@ const RING_R: f32 = 96.0;
 const BUBBLE_R: f32 = 34.0;
 const DEAD_R: f32 = 36.0;
 const MOVE_SLOP: f32 = 14.0;
-const MAX_ITEMS: usize = 8;
+pub const MAX_ITEMS: usize = 8;
+
+pub const HOLD: Duration = Duration::from_millis(300);
+const TAP: Duration = Duration::from_millis(250);
+const GAP: Duration = Duration::from_millis(300);
+const SLOP: f32 = 36.;
+
+/// GPUI emits a mouse click only *after* a tap ends. Count completed taps,
+/// then capture the third touch before the selection handles see it.
+#[derive(Default)]
+pub struct Gesture {
+    taps: u8,
+    last_up: Option<Instant>,
+    down: Option<Instant>,
+    origin: (f32, f32),
+    pub holding: Option<Instant>,
+    pub open: bool,
+}
+
+impl Gesture {
+    pub fn begin(&mut self, now: Instant, x: f32, y: f32) -> bool {
+        let nearby = (x - self.origin.0).hypot(y - self.origin.1) <= SLOP;
+        if !nearby || !self.last_up.is_some_and(|up| now.duration_since(up) <= GAP) {
+            self.taps = 0;
+        }
+        self.origin = (x, y);
+        self.last_up = None;
+        self.open = false;
+        if self.taps == 2 {
+            self.taps = 0;
+            self.holding = Some(now);
+            true
+        } else {
+            self.holding = None;
+            self.down = Some(now);
+            false
+        }
+    }
+
+    pub fn tapped(&mut self, now: Instant) {
+        if self
+            .down
+            .take()
+            .is_some_and(|start| now.duration_since(start) <= TAP)
+        {
+            self.last_up = Some(now);
+            self.taps += 1;
+        }
+    }
+
+    pub fn activate(&mut self, start: Instant) -> bool {
+        if self.holding != Some(start) || self.open {
+            return false;
+        }
+        self.open = true;
+        true
+    }
+
+    pub fn quick(&self) -> bool {
+        self.holding.is_some_and(|start| start.elapsed() <= TAP)
+    }
+
+    pub fn too_far(&self, dx: f32, dy: f32) -> bool {
+        !self.open && dx.hypot(dy) > SLOP
+    }
+}
 
 pub struct RadialState {
     pub cx: f32,
@@ -175,6 +242,28 @@ pub fn render_radial(r: &RadialState, theme: &ThemePalette) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wheel_requires_two_quick_nearby_taps_and_ignores_stale_timers() {
+        let mut g = Gesture::default();
+        let now = Instant::now();
+        let at = |ms| now + Duration::from_millis(ms);
+        for (ms, x) in [(0, 0.), (400, 0.), (500, 0.), (600, 80.), (670, 80.)] {
+            assert!(!g.begin(at(ms), x, 0.));
+            g.tapped(at(ms + 40));
+        }
+        assert!(g.begin(at(760), 80., 0.));
+        assert!(g.too_far(37., 0.));
+        assert!(!g.activate(at(600)));
+        assert!(g.activate(at(760)));
+        assert!(!g.activate(at(760)));
+        assert!(!g.too_far(100., 0.));
+        assert!(!g.begin(at(1200), 80., 0.));
+        g.tapped(at(1451));
+        assert!(!g.begin(at(1500), 80., 0.));
+        g.tapped(at(1550));
+        assert!(!g.begin(at(1600), 80., 0.));
+    }
 
     #[::core::prelude::v1::test]
     fn pick_goes_clockwise_from_top_and_centre_cancels() {
