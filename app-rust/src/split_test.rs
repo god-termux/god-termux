@@ -86,6 +86,8 @@ fn keyboard_suggestions_replace_the_draft_and_submit_once() {
     root.page = ToolbarPage::ExtraKeys;
     root.sync_route();
     assert!(!root.draft_blurred);
+    root.page = ToolbarPage::TextInput;
+    root.sync_route();
     lock(&shared).ime_event(ImeEvent::Draft("новое".into()));
     lock(&shared).ime_event(ImeEvent::Draft(String::new()));
     assert!(root.props().text_input_buffer.is_empty());
