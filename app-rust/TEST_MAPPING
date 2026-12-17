@@ -1,10 +1,15 @@
 {
   "module": "app-rust",
   "paths": ["app-rust/src/", "app-rust/Cargo.toml", "app-rust/Cargo.lock", "app-rust/vendor/",
-            "app-rust/prepare.sh"],
+            "app-rust/prepare.sh", "app-rust/prepare-bootstrap.py", "god/runtime/", "god/fhs/",
+            "tools/testing/rust_unit.py"],
   "depends_on": [],
   "tests": [
     {"name": "app-rust.cargo", "group": "unit", "platform": "termux",
-     "command": ["python3", "tools/testing/rust_unit.py"], "timeout": 5400, "serial": true}
+     "command": ["python3", "tools/testing/rust_unit.py"], "timeout": 5400, "serial": true},
+    {"name": "app-rust.bootstrap", "group": "integration", "platform": "termux",
+     "command": ["python3", "tools/testing/rust_unit.py", "--bootstrap"],
+     "requires": ["cargo", "clang", "$PREFIX/glibc/bin/aarch64-linux-gnu-gcc"],
+     "timeout": 5400, "serial": true}
   ]
 }

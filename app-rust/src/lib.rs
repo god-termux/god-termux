@@ -1,6 +1,7 @@
 //! Корень приложения: сеансы, состояние интерфейса и сборка GPUI-вида из модулей
 //! `renderer` (терминал и жесты), `ui_chrome` (шторка, тулбар, меню), `session`, `config`.
 
+mod bootstrap;
 mod config;
 mod fastcard;
 mod icons;
@@ -464,6 +465,7 @@ fn spawn_session_inner(core: &Shared, rows: u16, cols: u16, activate: bool) -> O
 /// Корневой вид: состояние интерфейса, который не нужен потокам PTY.
 struct Root {
     core: Shared,
+    setup: Option<bootstrap::Setup>,
     pane_caches: HashMap<u32, Arc<Mutex<RendererCache>>>,
     pane_targets: HashMap<u32, Arc<Mutex<Option<SessionSnapshotTarget>>>>,
     split_bounds: Arc<Mutex<SplitRect>>,
@@ -514,6 +516,7 @@ impl Root {
         };
         Self {
             core,
+            setup: None,
             pane_caches: HashMap::new(),
             pane_targets: HashMap::new(),
             split_bounds,
@@ -1368,6 +1371,9 @@ impl Root {
 
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(state) = &self.setup {
+            return self.setup_view(state, cx);
+        }
         let weak = cx.entity().downgrade();
         let w1 = weak.clone();
         let on_cmd: CommandSink = Rc::new(move |cmd, _window, app| {
@@ -1692,9 +1698,11 @@ fn android_main(app: android_activity::AndroidApp) {
     );
     jni::install_panic_hook();
     let (tx, rx) = async_channel::bounded(1);
-    let home = app
-        .internal_data_path()
-        .unwrap_or_else(|| "/data/data/dev.godtermux.rust/files".into());
+    let home = app.internal_data_path();
+    // Fail closed if a standalone build lacks assets or has an unsupported data path.
+    let standalone = home.as_ref().is_some_and(|p| p.ends_with("com.termux/files"))
+        || app.asset_manager().open(c"termux/manifest.json").is_some();
+    let home = home.unwrap_or_else(|| "/data/data/dev.godtermux.rust/files".into());
     let config = TermuxConfig::load();
     let blink_ms = config.cursor_blink_ms;
     let core: Shared = Arc::new(Mutex::new(Core {
@@ -1752,7 +1760,9 @@ fn android_main(app: android_activity::AndroidApp) {
         gpui_mobile::set_text_input_callback(Some(Box::new(move |s: &str| {
             lock(&sink).commit_text(s);
         })));
-        start_session(&run_core, 24, 80);
+        if !standalone {
+            start_session(&run_core, 24, 80);
+        }
         let window_core = run_core.clone();
         cx.open_window(WindowOptions::default(), move |_, cx| {
             cx.new(|cx| {
@@ -1844,7 +1854,11 @@ fn android_main(app: android_activity::AndroidApp) {
                     })
                     .detach();
                 }
-                Root::new(window_core)
+                let mut root = Root::new(window_core);
+                if standalone {
+                    root.begin_setup(app, cx);
+                }
+                root
             })
         })
         .expect("terminal window");

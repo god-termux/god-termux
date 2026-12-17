@@ -1,6 +1,6 @@
 # GPUI Terminal для Android arm64
 
-Приложение собирается из `app-rust/` и устанавливается под именем `dev.godtermux.rust`. Версия и код сборки указаны в [AndroidManifest.xml](AndroidManifest.xml). Отдельный APK использует общий UID с `com.termux` и получает доступ к его домашнему каталогу и программам. При наличии Termux оболочка запускается через `$PREFIX/bin/login`. Запасной вариант — `/system/bin/sh`.
+По умолчанию приложение собирается из `app-rust/` под именем `dev.godtermux.rust`. Версия и код сборки указаны в [AndroidManifest.xml](AndroidManifest.xml). Отдельный APK использует общий UID с `com.termux` и получает доступ к его домашнему каталогу и программам. При наличии Termux оболочка запускается через `$PREFIX/bin/login`. Запасной вариант — `/system/bin/sh`.
 
 ## Управление
 
@@ -34,6 +34,25 @@ cd ~/god-termux/termux-app/app-rust
 | `god/tests/render/gpui/target/release/libterminal_demo.so` | Библиотека, которую берёт `package.sh` |
 | `app-rust/target/GPUI-Terminal-Demo.apk` | Подписанный APK, копия попадает в Download |
 
+### Автономная сборка с bootstrap и GodRuntime
+
+Для чистого устройства arm64 без Termux, в основном профиле Android. В путях пакетов зашито имя `com.termux`, поэтому этот вариант занимает его место. **Установить рядом с обычным Termux или поверх него нельзя.** Для телефона с работающим Termux используйте демо.
+
+После `./prepare.sh` и `./build-native.sh` выполните `./package.sh --standalone`. Понадобятся clang, `$PREFIX/glibc/bin/aarch64-linux-gnu-gcc` и keytool. Скрипт сохраняет APK в `target/standalone/God-Termux-Standalone.apk`. Отдельный ключ подписи и пароль хранятся в `~/.config/god-termux/standalone` (можно задать абсолютный путь через `GPUI_SIGNING_DIR`). Сохраните их для обновлений и никому не передавайте.
+
+`prepare-bootstrap.py` проверяет SHA-256 архива arm64 из `app/build.gradle`. Можно задать `TERMUX_BOOTSTRAP=/путь/к/bootstrap-aarch64.zip`. Без локальной копии скрипт скачает архив при сборке. Дополнительные библиотеки для GPU берутся из `GOD_LIBS` или `~/god-libs`, если они есть.
+
+Первый запуск работает без сети. Rust распаковывает файлы во временный каталог и публикует `usr` после проверки. Непустой `usr` без метки `.gpui-bootstrap-v1` блокирует установку. При повторном запуске обновляются только файлы GodRuntime, включая FHS-шим и скрипты `dapt`, `gsh`, `dsu`. Дерево Debian и пакеты glibc устанавливаются отдельно.
+
+Для проверки распаковки и восстановления после сбоя во временном каталоге без установки APK выполните
+
+```bash
+./prepare-bootstrap.py
+CARGO_TARGET_DIR="$PWD/target/cargo-test" cargo test -j3 --locked --offline --release --lib full_offline_install_and_refresh -- --ignored
+```
+
+Из корня репозитория эту проверку запускает `./test app-rust --group integration`. Без локального архива она пропускается.
+
 ### Закреплённые версии
 
 | Библиотека | Версия | Где задана |
@@ -54,7 +73,7 @@ CARGO_TARGET_DIR="$PWD/target/cargo-test" cargo test -j3 --locked --offline --re
 
 Тесты проверяют логику терминала и жесты на тестовой платформе GPUI. Подсказки конкретной клавиатуры и поведение Android при сворачивании проверяются на телефоне.
 
-## Обновление на телефоне
+## Обновление демо на телефоне
 
 **Обновление закроет активные сеансы приложения.** Сохраните работу. После успешной упаковки проверьте подпись и установите APK через настроенный `dsu`. Команда установки берёт копию из Download.
 

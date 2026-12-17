@@ -66,7 +66,7 @@ fn detect_termux_shell_name() -> String {
 }
 
 /// Проверяет условие активации glibc/FHS-шима `GodEnvironment`.
-fn resolve_god_fhs_shim() -> Option<String> {
+pub(crate) fn resolve_god_fhs_shim() -> Option<String> {
     let shim_so = Path::new(TERMUX_PREFIX).join("glibc/shim/libfhs-bionic.so");
     let shim_ok = Path::new(TERMUX_PREFIX).join("glibc/shim/.ok");
     let shim_off = Path::new(TERMUX_HOME).join(".termux/fhs.off");

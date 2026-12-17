@@ -1,0 +1,487 @@
+//! Standalone com.termux only. Build a complete prefix beside usr before publishing it.
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeMap,
+    ffi::CString,
+    fs::{self, File, OpenOptions},
+    io::{self, BufReader, Read, Write},
+    os::unix::fs::{symlink, OpenOptionsExt, PermissionsExt},
+    path::{Component, Path, PathBuf},
+};
+
+const OWNER: &str = ".gpui-bootstrap-v1";
+const STAGING: &str = ".gpui-bootstrap-staging";
+const SHIM: &str = "glibc/shim";
+const SHIM_FILES: [&str; 4] = [
+    "libfhs-bionic.so",
+    "libfhs-glibc.so",
+    "fhs-run",
+    "libdapt-nolink.so",
+];
+
+#[derive(Deserialize)]
+struct Manifest {
+    version: u32,
+    directories: Vec<String>,
+    files: Vec<Entry>,
+    links: BTreeMap<String, String>,
+    runtime: Vec<Entry>,
+}
+#[derive(Deserialize)]
+struct Entry {
+    path: String,
+    size: usize,
+    sha256: String,
+    executable: bool,
+}
+
+fn invalid(message: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message.into())
+}
+
+fn safe_path(root: &Path, name: &str) -> io::Result<PathBuf> {
+    if name.is_empty()
+        || !Path::new(name)
+            .components()
+            .all(|c| matches!(c, Component::Normal(_)))
+    {
+        return Err(invalid(format!("Недопустимый путь {name}")));
+    }
+    Ok(root.join(name))
+}
+
+// Do not follow symlinks into HOME or outside the prefix during a runtime refresh.
+fn directory(root: &Path, path: &Path) -> io::Result<()> {
+    let mut dir = root.to_owned();
+    for part in path
+        .strip_prefix(root)
+        .map_err(|_| invalid("Путь вне PREFIX"))?
+    {
+        dir.push(part);
+        match fs::symlink_metadata(&dir) {
+            Ok(m) if m.is_dir() => (),
+            Ok(_) => return Err(invalid(format!("Ожидался каталог {}", dir.display()))),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => fs::create_dir(&dir)?,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+fn link(root: &Path, name: &str, target: &str) -> io::Result<()> {
+    let dest = safe_path(root, name)?;
+    let mut depth = Path::new(name).components().count() - 1;
+    for part in Path::new(target).components() {
+        match part {
+            Component::Normal(_) => depth += 1,
+            Component::CurDir => (),
+            Component::ParentDir if depth > 0 => depth -= 1,
+            _ => return Err(invalid(format!("Ссылка вне PREFIX {name}"))),
+        }
+    }
+    directory(root, dest.parent().unwrap())?;
+    if fs::read_link(&dest).is_ok_and(|t| t == Path::new(target)) {
+        return Ok(());
+    }
+    symlink(target, dest)
+}
+
+fn digest(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut hash = String::with_capacity(64);
+    for b in Sha256::digest(bytes) {
+        write!(hash, "{b:02x}").unwrap();
+    }
+    hash
+}
+
+fn unpack(root: &Path, entries: &[Entry], input: impl Read, refresh: bool) -> io::Result<()> {
+    let mut reader = BufReader::with_capacity(128 * 1024, input);
+    let mut buf = Vec::new();
+    for entry in entries {
+        let dest = safe_path(root, &entry.path)?;
+        if entry.size > 64 * 1024 * 1024 {
+            return Err(invalid("Слишком большой файл bootstrap"));
+        }
+        buf.resize(entry.size, 0);
+        reader.read_exact(&mut buf)?;
+        if digest(&buf) != entry.sha256 {
+            return Err(invalid(format!("Ошибка SHA-256 {}", entry.path)));
+        }
+        directory(root, dest.parent().unwrap())?;
+        let mode = if entry.executable { 0o700 } else { 0o600 };
+        if refresh
+            && fs::symlink_metadata(&dest)
+                .is_ok_and(|m| m.is_file() && m.len() == entry.size as u64)
+            && fs::read(&dest)? == buf
+        {
+            if fs::metadata(&dest)?.permissions().mode() & 0o777 != mode {
+                fs::set_permissions(&dest, fs::Permissions::from_mode(mode))?;
+            }
+            continue;
+        }
+        let tmp = if refresh {
+            dest.with_file_name(format!(
+                ".gpui-{}.tmp",
+                dest.file_name().unwrap().to_string_lossy()
+            ))
+        } else {
+            dest.clone()
+        };
+        if refresh {
+            // A previous process may have been killed between create_new and rename.
+            match fs::remove_file(&tmp) {
+                Ok(()) => (),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                Err(e) => return Err(e),
+            }
+        }
+        let mut out = OpenOptions::new()
+            .mode(mode)
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        out.write_all(&buf)?;
+        drop(out);
+        if refresh {
+            fs::rename(tmp, dest)?;
+        }
+    }
+    if reader.read(&mut [0])? != 0 {
+        return Err(invalid("Лишние данные в bootstrap"));
+    }
+    Ok(())
+}
+
+fn runtime(root: &Path, manifest: &Manifest, data: impl Read) -> io::Result<()> {
+    let shim = root.join(SHIM);
+    directory(root, &shim)?;
+    let ok = shim.join(".ok");
+    match fs::remove_file(&ok) {
+        Ok(()) => (),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+        Err(e) => return Err(e),
+    }
+    unpack(root, &manifest.runtime, data, true)?;
+    for name in ["bin/dapt-get", "bin/dapt-cache"] {
+        link(root, name, "dapt")?;
+    }
+    let sums = fs::read_to_string(shim.join("SHA256SUMS"))?;
+    for name in SHIM_FILES {
+        let expected = format!("{}  {name}", digest(&fs::read(shim.join(name))?));
+        if !sums.lines().any(|line| line == expected) {
+            return Err(invalid(format!("Ошибка проверки шима {name}")));
+        }
+    }
+    File::create_new(ok)?;
+    Ok(())
+}
+
+fn check_login(root: &Path) -> io::Result<()> {
+    for name in ["bin/login", "bin/sh"] {
+        let m = fs::metadata(root.join(name)).map_err(|e| invalid(format!("{name} — {e}")))?;
+        if !m.is_file() || m.permissions().mode() & 0o100 == 0 {
+            return Err(invalid(format!("Не запускается {name}")));
+        }
+    }
+    Ok(())
+}
+
+fn install<R: Read>(files: &Path, mut open: impl FnMut(&str) -> io::Result<R>) -> io::Result<()> {
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(files.join(".gpui-bootstrap.lock"))?;
+    lock.lock()?;
+    let root = files.join("usr");
+    let fresh = match fs::symlink_metadata(&root) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => true,
+        Err(e) => return Err(e),
+        Ok(m) if !m.is_dir() => return Err(invalid("usr не является каталогом")),
+        Ok(_) if fs::symlink_metadata(root.join(OWNER)).is_ok_and(|m| m.is_file()) => false,
+        Ok(_) if fs::read_dir(&root)?.next().is_none() => true,
+        Ok(_) => {
+            return Err(invalid(
+                "Найден существующий usr без метки GPUI. Файлы сохранены.",
+            ))
+        }
+    };
+    let manifest: Manifest = serde_json::from_reader(BufReader::new(open("manifest.json")?))?;
+    if manifest.version != 1 {
+        return Err(invalid("Неизвестная версия bootstrap"));
+    }
+    directory(files, &files.join("home"))?;
+    if !fresh {
+        check_login(&root)?;
+        return runtime(&root, &manifest, open("runtime.bin")?);
+    }
+
+    let stage = files.join(STAGING);
+    // Only this private staging directory can be discarded after interruption.
+    match fs::symlink_metadata(&stage) {
+        Ok(m) if m.is_dir() => fs::remove_dir_all(&stage)?,
+        Ok(_) => return Err(invalid("Некорректный каталог распаковки")),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+        Err(e) => return Err(e),
+    }
+    fs::create_dir(&stage)?;
+    let result = (|| {
+        for name in &manifest.directories {
+            fs::create_dir_all(safe_path(&stage, name)?)?;
+        }
+        unpack(&stage, &manifest.files, open("bootstrap.bin")?, false)?;
+        for (name, target) in &manifest.links {
+            link(&stage, name, target)?;
+        }
+        check_login(&stage)?;
+        runtime(&stage, &manifest, open("runtime.bin")?)?;
+        File::create_new(stage.join(OWNER))?;
+        fs::rename(&stage, &root)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_dir_all(stage);
+    }
+    result
+}
+
+pub fn setup(app: &android_activity::AndroidApp) -> io::Result<()> {
+    let files = app
+        .internal_data_path()
+        .ok_or_else(|| invalid("Нет доступа к данным приложения"))?;
+    if !matches!(
+        files.to_str(),
+        Some("/data/user/0/com.termux/files" | "/data/data/com.termux/files")
+    ) {
+        return Err(invalid(
+            "Для bootstrap нужен основной профиль Android и внутренняя память",
+        ));
+    }
+    let assets = app.asset_manager();
+    install(&files, |name| {
+        let path = CString::new(format!("termux/{name}")).unwrap();
+        assets
+            .open(&path)
+            .ok_or_else(|| invalid(format!("В APK отсутствует {name}")))
+    })
+}
+
+// Android must keep pumping lifecycle events while the prefix is unpacked.
+pub struct Setup {
+    app: android_activity::AndroidApp,
+    error: Option<String>,
+}
+
+use crate::{lock, start_session, Root};
+use gpui::{div, prelude::*, px, rgb, AnyElement, Context};
+
+impl Root {
+    pub(super) fn begin_setup(
+        &mut self,
+        app: android_activity::AndroidApp,
+        cx: &mut Context<Self>,
+    ) {
+        self.setup = Some(Setup {
+            app: app.clone(),
+            error: None,
+        });
+        let task = cx.background_executor().spawn(async move { setup(&app) });
+        cx.spawn(async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update(cx, |root, cx| {
+                if lock(&root.core).quit {
+                    return;
+                }
+                match result {
+                    Ok(()) => {
+                        root.setup = None;
+                        start_session(&root.core, 24, 80);
+                    }
+                    Err(e) => {
+                        log::error!("bootstrap: {e}");
+                        if let Some(state) = root.setup.as_mut() {
+                            state.error = Some(e.to_string());
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(super) fn setup_view(&self, state: &Setup, cx: &mut Context<Self>) -> AnyElement {
+        let app = state.app.clone();
+        div()
+            .size_full()
+            .bg(rgb(0x0e0f12))
+            .p(px(26.))
+            .flex()
+            .flex_col()
+            .justify_center()
+            .gap(px(16.))
+            .text_color(rgb(0xedeeef))
+            .text_size(px(19.))
+            .child(if state.error.is_some() {
+                "Не удалось подготовить Termux"
+            } else {
+                "Подготовка Termux…"
+            })
+            .child(
+                div().text_size(px(14.)).text_color(rgb(0xb6beca)).child(
+                    state.error.clone().unwrap_or_else(|| {
+                        "Проверка окружения и установка компонентов из APK".into()
+                    }),
+                ),
+            )
+            .when(state.error.is_some(), |d| {
+                d.child(
+                    div()
+                        .id("retry-bootstrap")
+                        .rounded(px(12.))
+                        .p(px(14.))
+                        .bg(rgb(0x7aa7ff))
+                        .text_color(rgb(0x0b1220))
+                        .text_size(px(15.))
+                        .child("Повторить")
+                        .on_click(
+                            cx.listener(move |root, _, _, cx| root.begin_setup(app.clone(), cx)),
+                        ),
+                )
+            })
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Sandbox(PathBuf);
+    impl Sandbox {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(crate::macros::new_id());
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+    impl Drop for Sandbox {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn rejects_escape_and_existing_usr() {
+        let tmp = Sandbox::new();
+        let files = &tmp.0;
+        assert!(safe_path(files, "../outside").is_err());
+        assert!(safe_path(files, "/outside").is_err());
+        assert!(link(files, "bin/link", "../../outside").is_err());
+        assert!(link(files, "bin/link", "/system/bin/sh").is_err());
+        fs::create_dir(files.join("usr")).unwrap();
+        fs::write(files.join("usr/keep"), "unchanged").unwrap();
+        symlink("keep", files.join("usr").join(OWNER)).unwrap();
+        assert!(install(files, |_| -> io::Result<File> {
+            panic!("must not fetch assets")
+        })
+        .is_err());
+        assert_eq!(fs::read(files.join("usr/keep")).unwrap(), b"unchanged");
+        symlink(files, files.join("usr/bin")).unwrap();
+        assert!(directory(&files.join("usr"), &files.join("usr/bin/sub")).is_err());
+        assert!(!files.join("sub").exists());
+    }
+
+    #[test]
+    fn failed_extraction_never_publishes_partial_prefix() {
+        let tmp = Sandbox::new();
+        let manifest = serde_json::json!({"version":1,"directories":[],"links":{},"runtime":[],
+            "files":[{"path":"bin/login","size":3,"executable":true,"sha256":digest(b"abc")}]});
+        for contents in [b"x".as_slice(), b"bad", b"abc"] {
+            let result = install(&tmp.0, |name| {
+                Ok(io::Cursor::new(if name == "manifest.json" {
+                    manifest.to_string().into_bytes()
+                } else {
+                    contents.to_vec()
+                }))
+            });
+            assert!(result.is_err());
+            assert!(!tmp.0.join("usr").exists());
+            assert!(!tmp.0.join(STAGING).exists());
+        }
+    }
+
+    #[test]
+    #[ignore = "run after ./prepare-bootstrap.py"]
+    fn full_offline_install_and_refresh() {
+        let tmp = Sandbox::new();
+        let files = &tmp.0;
+        let assets = Path::new("target/standalone/assets/termux");
+        let open = |name: &str| File::open(assets.join(name));
+        fs::create_dir(files.join(STAGING)).unwrap();
+        fs::write(files.join(STAGING).join("stale"), b"partial").unwrap();
+        install(files, open).unwrap();
+        let root = files.join("usr");
+        assert!(!root.join("stale").exists());
+        for name in [
+            "bin/login",
+            "bin/sh",
+            "bin/bash",
+            "bin/pkg",
+            "bin/apt",
+            "bin/dpkg",
+            "bin/dapt",
+            "bin/dapt-get",
+            "bin/dapt-cache",
+            "bin/dsu",
+            "bin/gsh",
+            "lib/apt/methods/https",
+            "glibc/shim/fhs-run",
+        ] {
+            assert_ne!(
+                fs::metadata(root.join(name))
+                    .unwrap_or_else(|e| panic!("{name} {e}"))
+                    .permissions()
+                    .mode()
+                    & 0o100,
+                0
+            );
+        }
+        let manifest: Manifest = serde_json::from_reader(open("manifest.json").unwrap()).unwrap();
+        for (n, target) in manifest.links {
+            assert_eq!(fs::read_link(root.join(n)).unwrap(), Path::new(&target));
+        }
+        assert!(root.join("glibc/shim/.ok").is_file());
+        fs::write(root.join("bin/dsu"), "broken").unwrap();
+        fs::write(root.join("bin/.gpui-dsu.tmp"), "incomplete").unwrap();
+        fs::write(root.join("etc/profile"), "custom").unwrap();
+        fs::write(files.join("home/.bashrc"), "personal").unwrap();
+        let refresh = |name: &str| {
+            assert_ne!(name, "bootstrap.bin");
+            open(name)
+        };
+        install(files, refresh).unwrap();
+        assert_eq!(
+            fs::read(root.join("bin/dsu")).unwrap(),
+            include_bytes!("../../god/runtime/dsu").as_slice()
+        );
+        assert_eq!(fs::read(root.join("etc/profile")).unwrap(), b"custom");
+        assert_eq!(fs::read(files.join("home/.bashrc")).unwrap(), b"personal");
+        assert!(root.join("glibc/shim/.ok").is_file());
+        let bad = |name: &str| {
+            if name == "runtime.bin" {
+                File::open("/dev/null")
+            } else {
+                open(name)
+            }
+        };
+        assert!(install(files, bad).is_err());
+        assert!(!root.join("glibc/shim/.ok").exists());
+        install(files, refresh).unwrap();
+        assert!(root.join("glibc/shim/.ok").is_file());
+    }
+}
