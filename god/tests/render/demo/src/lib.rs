@@ -16,6 +16,8 @@ mod renderer;
 mod session;
 mod split;
 mod split_ui;
+#[cfg(test)]
+mod split_test;
 mod theme;
 mod ui_chrome;
 
@@ -419,6 +421,7 @@ struct Root {
     pane_targets: HashMap<u32, Arc<Mutex<Option<SessionSnapshotTarget>>>>,
     split_bounds: Arc<Mutex<SplitRect>>,
     pane_drag: Option<PaneDragState>,
+    divider_preview: Option<(Vec<bool>, f32)>,
     show_pane_titles: bool,
     drawer_open: bool,
     drawer_drag: Option<f32>,
@@ -465,6 +468,7 @@ impl Root {
             pane_targets: HashMap::new(),
             split_bounds,
             pane_drag: None,
+            divider_preview: None,
             show_pane_titles: true,
             drawer_open: false,
             drawer_drag: None,
@@ -578,11 +582,17 @@ impl Root {
             SplitAction::FocusPane(pane_id) => {
                 lock(&self.core).focus_pane(pane_id);
             }
-            SplitAction::ResizeDivider { path, ratio } => {
-                if let Some(panes) = lock(&self.core).panes.as_mut() {
-                    panes.set_divider_ratio(&path, ratio);
+            SplitAction::ResizeDivider { path, ratio, commit } => {
+                if commit {
+                    self.divider_preview = None;
+                    if let Some(panes) = lock(&self.core).panes.as_mut() {
+                        panes.set_divider_ratio(&path, ratio);
+                    }
+                } else {
+                    self.divider_preview = Some((path, ratio));
                 }
             }
+            SplitAction::CancelResize => self.divider_preview = None,
             SplitAction::DragMove {
                 pane_id,
                 local_x,
@@ -693,10 +703,11 @@ impl Root {
                 let c2 = self.core.clone();
                 let t = SessionSnapshotTarget::new(move |f| {
                     let mut g = lock(&c2);
-                    let sid = g.panes.as_ref().and_then(|p| p.session_of(pane_id));
+                    let sid = match g.panes.as_ref() {
+                        Some(panes) => panes.session_of(pane_id),
+                        None => g.sessions.active().map(|s| s.id),
+                    };
                     if let Some(s) = sid.and_then(|id| g.sessions.by_id_mut(id)) {
-                        f(s);
-                    } else if let Some(s) = g.sessions.active_mut() {
                         f(s);
                     }
                 });
@@ -810,8 +821,7 @@ impl Root {
                 let mut c = lock(&self.core);
                 if let Some(sid) = c.sessions.get(i).map(|s| s.id) {
                     if let Some(panes) = c.panes.as_mut() {
-                        let focused = panes.focused_id();
-                        panes.assign(focused, sid);
+                        panes.select_session(sid);
                     }
                     c.sessions.switch_to_id(sid);
                 }
@@ -1354,60 +1364,40 @@ impl Render for Root {
                 });
 
                 let modal_open = !matches!(self.modal, ModalState::None);
-                let bounds_local = self
-                    .split_bounds
-                    .lock()
-                    .map(|b| SplitRect::new(0.0, 0.0, b.w, b.h))
-                    .unwrap_or_else(|_| SplitRect::new(0.0, 0.0, self.viewport.0, self.viewport.1));
-
-                let (palette, bg, split_disabled, pane_meta, dividers) = {
+                if modal_open || self.drawer_open || page_open || props.pane_count <= 1 {
+                    self.pane_drag = None;
+                    self.divider_preview = None;
+                }
+                let (palette, bg, split_disabled, pane_meta, mut tree) = {
                     let c = lock(&self.core);
                     let palette = c.config.palette.clone();
                     let bg = palette.bg;
-                    let split_disabled = c.config.split_screen_disabled;
-                    let mut meta = Vec::new();
-                    let mut divs = Vec::new();
-                    if let Some(panes) = c.panes.as_ref() {
-                        let (rects, d) = panes.layout(bounds_local);
-                        divs = d;
-                        let focused_id = panes.focused_id();
-                        for r in rects {
-                            let sid = panes.session_of(r.pane_id);
-                            let sess = sid.and_then(|id| c.sessions.by_id(id));
-                            let title = sess
-                                .map(|s| s.display_name().to_string())
-                                .unwrap_or_else(|| "bash".to_string());
-                            let cursor_style = sess
-                                .map(|s| s.effective_cursor_style(c.config.cursor_style))
-                                .unwrap_or(c.config.cursor_style);
-                            let color = panes.color_of(r.pane_id);
-                            meta.push((
-                                r.pane_id,
-                                r.rect,
-                                title,
-                                color,
-                                r.pane_id == focused_id,
-                                cursor_style,
-                            ));
-                        }
-                    } else {
-                        let cursor_style = c
-                            .sessions
-                            .active()
-                            .map(|s| s.effective_cursor_style(c.config.cursor_style))
-                            .unwrap_or(c.config.cursor_style);
-                        meta.push((0, bounds_local, "bash".to_string(), 0x4FC3F7, true, cursor_style));
-                    }
-                    (palette, bg, split_disabled, meta, divs)
+                    let tree = c.panes.as_ref().map(|p| p.tree.clone()).unwrap_or(SplitNode::leaf(0));
+                    let meta: Vec<_> = tree.leaf_ids().into_iter().map(|pane_id| {
+                        let (sess, color, focused) = if let Some(panes) = &c.panes {
+                            (panes.session_of(pane_id).and_then(|id| c.sessions.by_id(id)),
+                             panes.color_of(pane_id), pane_id == panes.focused_id())
+                        } else {
+                            (c.sessions.active(), 0x4FC3F7, true)
+                        };
+                        let title = sess.map(|s| s.display_name().to_string())
+                            .unwrap_or_else(|| "bash".to_string());
+                        (pane_id, title, color, focused, c.config.cursor_style)
+                    }).collect();
+                    (palette, bg, c.config.split_screen_disabled || c.sessions.is_full(), meta, tree)
                 };
-
+                // Closing a session can remove its pane without going through ClosePane.
+                self.pane_caches.retain(|id, _| tree.contains_leaf(*id));
+                self.pane_targets.retain(|id, _| tree.contains_leaf(*id));
+                if let Some((path, ratio)) = &self.divider_preview {
+                    tree.set_ratio_at_path(path, *ratio);
+                }
                 let can_split = pane_meta.len() < MAX_PANES && !split_disabled;
                 let mut pane_specs = Vec::with_capacity(pane_meta.len());
-                for (pane_id, rect, title, color, focused, cursor_style) in pane_meta {
+                for (pane_id, title, color, focused, cursor_style) in pane_meta {
                     let (cache, target) = self.ensure_pane_handles(pane_id);
                     pane_specs.push(PaneRenderSpec {
                         pane_id,
-                        rect,
                         title,
                         color,
                         focused,
@@ -1421,7 +1411,8 @@ impl Render for Root {
                             custom_font: self.custom_font.clone(),
                             palette: palette.clone(),
                             cursor_style,
-                            cursor_blink_on: self.blink_on,
+                            cursor_blink_on: focused && self.blink_on,
+                            defer_resize: self.divider_preview.is_some(),
                             drawer_open: self.drawer_open,
                             modal_open,
                             theme: theme.clone(),
@@ -1432,7 +1423,7 @@ impl Render for Root {
                 let workspace = render_split_workspace(
                     SplitWorkspaceProps {
                         panes: pane_specs,
-                        dividers,
+                        tree,
                         show_titles: self.show_pane_titles,
                         can_split,
                         drag: self.pane_drag.clone(),

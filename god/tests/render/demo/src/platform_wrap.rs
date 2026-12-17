@@ -223,6 +223,10 @@ impl Platform for TerminalPlatform {
         self.inner.text_system()
     }
     fn run(&self, on_finish_launching: Box<dyn 'static + FnOnce()>) {
+        // GPUI's headless TestPlatform has no native event loop.
+        #[cfg(test)]
+        on_finish_launching();
+        #[cfg(not(test))]
         self.inner.run(on_finish_launching);
     }
     fn quit(&self) {

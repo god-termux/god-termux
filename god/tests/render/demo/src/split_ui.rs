@@ -8,6 +8,7 @@
 //! - drag & drop заголовка панели с предпросмотром 5 зон сброса и плавающей плашкой.
 
 use std::{
+    cell::Cell,
     rc::Rc,
     sync::{Arc, Mutex},
 };
@@ -26,8 +27,8 @@ use crate::{
         TerminalPaintInput,
     },
     split::{
-        DividerLayout, DropZone, PaneLayoutRect, SplitOrientation, SplitRect, DIVIDER_DP,
-        HEADER_HEIGHT_DP, TOUCH_ZONE_DP,
+        DividerLayout, DropZone, PaneLayoutRect, SplitNode, SplitOrientation, SplitRect,
+        DIVIDER_DP, HEADER_HEIGHT_DP, TOUCH_ZONE_DP,
     },
     ui_chrome::{CommandSink, UiCommand},
 };
@@ -48,9 +49,20 @@ pub struct PaneDragState {
 #[derive(Clone, Debug)]
 pub enum SplitAction {
     FocusPane(u32),
-    ResizeDivider { path: Vec<bool>, ratio: f32 },
-    DragMove { pane_id: u32, local_x: f32, local_y: f32 },
-    DragEnd { commit: bool },
+    ResizeDivider {
+        path: Vec<bool>,
+        ratio: f32,
+        commit: bool,
+    },
+    CancelResize,
+    DragMove {
+        pane_id: u32,
+        local_x: f32,
+        local_y: f32,
+    },
+    DragEnd {
+        commit: bool,
+    },
 }
 
 pub type SplitSink = Rc<dyn Fn(SplitAction, &mut Window, &mut App)>;
@@ -58,7 +70,6 @@ pub type SplitSink = Rc<dyn Fn(SplitAction, &mut Window, &mut App)>;
 /// Описание одной видимой панели для рендера.
 pub struct PaneRenderSpec {
     pub pane_id: u32,
-    pub rect: SplitRect,
     pub title: String,
     pub color: u32,
     pub focused: bool,
@@ -70,7 +81,7 @@ pub struct PaneRenderSpec {
 /// Входные параметры отрисовки всего мультипанельного контейнера.
 pub struct SplitWorkspaceProps {
     pub panes: Vec<PaneRenderSpec>,
-    pub dividers: Vec<DividerLayout>,
+    pub tree: SplitNode,
     pub show_titles: bool,
     pub can_split: bool,
     pub drag: Option<PaneDragState>,
@@ -93,62 +104,62 @@ pub fn render_split_workspace(
     let _p = crate::prof::scope("split.render");
     let bounds_out = props.bounds_out.clone();
 
-    // Фоновый сенсор точных экранных координат и размера рабочей области.
-    let bounds_probe = canvas(
-        move |bounds, _window, _cx| {
-            if let Ok(mut b) = bounds_out.lock() {
-                *b = SplitRect::new(
-                    bounds.origin.x.as_f32(),
-                    bounds.origin.y.as_f32(),
-                    bounds.size.width.as_f32(),
-                    bounds.size.height.as_f32(),
-                );
-            }
-        },
-        |_, _, _, _| {},
-    )
-    .absolute()
-    .inset_0();
-
-    // Однопанельный режим: без шапки, рамок и разделителей.
+    // Single-pane mode needs no second layout pass.
     if props.panes.len() <= 1 {
-        let single = props.panes.pop().map(|p| {
-            render_terminal_canvas(p.target, p.cache, p.paint_input, on_action)
-        });
+        let single = props
+            .panes
+            .pop()
+            .map(|p| render_terminal_canvas(p.target, p.cache, p.paint_input, on_action));
         return div()
             .size_full()
             .relative()
-            .child(bounds_probe)
             .children(single)
             .into_any_element();
     }
+    // IME, rotation, toolbar and selection changes are reflected in this frame.
+    // Resolve the absolute child rectangles only after the parent has been laid out.
+    canvas(
+        move |bounds, window, cx| {
+            let container = SplitRect::new(
+                bounds.origin.x.as_f32(),
+                bounds.origin.y.as_f32(),
+                bounds.size.width.as_f32(),
+                bounds.size.height.as_f32(),
+            );
+            *bounds_out.lock().unwrap_or_else(|e| e.into_inner()) = container;
+            let mut content = render_panes(props, container, on_action, on_cmd, on_split);
+            content.prepaint_as_root(bounds.origin, bounds.size.into(), window, cx);
+            content
+        },
+        |_, mut content, window, cx| content.paint(window, cx),
+    )
+    .size_full()
+    .into_any_element()
+}
 
-    let container_bounds = props
-        .bounds_out
-        .lock()
-        .map(|b| *b)
-        .unwrap_or_else(|_| SplitRect::new(0.0, 0.0, 360.0, 640.0));
+fn render_panes(
+    props: SplitWorkspaceProps,
+    container_bounds: SplitRect,
+    on_action: Rc<dyn Fn(CanvasAction, &mut Window, &mut App)>,
+    on_cmd: CommandSink,
+    on_split: SplitSink,
+) -> AnyElement {
     let drag_src = props.drag.as_ref().map(|d| d.src_pane_id);
-    let pane_rects: Vec<PaneLayoutRect> = props
-        .panes
-        .iter()
-        .map(|p| PaneLayoutRect {
-            pane_id: p.pane_id,
-            rect: p.rect,
-        })
-        .collect();
-
+    let local = SplitRect::new(0., 0., container_bounds.w, container_bounds.h);
+    let (pane_rects, dividers) = props.tree.layout(local);
     let mut root = div()
         .id("split-workspace")
-        .size_full()
+        .w(px(local.w))
+        .h(px(local.h))
         .relative()
-        .overflow_hidden()
-        .child(bounds_probe);
+        .overflow_hidden();
 
-    for pane in props.panes {
+    for (pane, layout) in props.panes.into_iter().zip(&pane_rects) {
+        debug_assert_eq!(pane.pane_id, layout.pane_id);
         let is_dragged = drag_src == Some(pane.pane_id);
         root = root.child(render_pane(
             pane,
+            layout.rect,
             props.show_titles,
             props.can_split,
             is_dragged,
@@ -160,11 +171,12 @@ pub fn render_split_workspace(
         ));
     }
 
-    for (idx, divider) in props.dividers.into_iter().enumerate() {
+    for (idx, divider) in dividers.into_iter().enumerate() {
         root = root.child(render_divider(
             idx,
             divider,
-            props.bounds_out.clone(),
+            container_bounds,
+            pane_rects.clone(),
             props.modal_or_drawer_open,
             on_split.clone(),
         ));
@@ -180,6 +192,7 @@ pub fn render_split_workspace(
 #[allow(clippy::too_many_arguments)]
 fn render_pane(
     pane: PaneRenderSpec,
+    rect: SplitRect,
     show_titles: bool,
     can_split: bool,
     is_dragged: bool,
@@ -190,15 +203,10 @@ fn render_pane(
     on_split: SplitSink,
 ) -> AnyElement {
     let pane_id = pane.pane_id;
-    let rect = pane.rect;
+    let show_split = can_split && rect.w >= 104.;
     let border_alpha = if pane.focused { 1.0 } else { 70.0 / 255.0 };
     let border_color = rgb_hsla(pane.color, border_alpha);
     let icon_color: Hsla = rgb(0xDDDDDD).into();
-    let split_icon_color = if can_split {
-        icon_color
-    } else {
-        icon_color.opacity(90.0 / 255.0)
-    };
 
     let cmd_right = on_cmd.clone();
     let cmd_down = on_cmd.clone();
@@ -207,7 +215,7 @@ fn render_pane(
     // Сенсор перетаскивания заголовка (drag & drop панели) и тапа для фокуса.
     let handle_sensor = canvas(
         |bounds, window, _cx| window.insert_hitbox(bounds, HitboxBehavior::Normal),
-        move |_bounds, hitbox, window, _cx| {
+        move |_bounds, hitbox, window, cx| {
             if modal_or_drawer_open {
                 return;
             }
@@ -228,63 +236,50 @@ fn render_pane(
             let hb_drag = hitbox;
             let split_drag = on_split.clone();
             let bounds_ref = bounds_out.clone();
-            let dragging = Arc::new(Mutex::new(false));
+            // GPUI rebuilds listeners on every paint. Keep ownership across frames.
+            let grip =
+                window.use_keyed_state(("split-grip", pane_id), cx, |_, _| Cell::new(None::<bool>));
             window.on_mouse_event(move |ev: &TouchDragEvent, phase, window, cx| {
                 if phase != DispatchPhase::Bubble {
                     return;
                 }
-                match ev.phase {
-                    TouchPhase::Started => {
-                        if !hb_drag.is_hovered(window) || window.default_prevented() {
-                            return;
-                        }
-                        if let Ok(mut d) = dragging.lock() {
-                            *d = true;
-                        }
-                        window.prevent_default();
-                        cx.stop_propagation();
+                if ev.phase == TouchPhase::Started {
+                    if !hb_drag.is_hovered(window) || window.default_prevented() {
+                        return;
                     }
-                    TouchPhase::Moved => {
-                        let active = dragging.lock().map(|d| *d).unwrap_or(false);
-                        if !active {
-                            return;
-                        }
-                        let dist = (ev.position.x.as_f32() - ev.start_position.x.as_f32())
-                            .hypot(ev.position.y.as_f32() - ev.start_position.y.as_f32());
-                        if dist > 8.0 {
-                            let origin = bounds_ref
-                                .lock()
-                                .map(|b| (b.x, b.y))
-                                .unwrap_or((0.0, 0.0));
-                            split_drag(
-                                SplitAction::DragMove {
-                                    pane_id,
-                                    local_x: ev.position.x.as_f32() - origin.0,
-                                    local_y: ev.position.y.as_f32() - origin.1,
-                                },
-                                window,
-                                cx,
-                            );
-                        }
-                        cx.stop_propagation();
-                    }
-                    TouchPhase::Ended | TouchPhase::Cancelled => {
-                        let active = dragging
-                            .lock()
-                            .map(|mut d| std::mem::replace(&mut *d, false))
-                            .unwrap_or(false);
-                        if !active {
-                            return;
-                        }
-                        let commit = ev.phase == TouchPhase::Ended;
-                        let dist = (ev.position.x.as_f32() - ev.start_position.x.as_f32())
-                            .hypot(ev.position.y.as_f32() - ev.start_position.y.as_f32());
-                        if dist > 8.0 {
-                            split_drag(SplitAction::DragEnd { commit }, window, cx);
-                        } else if commit {
-                            split_drag(SplitAction::FocusPane(pane_id), window, cx);
-                        }
-                        cx.stop_propagation();
+                    grip.read(cx).set(Some(false));
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    return;
+                }
+                let Some(moved) = grip.read(cx).get() else {
+                    return;
+                };
+                let distance = (ev.position.x.as_f32() - ev.start_position.x.as_f32())
+                    .hypot(ev.position.y.as_f32() - ev.start_position.y.as_f32());
+                let dragging = moved || distance > 8.;
+                let ended = ev.phase == TouchPhase::Ended;
+                let cancelled = ev.phase == TouchPhase::Cancelled;
+                grip.read(cx)
+                    .set((!ended && !cancelled).then_some(dragging));
+                cx.stop_propagation();
+                if dragging && !cancelled {
+                    let origin = *bounds_ref.lock().unwrap_or_else(|e| e.into_inner());
+                    split_drag(
+                        SplitAction::DragMove {
+                            pane_id,
+                            local_x: ev.position.x.as_f32() - origin.x,
+                            local_y: ev.position.y.as_f32() - origin.y,
+                        },
+                        window,
+                        cx,
+                    );
+                }
+                if ended || cancelled {
+                    if dragging {
+                        split_drag(SplitAction::DragEnd { commit: ended }, window, cx);
+                    } else if ended {
+                        split_drag(SplitAction::FocusPane(pane_id), window, cx);
                     }
                 }
             });
@@ -335,52 +330,55 @@ fn render_pane(
                 })
                 .child(handle_sensor),
         )
-        .child(
-            div()
-                .id(("pane-split-right", pane_id))
-                .w(px(26.0))
-                .h_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .flex_shrink_0()
-                .active(|s| s.opacity(0.6))
-                .on_click(move |_, window, cx| {
-                    cx.stop_propagation();
-                    cmd_right(
-                        UiCommand::SplitPane {
-                            pane_id,
-                            orientation: SplitOrientation::Horizontal,
-                        },
-                        window,
-                        cx,
-                    );
-                })
-                .child(icon_pane_split_right(14.0, split_icon_color)),
-        )
-        .child(
-            div()
-                .id(("pane-split-down", pane_id))
-                .w(px(26.0))
-                .h_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .flex_shrink_0()
-                .active(|s| s.opacity(0.6))
-                .on_click(move |_, window, cx| {
-                    cx.stop_propagation();
-                    cmd_down(
-                        UiCommand::SplitPane {
-                            pane_id,
-                            orientation: SplitOrientation::Vertical,
-                        },
-                        window,
-                        cx,
-                    );
-                })
-                .child(icon_pane_split_down(14.0, split_icon_color)),
-        )
+        .when(show_split, |header| {
+            header
+                .child(
+                    div()
+                        .id(("pane-split-right", pane_id))
+                        .w(px(26.0))
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .flex_shrink_0()
+                        .active(|s| s.opacity(0.6))
+                        .on_click(move |_, window, cx| {
+                            cx.stop_propagation();
+                            cmd_right(
+                                UiCommand::SplitPane {
+                                    pane_id,
+                                    orientation: SplitOrientation::Horizontal,
+                                },
+                                window,
+                                cx,
+                            );
+                        })
+                        .child(icon_pane_split_right(14.0, icon_color)),
+                )
+                .child(
+                    div()
+                        .id(("pane-split-down", pane_id))
+                        .w(px(26.0))
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .flex_shrink_0()
+                        .active(|s| s.opacity(0.6))
+                        .on_click(move |_, window, cx| {
+                            cx.stop_propagation();
+                            cmd_down(
+                                UiCommand::SplitPane {
+                                    pane_id,
+                                    orientation: SplitOrientation::Vertical,
+                                },
+                                window,
+                                cx,
+                            );
+                        })
+                        .child(icon_pane_split_down(14.0, icon_color)),
+                )
+        })
         .child(
             div()
                 .id(("pane-close", pane_id))
@@ -412,7 +410,14 @@ fn render_pane(
         .flex_col()
         .when(is_dragged, |d| d.opacity(0.45))
         .child(header)
-        .child(div().flex_1().min_h_0().w_full().overflow_hidden().child(term))
+        .child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .overflow_hidden()
+                .child(term),
+        )
         // Рамка фокуса поверх панели без перехвата касаний.
         .child(
             div()
@@ -427,7 +432,8 @@ fn render_pane(
 fn render_divider(
     idx: usize,
     divider: DividerLayout,
-    bounds_out: Arc<Mutex<SplitRect>>,
+    container: SplitRect,
+    panes: Vec<PaneLayoutRect>,
     modal_or_drawer_open: bool,
     on_split: SplitSink,
 ) -> AnyElement {
@@ -443,82 +449,61 @@ fn render_divider(
     } else {
         divider.gap.inset(DIVIDER_DP * 0.15, DIVIDER_DP * 0.3)
     };
-    let div_clone = divider.clone();
-
     let drag_sensor = canvas(
         |bounds, window, _cx| window.insert_hitbox(bounds, HitboxBehavior::Normal),
-        move |_bounds, hitbox, window, _cx| {
+        move |_bounds, hitbox, window, cx| {
             if modal_or_drawer_open {
                 return;
             }
-            let dragging = Arc::new(Mutex::new(false));
-            let on_split = on_split.clone();
-            let bounds_ref = bounds_out.clone();
-            let d = div_clone.clone();
+            let grab = window.use_keyed_state(("split-resize", idx), cx, |_, _| {
+                Cell::new(None::<(f32, f32)>)
+            });
             window.on_mouse_event(move |ev: &TouchDragEvent, phase, window, cx| {
                 if phase != DispatchPhase::Bubble {
                     return;
                 }
-                match ev.phase {
-                    TouchPhase::Started => {
-                        if !hitbox.is_hovered(window) || window.default_prevented() {
-                            return;
-                        }
-                        if let Ok(mut g) = dragging.lock() {
-                            *g = true;
-                        }
-                        let origin = bounds_ref
-                            .lock()
-                            .map(|b| (b.x, b.y))
-                            .unwrap_or((0.0, 0.0));
-                        if let Some(ratio) = d.ratio_for_point(
-                            ev.position.x.as_f32() - origin.0,
-                            ev.position.y.as_f32() - origin.1,
-                        ) {
-                            on_split(
-                                SplitAction::ResizeDivider {
-                                    path: d.path.clone(),
-                                    ratio,
-                                },
-                                window,
-                                cx,
-                            );
-                        }
-                        window.prevent_default();
-                        cx.stop_propagation();
+                if ev.phase == TouchPhase::Started {
+                    if !hitbox.is_hovered(window) || window.default_prevented() {
+                        return;
                     }
-                    TouchPhase::Moved => {
-                        if !dragging.lock().map(|g| *g).unwrap_or(false) {
-                            return;
-                        }
-                        let origin = bounds_ref
-                            .lock()
-                            .map(|b| (b.x, b.y))
-                            .unwrap_or((0.0, 0.0));
-                        if let Some(ratio) = d.ratio_for_point(
-                            ev.position.x.as_f32() - origin.0,
-                            ev.position.y.as_f32() - origin.1,
-                        ) {
-                            on_split(
-                                SplitAction::ResizeDivider {
-                                    path: d.path.clone(),
-                                    ratio,
-                                },
-                                window,
-                                cx,
-                            );
-                        }
-                        cx.stop_propagation();
+                    let x = ev.start_position.x.as_f32() - container.x;
+                    let y = ev.start_position.y.as_f32() - container.y;
+                    // Expanded touch zones must not steal a header button or a grip.
+                    if panes
+                        .iter()
+                        .any(|p| p.rect.contains(x, y) && y < p.rect.y + HEADER_HEIGHT_DP)
+                    {
+                        return;
                     }
-                    TouchPhase::Ended | TouchPhase::Cancelled => {
-                        if dragging
-                            .lock()
-                            .map(|mut g| std::mem::replace(&mut *g, false))
-                            .unwrap_or(false)
-                        {
-                            cx.stop_propagation();
-                        }
-                    }
+                    grab.read(cx)
+                        .set(Some((divider.gap.center_x(), divider.gap.center_y())));
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    return;
+                }
+                let Some((x, y)) = grab.read(cx).get() else {
+                    return;
+                };
+                cx.stop_propagation();
+                let commit = ev.phase == TouchPhase::Ended;
+                if commit || ev.phase == TouchPhase::Cancelled {
+                    grab.read(cx).set(None);
+                }
+                let dx = ev.position.x.as_f32() - ev.start_position.x.as_f32();
+                let dy = ev.position.y.as_f32() - ev.start_position.y.as_f32();
+                let ratio = divider.ratio_for_point(x + dx, y + dy);
+                if ev.phase == TouchPhase::Cancelled || ratio.is_none() {
+                    on_split(SplitAction::CancelResize, window, cx);
+                } else if let Some(ratio) = ratio {
+                    on_split(
+                        SplitAction::ResizeDivider {
+                            path: divider.path.clone(),
+                            ratio,
+                            commit,
+                        },
+                        window,
+                        cx,
+                    );
                 }
             });
         },
@@ -580,14 +565,17 @@ fn render_drag_overlay(
     } else {
         title.to_string()
     };
-    let est_w = ((label.chars().count() as f32) * 8.0 + 28.0)
-        .clamp(90.0, (container.w - 8.0).max(90.0));
+    let est_w =
+        ((label.chars().count() as f32) * 8.0 + 28.0).clamp(90.0, (container.w - 8.0).max(90.0));
     let ghost_h = 30.0;
-    let cx = drag
-        .drag_x
-        .clamp(est_w * 0.5 + 4.0, (container.w - est_w * 0.5 - 4.0).max(est_w * 0.5 + 4.0));
-    let cy = (drag.drag_y - 36.0)
-        .clamp(ghost_h * 0.5, (container.h - ghost_h * 0.5).max(ghost_h * 0.5));
+    let cx = drag.drag_x.clamp(
+        est_w * 0.5 + 4.0,
+        (container.w - est_w * 0.5 - 4.0).max(est_w * 0.5 + 4.0),
+    );
+    let cy = (drag.drag_y - 36.0).clamp(
+        ghost_h * 0.5,
+        (container.h - ghost_h * 0.5).max(ghost_h * 0.5),
+    );
 
     let ghost = div()
         .absolute()

@@ -201,6 +201,7 @@ impl RendererCache {
 pub struct TerminalPaintInput {
     pub pane_id: u32,
     pub focused: bool,
+    pub defer_resize: bool,
     pub font_size: f32,
     pub font_gen: u64,
     pub custom_font: Option<Arc<Vec<u8>>>,
@@ -241,6 +242,9 @@ pub fn render_terminal_canvas(
             (hitbox, cw, ch)
         },
         move |bounds, (hitbox, cw, ch), window, cx| {
+            if bounds.size.width <= px(0.) || bounds.size.height <= px(0.) {
+                return;
+            }
             let rows = (bounds.size.height.as_f32() / ch)
                 .floor()
                 .clamp(2.0, 240.0) as u16;
@@ -258,7 +262,7 @@ pub fn render_terminal_canvas(
             if let Ok(mut guard) = session_arc.lock() {
                 if let Some(target) = guard.as_mut() {
                     target.with_active_session(|session| {
-                        if session.parser.screen().size() != (rows, cols) {
+                        if !input.defer_resize && session.parser.screen().size() != (rows, cols) {
                             session.resize(rows, cols);
                         }
                         paint_session_grid(
@@ -283,43 +287,13 @@ pub fn render_terminal_canvas(
                 return;
             }
 
-            // Нефокусная сплит-панель: первое касание только переводит фокус (как PaneView.dispatchTouchEvent).
-            if !input.focused {
-                let pane_id = input.pane_id;
-                let hb_down = hitbox.clone();
-                let act_down = on_action.clone();
-                window.on_mouse_event(move |ev: &MouseDownEvent, phase, window, cx| {
-                    if phase == DispatchPhase::Bubble
-                        && ev.button == MouseButton::Left
-                        && !window.default_prevented()
-                        && hb_down.is_hovered(window)
-                    {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                        act_down(CanvasAction::FocusPane(pane_id), window, cx);
-                    }
-                });
-                let hb_drag = hitbox;
-                let act_drag = on_action;
-                window.on_mouse_event(move |ev: &TouchDragEvent, phase, window, cx| {
-                    if phase == DispatchPhase::Bubble
-                        && ev.phase == TouchPhase::Started
-                        && !window.default_prevented()
-                        && hb_drag.is_hovered(window)
-                    {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                        act_drag(CanvasAction::FocusPane(pane_id), window, cx);
-                    }
-                });
-                return;
-            }
-
             // 2. Регистрация нативных сенсорных и мышиных обработчиков GPUI.
             register_canvas_gestures(
                 window,
                 bounds,
                 hitbox,
+                input.pane_id,
+                input.focused,
                 rows,
                 cols,
                 cw,
@@ -578,7 +552,8 @@ fn paint_session_grid(
     if max_scroll > 0 {
         let total_lines = max_scroll as f32 + f32::from(rows);
         let track_h = bounds.size.height.as_f32();
-        let thumb_h = ((f32::from(rows) / total_lines) * track_h).clamp(24.0, track_h);
+        let thumb_h = ((f32::from(rows) / total_lines) * track_h)
+            .clamp(24.0_f32.min(track_h), track_h);
         let progress_from_top = 1.0 - (scroll_off as f32 / max_scroll as f32).clamp(0.0, 1.0);
         let thumb_y = origin_y + progress_from_top * (track_h - thumb_h);
         let thumb_x = bounds.right().as_f32() - SCROLLBAR_WIDTH_DP - 2.0;
@@ -785,8 +760,9 @@ pub fn selection_handle_geometry(
     let stem_x = origin_x + ((idx % c) as f32 + if is_start { 0.0 } else { 1.0 }) * cw;
     let stem_y = origin_y + (idx / c) as f32 * ch;
     let sign = if is_start { -1.0 } else { 1.0 };
-    let max_x = (origin_x + f32::from(cols) * cw - 10.0).max(10.0);
-    let hx = (stem_x + sign * 11.0).clamp(10.0, max_x);
+    let min_x = origin_x + 10.0;
+    let max_x = (origin_x + f32::from(cols) * cw - 10.0).max(min_x);
+    let hx = (stem_x + sign * 11.0).clamp(min_x, max_x);
     let hy = if is_start {
         (stem_y - 13.0).max(origin_y + 9.0)
     } else {
@@ -800,6 +776,8 @@ fn register_canvas_gestures(
     window: &mut Window,
     bounds: Bounds<Pixels>,
     hitbox: gpui::Hitbox,
+    pane_id: u32,
+    focused: bool,
     rows: u16,
     cols: u16,
     cw: f32,
@@ -808,6 +786,79 @@ fn register_canvas_gestures(
     cache_arc: Arc<Mutex<RendererCache>>,
     on_action: Rc<dyn Fn(CanvasAction, &mut Window, &mut gpui::App)>,
 ) {
+    // Let the first swipe scroll the touched pane, even if it was inactive.
+    {
+        let hitbox = hitbox.clone();
+        let session_arc = session_arc.clone();
+        let cache_arc = cache_arc.clone();
+        let on_action = on_action.clone();
+        window.on_mouse_event(move |ev: &ScrollEvent, phase, window, cx| {
+            if phase != DispatchPhase::Bubble || !hitbox.is_hovered(window) {
+                return;
+            }
+            if !focused && ev.touch_phase == TouchPhase::Started {
+                on_action(CanvasAction::FocusPane(pane_id), window, cx);
+            }
+            if cache_arc.lock().map(|c| c.radial_active).unwrap_or(false) {
+                cx.stop_propagation();
+                return;
+            }
+            let dy_lines = match ev.delta {
+                ScrollDelta::Pixels(p) => p.y.as_f32() / ch.max(1.0),
+                ScrollDelta::Lines(p) => p.y,
+            };
+            if dy_lines.abs() < 1e-4 {
+                return;
+            }
+            let (_, row, col) = cache_arc
+                .lock()
+                .map(|c| c.point_to_cell(ev.position, rows, cols))
+                .unwrap_or((0, 0, 0));
+
+            let mut changed = false;
+            if let Ok(mut s_guard) = session_arc.lock() {
+                if let Some(target) = s_guard.as_mut() {
+                    target.with_active_session(|session| {
+                        if session.mouse_reporting_active() {
+                            if session.scroll_lines(dy_lines) {
+                                let kind = if dy_lines > 0.0 {
+                                    MouseReportKind::WheelUp
+                                } else {
+                                    MouseReportKind::WheelDown
+                                };
+                                let _ = session.report_mouse(kind, row, col);
+                            }
+                        } else if session.scroll_lines(dy_lines) {
+                            changed = true;
+                        }
+                    });
+                }
+            }
+            cx.stop_propagation();
+            if changed {
+                on_action(CanvasAction::Repaint, window, cx);
+            }
+        });
+    }
+
+    // A tap on an inactive pane focuses it without sending a terminal click.
+    if !focused {
+        let hb_down = hitbox.clone();
+        let act_down = on_action.clone();
+        window.on_mouse_event(move |ev: &MouseDownEvent, phase, window, cx| {
+            if phase == DispatchPhase::Bubble
+                && ev.button == MouseButton::Left
+                && !window.default_prevented()
+                && hb_down.is_hovered(window)
+            {
+                window.prevent_default();
+                cx.stop_propagation();
+                act_down(CanvasAction::FocusPane(pane_id), window, cx);
+            }
+        });
+        return;
+    }
+
     // 1. TouchDragEvent: перетаскивание ручек выделения ИЛИ свайп от левого края (открытие шторки).
     {
         let hitbox = hitbox.clone();
@@ -1088,58 +1139,6 @@ fn register_canvas_gestures(
                         on_action(action, window, cx);
                     }
                 }
-            }
-        });
-    }
-
-    // 3. ScrollEvent: вертикальная прокрутка истории с инерцией GPUI или колесо мыши в TUI.
-    {
-        let hitbox = hitbox.clone();
-        let session_arc = session_arc.clone();
-        let cache_arc = cache_arc.clone();
-        let on_action = on_action.clone();
-        window.on_mouse_event(move |ev: &ScrollEvent, phase, window, cx| {
-            if phase != DispatchPhase::Bubble || !hitbox.is_hovered(window) {
-                return;
-            }
-            if cache_arc.lock().map(|c| c.radial_active).unwrap_or(false) {
-                cx.stop_propagation();
-                return;
-            }
-            let dy_lines = match ev.delta {
-                ScrollDelta::Pixels(p) => p.y.as_f32() / ch.max(1.0),
-                ScrollDelta::Lines(p) => p.y,
-            };
-            if dy_lines.abs() < 1e-4 {
-                return;
-            }
-            let (_, row, col) = cache_arc
-                .lock()
-                .map(|c| c.point_to_cell(ev.position, rows, cols))
-                .unwrap_or((0, 0, 0));
-
-            let mut changed = false;
-            if let Ok(mut s_guard) = session_arc.lock() {
-                if let Some(target) = s_guard.as_mut() {
-                    target.with_active_session(|session| {
-                        if session.mouse_reporting_active() {
-                            if session.scroll_lines(dy_lines) {
-                                let kind = if dy_lines > 0.0 {
-                                    MouseReportKind::WheelUp
-                                } else {
-                                    MouseReportKind::WheelDown
-                                };
-                                let _ = session.report_mouse(kind, row, col);
-                            }
-                        } else if session.scroll_lines(dy_lines) {
-                            changed = true;
-                        }
-                    });
-                }
-            }
-            cx.stop_propagation();
-            if changed {
-                on_action(CanvasAction::Repaint, window, cx);
             }
         });
     }

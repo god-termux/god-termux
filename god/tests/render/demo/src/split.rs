@@ -123,6 +123,9 @@ pub struct DividerLayout {
     pub region: SplitRect,
     pub gap: SplitRect,
     pub orientation: SplitOrientation,
+    // Extra space required by nested branches on each side of the gap.
+    min_first: f32,
+    min_second: f32,
 }
 
 impl DividerLayout {
@@ -149,8 +152,8 @@ impl DividerLayout {
             y - self.region.y
         };
         let raw = (pos - DIVIDER_DP * 0.5) / size;
-        let min_frac = MIN_RATIO.max(MIN_PANE_DP / size);
-        let max_frac = MAX_RATIO.min(1.0 - min_frac);
+        let min_frac = MIN_RATIO.max(self.min_first / size);
+        let max_frac = MAX_RATIO.min(1.0 - self.min_second / size);
         if min_frac > max_frac {
             return None;
         }
@@ -390,6 +393,21 @@ impl SplitNode {
         }
     }
 
+    // A split along this axis needs space for both children and its own gap.
+    fn min_extent(&self, axis: SplitOrientation) -> f32 {
+        match self {
+            Self::Leaf(_) => MIN_PANE_DP,
+            Self::Branch { orientation, a, b, .. } => {
+                let (left, right) = (a.min_extent(axis), b.min_extent(axis));
+                if *orientation == axis {
+                    left + DIVIDER_DP + right
+                } else {
+                    left.max(right)
+                }
+            }
+        }
+    }
+
     /// Раскладывает дерево в прямоугольники панелей и разделители.
     pub fn layout(&self, bounds: SplitRect) -> (Vec<PaneLayoutRect>, Vec<DividerLayout>) {
         let mut panes = Vec::with_capacity(MAX_PANES);
@@ -421,32 +439,34 @@ impl SplitNode {
             } => {
                 let horizontal = *orientation == SplitOrientation::Horizontal;
                 let size = if horizontal { rect.w } else { rect.h };
-                let usable = size - DIVIDER_DP;
-                if usable <= 0.0 {
-                    path.push(false);
-                    a.layout_walk(rect, path, panes, dividers);
-                    path.pop();
-                    return;
-                }
-                let first = (usable * *ratio).round();
+                let min_first = a.min_extent(*orientation);
+                let min_second = b.min_extent(*orientation);
+                // Keep both subtrees visible even when the IME leaves very little space.
+                let gap_size = DIVIDER_DP.min(size / 3.0);
+                let usable = size - gap_size;
+                let first = if usable >= min_first + min_second {
+                    (usable * *ratio).round().clamp(min_first, usable - min_second)
+                } else {
+                    usable * min_first / (min_first + min_second)
+                };
                 let (ra, gap, rb) = if horizontal {
                     let ra = SplitRect::new(rect.x, rect.y, first, rect.h);
-                    let gap = SplitRect::new(rect.x + first, rect.y, DIVIDER_DP, rect.h);
+                    let gap = SplitRect::new(rect.x + first, rect.y, gap_size, rect.h);
                     let rb = SplitRect::new(
-                        rect.x + first + DIVIDER_DP,
+                        rect.x + first + gap_size,
                         rect.y,
-                        (rect.w - first - DIVIDER_DP).max(0.0),
+                        (rect.w - first - gap_size).max(0.0),
                         rect.h,
                     );
                     (ra, gap, rb)
                 } else {
                     let ra = SplitRect::new(rect.x, rect.y, rect.w, first);
-                    let gap = SplitRect::new(rect.x, rect.y + first, rect.w, DIVIDER_DP);
+                    let gap = SplitRect::new(rect.x, rect.y + first, rect.w, gap_size);
                     let rb = SplitRect::new(
                         rect.x,
-                        rect.y + first + DIVIDER_DP,
+                        rect.y + first + gap_size,
                         rect.w,
-                        (rect.h - first - DIVIDER_DP).max(0.0),
+                        (rect.h - first - gap_size).max(0.0),
                     );
                     (ra, gap, rb)
                 };
@@ -455,6 +475,8 @@ impl SplitNode {
                     region: rect,
                     gap,
                     orientation: *orientation,
+                    min_first,
+                    min_second,
                 });
                 path.push(false);
                 a.layout_walk(ra, path, panes, dividers);
@@ -622,7 +644,7 @@ impl PaneManager {
         orientation: SplitOrientation,
         new_session_id: u64,
     ) -> Option<u32> {
-        if self.count() >= MAX_PANES {
+        if self.count() >= MAX_PANES || self.pane_for_session(new_session_id).is_some() {
             return None;
         }
         let new_id = self.next_id;
@@ -650,6 +672,15 @@ impl PaneManager {
             self.focused_id = replacement_first;
         }
         self.focused_session_id()
+    }
+
+    /// Selecting a visible session focuses its pane without rearranging the workspace.
+    pub fn select_session(&mut self, session_id: u64) {
+        if let Some(pane_id) = self.pane_for_session(session_id) {
+            self.focus(pane_id);
+        } else {
+            self.assign(self.focused_id, session_id);
+        }
     }
 
     /// Назначает сеанс `session_id` в панель `pane_id`.
@@ -891,5 +922,44 @@ mod tests {
             }
             _ => panic!("expected branch"),
         }
+    }
+
+    #[test]
+    fn nested_resize_preserves_both_sides_after_ime_shrink() {
+        use SplitOrientation::Vertical;
+        let mut mgr = PaneManager::new(10);
+        let bottom = mgr.split(0, Vertical, 20).unwrap();
+        mgr.split(0, Vertical, 30).unwrap();
+        mgr.split(bottom, Vertical, 40).unwrap();
+        let (_, dividers) = mgr.layout(SplitRect::new(0., 0., 360., 300.));
+        let limit = dividers[0].ratio_for_point(1., 0.).unwrap();
+        assert!((limit - 104. / 292.).abs() < 1e-5);
+        mgr.set_divider_ratio(&[], limit);
+        for height in [800., 300., 216., 120., 17., 4., 0.] {
+            let (panes, dividers) = mgr.layout(SplitRect::new(0., 0., 360., height));
+            assert_eq!((panes.len(), dividers.len()), (4, 3));
+            let total = panes.iter().map(|p| p.rect.h).sum::<f32>()
+                + dividers.iter().map(|d| d.gap.h).sum::<f32>();
+            assert!((total - height).abs() < 0.001);
+            for p in panes {
+                assert!(p.rect.h >= 0. && p.rect.bottom() <= height + 0.001);
+                if height >= 216. {
+                    assert!(p.rect.h >= MIN_PANE_DP);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn selecting_visible_session_only_changes_focus() {
+        let mut mgr = PaneManager::new(10);
+        let right = mgr.split(0, SplitOrientation::Horizontal, 20).unwrap();
+        assert!(mgr.split(0, SplitOrientation::Vertical, 20).is_none());
+        mgr.select_session(20);
+        assert_eq!(mgr.focused_id(), right);
+        assert_eq!(mgr.session_of(0), Some(10));
+        mgr.select_session(30);
+        assert_eq!(mgr.session_of(right), Some(30));
+        assert_eq!(mgr.session_of(0), Some(10));
     }
 }
