@@ -13,7 +13,7 @@
 
 ## Сборка в Termux
 
-Сценарий рассчитан на полный репозиторий в `~/god-termux/termux-app`. Путь к настройкам подписи в `package.sh` привязан к этому расположению. Скрипты используют [подготовку GPUI](../god/tests/render/prepare-gpui.sh), общий кэш Cargo и тестовую подпись из `app/`. Убедитесь, что доступны Bash, Rust и Cargo для Android arm64, Python, curl, tar, patch, taskset, JDK, aapt2, d8, zip и apksigner. Скрипт упаковки ищет Android SDK в `~/android-sdk/platforms/android-36/android.jar` и пишет в `~/storage/downloads`.
+Сценарий рассчитан на полный репозиторий в `~/god-termux/termux-app`. Путь к настройкам подписи в `package.sh` привязан к этому расположению. Библиотеки [gpui-mobile и рендерер](vendor/README.md) лежат в репозитории. Скрипты используют общий кэш Cargo и тестовую подпись из `app/`. Убедитесь, что доступны Bash, Rust и Cargo для Android arm64, Python, taskset, JDK, aapt2, d8, zip и apksigner. Скрипт упаковки ищет Android SDK в `~/android-sdk/platforms/android-36/android.jar` и пишет в `~/storage/downloads`.
 
 ```bash
 cd ~/god-termux/termux-app/app-rust
@@ -24,13 +24,13 @@ cd ~/god-termux/termux-app/app-rust
 
 Для сборки и тестов используйте один и тот же `CARGO_HOME`. Если сменить путь к реестру, Cargo может заново собрать все зависимости.
 
-При первой сборке `prepare.sh` загружает закреплённую ревизию gpui-mobile и зависимости Cargo. Повторите подготовку после удаления кэша или изменения зависимостей. При обычных изменениях Rust достаточно сборки библиотеки и упаковки. Если менялись только Java или ресурсы, можно повторить упаковку с готовой библиотекой.
+`prepare.sh` скачивает остальные крейты из `Cargo.lock`. Повторите подготовку после удаления кэша или изменения зависимостей. При обычных изменениях Rust достаточно сборки библиотеки и упаковки. Если менялись только Java или ресурсы, можно повторить упаковку с готовой библиотекой.
 
 | Путь от корня репозитория | Содержимое |
 |---|---|
 | `app-rust/src/` | Сеансы, PTY, интерфейс GPUI, обработка жестов и JNI |
-| `app-rust/target/mobile/` | Локальные исходники gpui-mobile с [патчем](gpui-mobile.patch) |
-| `god/tests/render/gpui/target/gpui-pre-wgpu-0.3.12/` | Копия рендерера с [патчем](gpui-renderer.patch) |
+| `app-rust/vendor/gpui-mobile/` | Своя копия gpui-mobile |
+| `app-rust/vendor/gpui-pre-wgpu/` | Своя копия рендерера |
 | `god/tests/render/gpui/target/release/libterminal_demo.so` | Библиотека, которую берёт `package.sh` |
 | `app-rust/target/GPUI-Terminal-Demo.apk` | Подписанный APK, копия попадает в Download |
 
@@ -38,20 +38,19 @@ cd ~/god-termux/termux-app/app-rust
 
 | Библиотека | Версия | Где задана |
 |---|---|---|
-| `gpui-pre`, `gpui-pre-wgpu` | 0.3.12 | `Cargo.toml` (`=0.3.12`), суммы в `Cargo.lock` |
-| `gpui-mobile` | коммит `391d8b5bf980` | `prepare.sh`, поверх накладывается `gpui-mobile.patch` |
+| `gpui-pre` | 0.3.12 | `Cargo.toml` (`=0.3.12`), сумма в `Cargo.lock` |
+| `gpui-mobile`, `gpui-pre-wgpu` | исходники с правками | `vendor/`, происхождение в [vendor/README.md](vendor/README.md) |
 | остальные крейты | по `Cargo.lock` | сборка и тесты идут с `--locked` |
 
-Проверено на rustc и cargo 1.100.0 из Termux; версия компилятора не закреплена. При смене любой из версий заново получите патчи и пересоберите с нуля.
+Проверено на rustc и cargo 1.100.0 из Termux; версия компилятора не закреплена. При смене `gpui-pre` обновите и копии в `vendor/`.
 
 ## Проверка без установки
 
-После первой сборки запустите из `app-rust/` тесты с тем же рендерером, что использует `build-native.sh`.
+После первой сборки запустите тесты из `app-rust/`.
 
 ```bash
 cache="$(cd ../god/tests/render/gpui/target && pwd)"
-CARGO_TARGET_DIR="$cache" cargo test -j3 --locked --offline --release --lib \
-  --config "paths=[\"$cache/gpui-pre-wgpu-0.3.12\"]"
+CARGO_TARGET_DIR="$cache" cargo test -j3 --locked --offline --release --lib
 ```
 
 Тесты проверяют логику терминала и жесты на тестовой платформе GPUI. Подсказки конкретной клавиатуры и поведение Android при сворачивании проверяются на телефоне.

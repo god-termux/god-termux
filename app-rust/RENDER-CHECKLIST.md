@@ -14,6 +14,8 @@
 
 ## Реализация первого этапа
 
+> С 2026-12-17 рендерер лежит в [vendor/gpui-pre-wgpu](vendor/README.md). Упоминания патча и `prepare-gpui.sh` ниже относятся к прежней схеме.
+
 Исходное состояние в Git — `f3bde08f` на ветке `rust`. Патч `gpui-renderer.patch` хранит изменения относительно gpui-pre-wgpu 0.3.12 из Cargo, включая новый модуль `src/retained.rs`. Скрипт `../god/tests/render/prepare-gpui.sh` применяет его к свежей локальной копии. Для существующей копии с `.prepared` автоматической перезаписи нет. После правок в локальной библиотеке `./update-renderer-patch.sh` проверяет патч на временной копии и сравнивает все файлы исходников.
 
 - **Иконки.** Текстура путей служит экранным атласом. Сравниваются координаты вершин, параметры кривых, цвет, область видимости и порядок. При перемещении иконок атлас перестраивается. Для пересекающихся групп, более 128 путей или более 32 768 вершин остаются отдельные проходы.
@@ -27,10 +29,9 @@
 ```bash
 cd ~/god-termux/termux-app/app-rust
 CARGO_TARGET_DIR="$(cd ../god/tests/render/gpui/target && pwd)"
-export CARGO_TARGET_DIR RUSTC_WRAPPER=""
-cfg="paths=[\"$CARGO_TARGET_DIR/gpui-pre-wgpu-0.3.12\"]"
-cargo test -j3 --offline --release --lib --config "$cfg"
-cargo build -j3 --offline --release --example retained_check --example quad_check --config "$cfg"
+export CARGO_TARGET_DIR
+cargo test -j3 --offline --release --lib
+cargo build -j3 --offline --release --example retained_check --example quad_check
 export VK_ICD_FILENAMES="$HOME/gpu-drivers/zenith/icd-android.json"
 export PANVK_NO_AFBC=1 WGPU_ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER=1
 "$CARGO_TARGET_DIR/release/examples/quad_check"

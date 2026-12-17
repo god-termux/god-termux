@@ -1,7 +1,7 @@
 {
   "module": "app-rust",
-  "paths": ["app-rust/src/", "app-rust/Cargo.toml", "app-rust/Cargo.lock", "app-rust/gpui-renderer.patch",
-            "app-rust/prepare.sh", "god/tests/render/prepare-gpui.sh"],
+  "paths": ["app-rust/src/", "app-rust/Cargo.toml", "app-rust/Cargo.lock", "app-rust/vendor/",
+            "app-rust/prepare.sh"],
   "depends_on": [],
   "tests": [
     {"name": "app-rust.cargo", "group": "unit", "platform": "termux",

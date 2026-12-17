@@ -8,8 +8,7 @@ esac
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
 export WGPU_BACKEND=vulkan
 export WGPU_ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER=1
-./prepare-gpui.sh
-config="paths=[\"$PWD/gpui/target/gpui-pre-wgpu-0.3.12\"]"
+config="paths=[\"$PWD/../../../app-rust/vendor/gpui-pre-wgpu\"]"
 if [[ -z ${VK_ICD_FILENAMES:-} && -z ${VK_DRIVER_FILES:-} && -f "$HOME/gpu-drivers/zenith/icd-android.json" ]]; then
   export VK_ICD_FILENAMES="$HOME/gpu-drivers/zenith/icd-android.json"
   export PANVK_NO_AFBC=1

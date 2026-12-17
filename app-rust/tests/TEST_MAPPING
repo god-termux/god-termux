@@ -8,7 +8,7 @@
     {"name": "app-rust-java.keys", "group": "integration", "platform": "termux",
      "command": ["python3", "app-rust/tests/run.py", "keys"],
      "requires": ["javac", "java", "aapt2", "bash", "$HOME/android-sdk/platforms/android-36/android.jar",
-                  "app-rust/target/mobile/src/android/java/dev/gpui/mobile/GpuiInputActivity.java"],
+                  "app-rust/vendor/gpui-mobile/src/android/java/dev/gpui/mobile/GpuiInputActivity.java"],
      "timeout": 180},
     {"name": "app-rust-java.ime", "group": "device", "platform": "termux",
      "command": ["python3", "app-rust/tests/run.py", "ime"],
