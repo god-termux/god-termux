@@ -12,7 +12,7 @@ if grep -q 'PHYSICAL_DEVICE_TYPE_CPU' <<<"$info"; then
     echo 'Software Vulkan detected, skipping hardware measurements.' >&2
     exit 1
 fi
-bin=../gpui/target/release/examples
+bin=../god/tests/render/gpui/target/release/examples
 "$bin/quad_check"
 for v in 0 1 1 0; do
     echo "uniform=$v clear=$v"

@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 name=gpui-pre-wgpu-0.3.12
-local_src="../gpui/target/$name/src"
+local_src="../god/tests/render/gpui/target/$name/src"
 registries=("${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/"$name"/src)
 [[ ${#registries[@]} -eq 1 && -d ${registries[0]} ]] || { echo "Expected one registry copy of $name" >&2; exit 1; }
 original=${registries[0]}

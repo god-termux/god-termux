@@ -13,7 +13,7 @@ javac -classpath "$sdk" -d target/classes target/gen/dev/godtermux/rust/R.java t
 d8 --min-api 28 --lib "$sdk" --output target/dex target/classes/dev/gpui/mobile/*.class target/classes/dev/godtermux/rust/*.class
 cp target/dex/classes.dex target/
 if [[ ${1:-} == --java-only ]]; then exit 0; fi
-cp ../gpui/target/release/libterminal_demo.so target/lib/arm64-v8a/
+cp ../god/tests/render/gpui/target/release/libterminal_demo.so target/lib/arm64-v8a/
 cd target
 cp base.apk unsigned.apk
 zip -q unsigned.apk classes.dex lib/arm64-v8a/*.so

@@ -12,6 +12,6 @@ if [[ ! -f "$dest/.prepared" ]]; then
   # Restore the mobile renderer and its profiling hooks after a clean build.
   # Only patch a fresh copy. Keep local edits in an already prepared tree.
   chmod u+w "$dest"/src/{gpui_wgpu.rs,wgpu_context.rs,wgpu_atlas.rs,wgpu_renderer.rs,shaders.wgsl,shaders_webgl.wgsl}
-  patch --batch --forward -p1 -d "$dest" < "$PWD/demo/gpui-renderer.patch"
+  patch --batch --forward -p1 -d "$dest" < "$PWD/../../../app-rust/gpui-renderer.patch"
   touch "$dest/.prepared"
 fi
