@@ -1,0 +1,59 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -67,7 +67,10 @@
+ 
+ // ── Re-export the gpui crate so consumers can access types through us ────────
+ 
++pub use anyhow;
++pub use futures::channel::oneshot;
+ pub use gpui;
++pub use raw_window_handle;
+ 
+ // ── shared modules ───────────────────────────────────────────────────────────
+ 
+@@ -177,7 +180,17 @@
+ /// Marks text input as waiting and asks the platform for the frame that will
+ /// process it — a host that paused its frame source on an idle screen has
+ /// to be woken, since typing does not go through GPUI's invalidator.
+-pub(crate) fn mark_text_input_dirty() {
++/// Хук замеров: приложение кладёт сюда функцию (имя замера, длительность).
++pub static PROBE: std::sync::OnceLock<fn(&'static str, std::time::Duration)> = std::sync::OnceLock::new();
++
++#[inline]
++pub(crate) fn probe(name: &'static str, d: std::time::Duration) {
++    if let Some(f) = PROBE.get() {
++        f(name, d);
++    }
++}
++
++pub fn mark_text_input_dirty() {
+     TEXT_INPUT_DIRTY.store(true, Ordering::Release);
+     #[cfg(target_os = "ios")]
+     ios::ffi::wake_windows();
+--- a/src/android/window.rs
++++ b/src/android/window.rs
+@@ -811,7 +811,9 @@
+             }
+         };
+ 
++        let t_draw = std::time::Instant::now();
+         renderer.draw(scene);
++        crate::probe("gpu.draw+present", t_draw.elapsed());
+ 
+         // Put the renderer back.
+         let mut state = self.state.lock();
+@@ -1585,12 +1587,14 @@
+ 
+             let (signal_at, signal_source) = super::frame_source::take_vsync_signal();
+             let mut cb = send_callback.lock();
++            let t_frame = std::time::Instant::now();
+             cb(RequestFrameOptions {
+                 require_presentation: false,
+                 force_render: text_dirty || surface_new,
+                 signal_at,
+                 signal_source,
+             });
++            crate::probe("gpui.frame(всё)", t_frame.elapsed());
+         });
+     }
+ 
