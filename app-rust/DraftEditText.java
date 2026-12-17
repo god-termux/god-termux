@@ -12,7 +12,13 @@ import android.widget.EditText;
 /** Backing editor for the draft painted by GPUI. */
 final class DraftEditText extends EditText {
     DraftEditText(Context context) {
+        // Zero style: the themed EditText drawables crash the headless test VM on this phone.
         super(context, null, 0);
+        // These come from editTextStyle. Without them requestFocus() fails in touch mode
+        // and the input method refuses to serve the editor.
+        setFocusable(true);
+        setFocusableInTouchMode(true);
+        setClickable(true);
         setSingleLine(true);
         setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_AUTO_CORRECT);
         setImeOptions(EditorInfo.IME_ACTION_SEND | EditorInfo.IME_FLAG_NO_EXTRACT_UI);

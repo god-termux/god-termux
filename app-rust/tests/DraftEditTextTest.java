@@ -24,6 +24,10 @@ public final class DraftEditTextTest {
 
     public static void run(Context context) {
         DraftEditText editor = new DraftEditText(context);
+        // requestFocus() in touch mode needs this; otherwise the keyboard is never served.
+        if (!editor.isFocusable() || !editor.isFocusableInTouchMode()) {
+            throw new AssertionError("Draft editor cannot take focus");
+        }
         String[] preview = {""};
         editor.addTextChangedListener(new TextWatcher() {
             public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
