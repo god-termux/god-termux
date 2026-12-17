@@ -745,7 +745,8 @@ fn render_session_row(
 }
 
 /// Плавающая панель действий при активном выделении текста в терминале.
-pub fn render_selection_bar(theme: &ThemePalette, on_cmd: CommandSink) -> impl IntoElement {
+/// `lift` — насколько поднять полосу над верхом контейнера.
+pub fn render_selection_bar(theme: &ThemePalette, lift: Pixels, on_cmd: CommandSink) -> impl IntoElement {
     let _p = crate::prof::scope("chrome.selbar");
     let copy_btn = action_chip(
         "sel-copy",
@@ -828,7 +829,7 @@ pub fn render_selection_bar(theme: &ThemePalette, on_cmd: CommandSink) -> impl I
 
     div()
         .absolute()
-        .top_0()
+        .top(-lift)
         .left_0()
         .right_0()
         .px(px(10.0))
@@ -879,7 +880,7 @@ pub fn render_toolbar(
         })
         .child(page_view)
         .when(props.has_selection, |el| {
-            el.child(render_selection_bar(theme, on_cmd))
+            el.child(render_selection_bar(theme, px(12.0), on_cmd))
         })
         .into_any_element()
 }

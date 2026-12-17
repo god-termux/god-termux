@@ -158,8 +158,11 @@ impl Core {
     }
 
     fn submit_draft(&mut self) {
+        // Как в Termux: текст уходит как есть, а пустое поле отправляет Enter.
         let mut out = std::mem::take(&mut self.text_buf).into_bytes();
-        out.push(b'\r');
+        if out.is_empty() {
+            out.push(b'\r');
+        }
         self.send_input(&out);
     }
 
@@ -458,6 +461,8 @@ struct Root {
     toolbar_visible: bool,
     nav_visible: bool,
     page: ToolbarPage,
+    /// Пользователь коснулся терминала: страница ввода открыта, но печать идёт в оболочку.
+    draft_blurred: bool,
     modal: ModalState,
     dark: bool,
     font_size: f32,
@@ -506,6 +511,7 @@ impl Root {
             toolbar_visible: true,
             nav_visible: true,
             page: ToolbarPage::ExtraKeys,
+            draft_blurred: false,
             modal: ModalState::None,
             dark: true,
             font_size,
@@ -539,13 +545,15 @@ impl Root {
     }
 
     fn sync_route(&mut self) {
+        let draft_page = self.toolbar_visible && self.page == ToolbarPage::TextInput;
+        self.draft_blurred &= draft_page;
         let mut c = lock(&self.core);
         let was_draft = c.route == Route::TextInput;
         c.route = if c.pages.kind.is_some() {
             Route::Field
         } else if matches!(self.modal, ModalState::RenameSession { .. }) {
             Route::Rename
-        } else if self.toolbar_visible && self.page == ToolbarPage::TextInput {
+        } else if draft_page && !self.draft_blurred {
             Route::TextInput
         } else {
             Route::Terminal
@@ -629,7 +637,12 @@ impl Root {
         self.input_at.get_or_insert_with(Instant::now);
         match action {
             CanvasAction::OpenUrlPrompt(url) => self.modal = ModalState::SelectUrlAction { url },
-            CanvasAction::ShowIme => self.set_keyboard(true),
+            CanvasAction::ShowIme => {
+                // Сначала сменить получателя ввода, затем показать клавиатуру уже для него.
+                self.draft_blurred = self.toolbar_visible && self.page == ToolbarPage::TextInput;
+                self.sync_route();
+                self.set_keyboard(true);
+            }
             CanvasAction::HapticLongPress => jni_bridge::haptic(1),
             CanvasAction::DrawerDrag(off) => self.drawer_drag = off,
             CanvasAction::SetDrawerOpen(open) => {
@@ -999,7 +1012,11 @@ impl Root {
             UiCommand::OpenDrawer => self.drawer_open = true,
             UiCommand::CloseDrawer => self.drawer_open = false,
             UiCommand::ToggleDrawer => self.drawer_open = !self.drawer_open,
-            UiCommand::FocusTextInput => self.set_keyboard(true),
+            UiCommand::FocusTextInput => {
+                self.draft_blurred = false;
+                self.sync_route();
+                self.set_keyboard(true);
+            }
             UiCommand::ToggleKeyboard => {
                 self.drawer_open = false;
                 let show = !self.keyboard_shown;
@@ -1010,19 +1027,27 @@ impl Root {
             UiCommand::PressExtraKey { row, col, use_popup } => self.press_extra_key(row, col, use_popup),
             UiCommand::RunMacro(i) => self.run_macro(i),
             UiCommand::SubmitTextInput => {
-                lock(&self.core).submit_draft();
-                jni_bridge::set_draft(Some(""));
+                let focused = {
+                    let mut c = lock(&self.core);
+                    c.submit_draft();
+                    c.route == Route::TextInput
+                };
+                // Без фокуса редактор получит черновик, когда поле выберут снова.
+                if focused {
+                    jni_bridge::set_draft(Some(""));
+                }
             }
             UiCommand::ClearTextInput | UiCommand::BackspaceTextInput => {
                 let mut c = lock(&self.core);
                 let rename = c.route == Route::Rename;
+                let focused = c.route == Route::TextInput;
                 let buf = if rename { &mut c.rename_buf } else { &mut c.text_buf };
                 if matches!(cmd, UiCommand::ClearTextInput) {
                     buf.clear();
                 } else {
                     buf.pop();
                 }
-                if !rename {
+                if focused {
                     let text = buf.clone();
                     drop(c);
                     jni_bridge::set_draft(Some(&text));
@@ -1315,7 +1340,9 @@ impl Root {
                 .map(|m| UiMacroItem { name: m.name.clone() })
                 .collect(),
             text_input_buffer: c.text_buf.clone(),
-            text_input_focused: self.page == ToolbarPage::TextInput && jni_bridge::insets_px().2 > 0,
+            text_input_focused: self.page == ToolbarPage::TextInput
+                && !self.draft_blurred
+                && jni_bridge::insets_px().2 > 0,
             has_selection: c.sessions.active().is_some_and(|s| s.selection.is_some()),
             current_pid: c.sessions.active().filter(|s| s.running).map(|s| s.pid),
             font_size: self.font_size,
@@ -1591,7 +1618,7 @@ impl Render for Root {
                             .pr(eff.right.max(px(3.0)))
                             .child(div().flex_1().min_h_0().w_full().when(!page_open, |d| d.child(workspace)))
                             .when(props.has_selection && !props.toolbar_visible, |d| {
-                                d.child(render_selection_bar(&theme, on_cmd.clone()))
+                                d.child(render_selection_bar(&theme, px(0.0), on_cmd.clone()))
                             })
                             .child(render_toolbar(&props, &theme, on_cmd.clone())),
                     )

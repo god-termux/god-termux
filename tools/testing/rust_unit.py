@@ -9,10 +9,10 @@ import sys
 from pathlib import Path
 
 app = Path('app-rust').resolve()
-cache = Path('god/tests/render/gpui/target').resolve()
 if not shutil.which('cargo'):
     print('SKIP: нет cargo')
     sys.exit(77)
 os.chdir(app)
-os.environ['CARGO_TARGET_DIR'] = str(cache)
+# Отдельный каталог: общий с build-native.sh заставляет Cargo пересобирать зависимости приложения.
+os.environ['CARGO_TARGET_DIR'] = str(app / 'target/cargo-test')
 os.execvp('cargo', ['cargo', 'test', '-j3', '--locked', '--offline', '--release', '--lib'])

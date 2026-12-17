@@ -64,9 +64,28 @@ fn keyboard_suggestions_replace_the_draft_and_submit_once() {
     root.sync_route();
     assert_eq!(root.props().text_input_buffer, "привет мир");
     lock(&shared).ime_event(ImeEvent::SendDraft("привет, мир!".into()));
-    assert_eq!(rx.try_recv().unwrap(), "привет, мир!\r".as_bytes());
+    // Как в Termux: текст уходит без Enter, Enter шлёт только пустое поле.
+    assert_eq!(rx.try_recv().unwrap(), "привет, мир!".as_bytes());
     assert!(rx.try_recv().is_err());
     assert!(root.props().text_input_buffer.is_empty());
+    lock(&shared).ime_event(ImeEvent::SendDraft(String::new()));
+    assert_eq!(rx.try_recv().unwrap(), b"\r");
+    // Касание терминала забирает ввод у поля, черновик остаётся.
+    lock(&shared).ime_event(ImeEvent::Draft("черновик".into()));
+    root.draft_blurred = true;
+    root.sync_route();
+    lock(&shared).ime_event(ImeEvent::Direct("\r".into()));
+    assert_eq!(rx.try_recv().unwrap(), b"\r");
+    assert_eq!(root.props().text_input_buffer, "черновик");
+    root.draft_blurred = false;
+    root.sync_route();
+    lock(&shared).ime_event(ImeEvent::Direct("late".into()));
+    assert!(rx.try_recv().is_err());
+    // Уход со страницы сбрасывает это состояние: при возврате поле снова в фокусе.
+    root.draft_blurred = true;
+    root.page = ToolbarPage::ExtraKeys;
+    root.sync_route();
+    assert!(!root.draft_blurred);
     lock(&shared).ime_event(ImeEvent::Draft("новое".into()));
     lock(&shared).ime_event(ImeEvent::Draft(String::new()));
     assert!(root.props().text_input_buffer.is_empty());
@@ -316,9 +335,13 @@ fn split_touch_survives_redraw_and_cancel() {
                     lock(&core).ime_event(ImeEvent::Draft("привет".into()));
                     r.handle(UiCommand::SubmitTextInput, cx);
                     assert!(r.props().text_input_buffer.is_empty());
-                    assert_eq!(left_rx.try_recv().unwrap(), "привет\r".as_bytes());
+                    assert_eq!(left_rx.try_recv().unwrap(), "привет".as_bytes());
                     assert!(left_rx.try_recv().is_err());
                     assert!(right_rx.try_recv().is_err());
+                    r.canvas_action(CanvasAction::ShowIme, cx);
+                    assert!(lock(&core).route == Route::Terminal);
+                    r.handle(UiCommand::FocusTextInput, cx);
+                    assert!(lock(&core).route == Route::TextInput);
                     r.handle(UiCommand::SetToolbarPage(ToolbarPage::ExtraKeys), cx);
                 });
                 w.draw(cx).clear(cx);
