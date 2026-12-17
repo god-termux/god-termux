@@ -201,8 +201,10 @@ impl Session {
     /// в альтернативном экране (`vim`, `htop`, `tmux`) мгновенно меняет сетку без задержки.
     pub fn resize(&mut self, rows: u16, cols: u16) {
     let _p = crate::prof::scope("vt.resize");
+        // A narrow pane can fit fewer than eight columns. Keep room for a wide glyph.
+        // vt100 needs a previous row when the cursor wraps and scrolls.
         let rows = rows.clamp(2, 240);
-        let cols = cols.clamp(8, 320);
+        let cols = cols.clamp(2, 320);
         if self.parser.screen().size() == (rows, cols) {
             return;
         }
@@ -709,6 +711,7 @@ impl SessionManager {
                 running: s.running,
                 exit_code: s.exit_code,
                 pane_badge: None,
+                pane_id: None,
             })
             .collect()
     }
@@ -857,6 +860,20 @@ mod tests {
         );
         assert!(!s.parser.callbacks().bell_pending);
         assert!(s.parser.callbacks().clipboard_pending.is_none());
+    }
+
+    #[test]
+    fn narrow_split_reflows_instead_of_hiding_columns() {
+        let mut s = Session::new(1, 24, 80, 100);
+        s.feed("ab界cd".as_bytes());
+        s.resize(2, 4);
+        assert_eq!(s.parser.screen().size(), (2, 4));
+        assert_eq!(s.parser.screen().cell(1, 0).unwrap().contents(), "c");
+        s.resize(1, 2);
+        s.feed("界\r\n".as_bytes());
+        assert_eq!(s.parser.screen().size(), (2, 2));
+        s.resize(24, 80);
+        assert!(s.parser.screen().contents().contains("ab界cd"));
     }
 
     #[test]

@@ -579,8 +579,9 @@ impl Root {
         let _p = prof::scope("ui.split_act");
         self.input_at.get_or_insert_with(Instant::now);
         match action {
-            SplitAction::FocusPane(pane_id) => {
+            SplitAction::OpenSessions(pane_id) => {
                 lock(&self.core).focus_pane(pane_id);
+                self.drawer_open = true;
             }
             SplitAction::ResizeDivider { path, ratio, commit } => {
                 if commit {
@@ -817,9 +818,9 @@ impl Root {
     let _p = prof::scope("ui.handle");
         self.input_at.get_or_insert_with(Instant::now);
         match cmd {
-            UiCommand::SelectSession(i) => {
+            UiCommand::SelectSession(sid) => {
                 let mut c = lock(&self.core);
-                if let Some(sid) = c.sessions.get(i).map(|s| s.id) {
+                if c.sessions.by_id(sid).is_some() {
                     if let Some(panes) = c.panes.as_mut() {
                         panes.select_session(sid);
                     }
@@ -827,10 +828,33 @@ impl Root {
                 }
                 self.drawer_open = false;
             }
+            UiCommand::SplitExisting(sid, orientation) => {
+                let mut c = lock(&self.core);
+                if !c.config.split_screen_disabled && c.sessions.by_id(sid).is_some() {
+                    if let Some(pane_id) = c.panes.as_mut().and_then(|p| {
+                        p.split(p.focused_id(), orientation, sid)
+                    }) {
+                        c.focus_pane(pane_id);
+                        self.drawer_open = false;
+                    }
+                }
+                self.modal = ModalState::None;
+            }
+            UiCommand::SwapWithActive(sid) => {
+                let mut c = lock(&self.core);
+                if let Some(panes) = c.panes.as_mut() {
+                    if panes.pane_for_session(sid).is_some() && panes.assign(panes.focused_id(), sid) {
+                        c.sessions.switch_to_id(sid);
+                        self.drawer_open = false;
+                    }
+                }
+                self.modal = ModalState::None;
+            }
             UiCommand::NewSession => {
                 let (rows, cols) = self.grid_size();
-                start_session(&self.core, rows, cols);
-                self.drawer_open = false;
+                if start_session(&self.core, rows, cols) {
+                    self.drawer_open = false;
+                }
             }
             UiCommand::CloseSession(i) => {
                 let mut c = lock(&self.core);
@@ -1034,6 +1058,7 @@ impl Root {
                 drop(c);
                 self.pane_caches.remove(&pane_id);
                 self.pane_targets.remove(&pane_id);
+                self.drawer_open = false;
                 self.modal = ModalState::None;
             }
             UiCommand::SwapFocusedPane => {
@@ -1150,6 +1175,7 @@ impl Root {
         if let Some(panes) = c.panes.as_ref() {
             for entry in &mut sessions {
                 entry.pane_badge = panes.session_badge(entry.id);
+                entry.pane_id = panes.pane_for_session(entry.id);
             }
         }
         let (pane_count, focused_pane_id) = c
@@ -1380,7 +1406,8 @@ impl Render for Root {
                         } else {
                             (c.sessions.active(), 0x4FC3F7, true)
                         };
-                        let title = sess.map(|s| s.display_name().to_string())
+                        let title = sess.and_then(|s| props.sessions.iter().find(|e| e.id == s.id))
+                            .map(|e| format!("{}  {}", e.index + 1, e.name))
                             .unwrap_or_else(|| "bash".to_string());
                         (pane_id, title, color, focused, c.config.cursor_style)
                     }).collect();
@@ -1446,7 +1473,7 @@ impl Render for Root {
                             .pl(eff.left.max(px(3.0)))
                             .pr(eff.right.max(px(3.0)))
                             .child(div().flex_1().min_h_0().w_full().when(!page_open, |d| d.child(workspace)))
-                            .when(props.has_selection, |d| {
+                            .when(props.has_selection && !props.toolbar_visible, |d| {
                                 d.child(render_selection_bar(&theme, on_cmd.clone()))
                             })
                             .child(render_toolbar(&props, &theme, on_cmd.clone())),

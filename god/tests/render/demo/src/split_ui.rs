@@ -2,7 +2,7 @@
 //!
 //! В однопанельном режиме рисует терминал напрямую без шапки и рамок (нулевой оверхед).
 //! При 2..4 панелях раскладывает их по бинарному дереву `PaneManager`:
-//! - мини-шапка 20dp (`#CC1A1A1A`): ручка перетаскивания (GRIP + заголовок) и кнопки `|`, `—`, `×`;
+//! - мини-шапка 28dp (`#CC1A1A1A`): ручка перетаскивания (GRIP + заголовок) и кнопки `|`, `—`, `×`;
 //! - цветная рамка 2dp (100% альфа у фокусной, ~27% у остальных);
 //! - перетаскиваемые разделители 8dp с зоной касания 24dp;
 //! - drag & drop заголовка панели с предпросмотром 5 зон сброса и плавающей плашкой.
@@ -28,7 +28,7 @@ use crate::{
     },
     split::{
         DividerLayout, DropZone, PaneLayoutRect, SplitNode, SplitOrientation, SplitRect,
-        DIVIDER_DP, HEADER_HEIGHT_DP, TOUCH_ZONE_DP,
+        DIVIDER_DP, HEADER_HEIGHT_DP, PANE_BORDER_DP, TOUCH_ZONE_DP,
     },
     ui_chrome::{CommandSink, UiCommand},
 };
@@ -48,7 +48,7 @@ pub struct PaneDragState {
 /// Действия от жестов разделителей и перетаскивания заголовка панели.
 #[derive(Clone, Debug)]
 pub enum SplitAction {
-    FocusPane(u32),
+    OpenSessions(u32),
     ResizeDivider {
         path: Vec<bool>,
         ratio: f32,
@@ -203,7 +203,7 @@ fn render_pane(
     on_split: SplitSink,
 ) -> AnyElement {
     let pane_id = pane.pane_id;
-    let show_split = can_split && rect.w >= 104.;
+    let show_split = can_split && rect.w >= 142.;
     let border_alpha = if pane.focused { 1.0 } else { 70.0 / 255.0 };
     let border_color = rgb_hsla(pane.color, border_alpha);
     let icon_color: Hsla = rgb(0xDDDDDD).into();
@@ -229,7 +229,7 @@ fn render_pane(
                 {
                     window.prevent_default();
                     cx.stop_propagation();
-                    split_down(SplitAction::FocusPane(pane_id), window, cx);
+                    split_down(SplitAction::OpenSessions(pane_id), window, cx);
                 }
             });
 
@@ -279,7 +279,7 @@ fn render_pane(
                     if dragging {
                         split_drag(SplitAction::DragEnd { commit: ended }, window, cx);
                     } else if ended {
-                        split_drag(SplitAction::FocusPane(pane_id), window, cx);
+                        split_drag(SplitAction::OpenSessions(pane_id), window, cx);
                     }
                 }
             });
@@ -322,10 +322,20 @@ fn render_pane(
                         div()
                             .flex_1()
                             .min_w(px(0.0))
-                            .text_size(px(10.0))
+                            .text_size(px(12.0))
                             .text_color(rgb(0xDDDDDD))
                             .truncate()
                             .child(pane.title),
+                    )
+                })
+                .when(rect.w >= 96., |el| {
+                    el.child(
+                        div()
+                            .flex_shrink_0()
+                            .pr(px(4.))
+                            .text_color(icon_color)
+                            .text_size(px(12.))
+                            .child("▾"),
                     )
                 })
                 .child(handle_sensor),
@@ -405,6 +415,9 @@ fn render_pane(
         .top(px(rect.y))
         .w(px(rect.w))
         .h(px(rect.h))
+        // The border participates in layout. No pixels of the grid sit beneath it.
+        .border(px(PANE_BORDER_DP))
+        .border_color(border_color)
         .overflow_hidden()
         .flex()
         .flex_col()
@@ -415,16 +428,10 @@ fn render_pane(
                 .flex_1()
                 .min_h_0()
                 .w_full()
+                .pl(px(2.))
+                .py(px(1.))
                 .overflow_hidden()
                 .child(term),
-        )
-        // Рамка фокуса поверх панели без перехвата касаний.
-        .child(
-            div()
-                .absolute()
-                .inset_0()
-                .border_2()
-                .border_color(border_color),
         )
         .into_any_element()
 }
@@ -469,10 +476,9 @@ fn render_divider(
                     let x = ev.start_position.x.as_f32() - container.x;
                     let y = ev.start_position.y.as_f32() - container.y;
                     // Expanded touch zones must not steal a header button or a grip.
-                    if panes
-                        .iter()
-                        .any(|p| p.rect.contains(x, y) && y < p.rect.y + HEADER_HEIGHT_DP)
-                    {
+                    if panes.iter().any(|p| {
+                        p.rect.contains(x, y) && y < p.rect.y + PANE_BORDER_DP + HEADER_HEIGHT_DP
+                    }) {
                         return;
                     }
                     grab.read(cx)

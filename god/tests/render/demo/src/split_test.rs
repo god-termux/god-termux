@@ -65,6 +65,62 @@ fn split_touch_survives_redraw_and_cancel() {
                 let initial = grid();
                 // Change the available height and check the PTY grid in the same frame.
                 let root = view.downcast::<Root>().ok().unwrap();
+                // Both terminal grids must fit within their own borders and scrollbar gutters.
+                for panel in lock(&core).panes.as_ref().unwrap().layout(b).0 {
+                    let cache = root.read(cx).pane_caches[&panel.pane_id].lock().unwrap();
+                    assert!(cache.origin_x >= panel.rect.x + split::PANE_BORDER_DP);
+                    assert!(
+                        cache.origin_y
+                            >= panel.rect.y + split::PANE_BORDER_DP + split::HEADER_HEIGHT_DP
+                    );
+                    assert!(
+                        cache.origin_x
+                            + initial.1 as f32 * cache.cw
+                            + renderer::SCROLLBAR_GUTTER_DP
+                            <= panel.rect.right() - split::PANE_BORDER_DP + 0.01
+                    );
+                    assert!(
+                        cache.origin_y + initial.0 as f32 * cache.ch
+                            <= panel.rect.bottom() - split::PANE_BORDER_DP + 0.01
+                    );
+                }
+                // A solid block takes the glyph path but is visible in the headless
+                // scene even with NoopTextSystem. The first handle overlaps this cell.
+                {
+                    let mut core = lock(&core);
+                    let session = core.sessions.by_id_mut(left).unwrap();
+                    session.feed("█".as_bytes());
+                    session.selection = Some((0, 0));
+                }
+                w.refresh();
+                w.draw(cx).clear(cx);
+                let (ox, oy) = {
+                    let cache = root.read(cx).pane_caches[&0].lock().unwrap();
+                    (
+                        cache.origin_x * w.scale_factor(),
+                        cache.origin_y * w.scale_factor(),
+                    )
+                };
+                let scene = w.rendered_scene();
+                let grip = scene
+                    .quads
+                    .iter()
+                    .find(|q| {
+                        q.background.as_solid() == Some(ThemePalette::dark().accent.opacity(0.72))
+                            && q.corner_radii.top_left.0 > 0.
+                    })
+                    .expect("selection handle");
+                let block = scene
+                    .quads
+                    .iter()
+                    .find(|q| {
+                        (q.bounds.origin.x.0 - ox).abs() < 1.
+                            && (q.bounds.origin.y.0 - oy).abs() < 1.
+                            && q.background.as_solid() == Some(rgb(0xffffff).into())
+                    })
+                    .expect("selected block character");
+                assert!(block.order > grip.order);
+                lock(&core).sessions.by_id_mut(left).unwrap().selection = None;
                 root.update(cx, |root, cx| {
                     root.toolbar_visible = false;
                     cx.notify();
@@ -158,6 +214,67 @@ fn split_touch_survives_redraw_and_cancel() {
                 assert_eq!(lock(&core).panes.as_ref().unwrap().count(), 1);
                 assert_eq!(lock(&core).sessions.len(), 2);
                 assert_eq!(lock(&core).sessions.active().unwrap().id, left);
+
+                // Reopen the hidden session below the active one. The same channel and
+                // the existing scrollback must survive, with no new shell being started.
+                lock(&core)
+                    .sessions
+                    .by_id_mut(right)
+                    .unwrap()
+                    .feed(b"saved output");
+                root.update(cx, |r, cx| {
+                    r.handle(
+                        UiCommand::SplitExisting(right, SplitOrientation::Vertical),
+                        cx,
+                    );
+                });
+                w.draw(cx).clear(cx);
+                assert_eq!(lock(&core).sessions.len(), 2);
+                assert_eq!(lock(&core).sessions.active().unwrap().id, right);
+                assert!(lock(&core)
+                    .sessions
+                    .active()
+                    .unwrap()
+                    .parser
+                    .screen()
+                    .contents()
+                    .contains("saved output"));
+                lock(&core).commit_text("x");
+                assert_eq!(right_rx.try_recv().unwrap(), b"x");
+                let snapshot = root.read(cx).props();
+                let focused = snapshot.focused_pane_id;
+                assert_eq!(snapshot.sessions[1].pane_id, Some(focused));
+                let b = *bounds.lock().unwrap();
+                for phase in [Started, Ended] {
+                    w.dispatch_event(
+                        PlatformInput::Touch(TouchEvent {
+                            id: TouchId(2),
+                            phase,
+                            position: point(px(b.x + 45.), px(b.y + 15.)),
+                            predicted_position: None,
+                            force: None,
+                        }),
+                        cx,
+                    );
+                    w.draw(cx).clear(cx);
+                }
+                assert!(root.read(cx).drawer_open);
+                assert_eq!(lock(&core).sessions.active().unwrap().id, left);
+                root.update(cx, |r, cx| r.handle(UiCommand::SwapWithActive(right), cx));
+                assert!(!root.read(cx).drawer_open);
+                assert_eq!(
+                    lock(&core).panes.as_ref().unwrap().session_of(focused),
+                    Some(left)
+                );
+                assert_eq!(lock(&core).sessions.active().unwrap().id, right);
+                root.update(cx, |r, cx| {
+                    r.handle(
+                        UiCommand::SplitExisting(left, SplitOrientation::Vertical),
+                        cx,
+                    )
+                });
+                assert_eq!(lock(&core).panes.as_ref().unwrap().count(), 2);
+                assert_eq!(lock(&core).sessions.len(), 2);
             })
             .unwrap();
     });

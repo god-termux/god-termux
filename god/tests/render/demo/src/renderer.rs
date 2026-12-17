@@ -33,6 +33,8 @@ const EDGE_SWIPE_GUTTER_DP: f32 = 22.0;
 const DRAWER_SPAN_DP: f32 = 304.0;
 const HANDLE_HIT_RADIUS_DP: f32 = 28.0;
 const SCROLLBAR_WIDTH_DP: f32 = 4.0;
+// Reserve this even without scrollback so the first scroll never reflows the grid.
+pub(crate) const SCROLLBAR_GUTTER_DP: f32 = SCROLLBAR_WIDTH_DP + 2.0;
 
 /// Действие высокого уровня, порождённое жестом на холсте терминала.
 #[derive(Clone, Debug)]
@@ -248,9 +250,9 @@ pub fn render_terminal_canvas(
             let rows = (bounds.size.height.as_f32() / ch)
                 .floor()
                 .clamp(2.0, 240.0) as u16;
-            let cols = (bounds.size.width.as_f32() / cw)
+            let cols = ((bounds.size.width.as_f32() - SCROLLBAR_GUTTER_DP) / cw)
                 .floor()
-                .clamp(8.0, 320.0) as u16;
+                .clamp(2.0, 320.0) as u16;
 
             // Do not hold the gesture/cache mutex across session access or GPUI paint.
             let (font_family, mut lines) = {
@@ -399,7 +401,43 @@ fn paint_session_grid(
             let rw = f32::from(cols - bg_run_start) * cw + 0.25;
             window.paint_quad(fill(rect(rx, y, rw, ch + 0.25), rgb_u32(prev_color)));
         }
+    }
 
+    // Подложка ручек выделения должна оставаться под символами всех строк.
+    if let Some((a, b)) = selection.filter(|_| input.focused) {
+        let handle_ink = input.theme.accent.opacity(0.72);
+        let border_ink = input.theme.on_accent.opacity(0.7);
+        for (idx, is_start) in [(a, true), (b, false)] {
+            let (stem_x, stem_y, hx, hy) =
+                selection_handle_geometry(origin_x, origin_y, rows, cols, cw, ch, idx, is_start);
+            let top_y = stem_y.min(hy);
+            let bot_y = (stem_y + ch).max(hy);
+            window.paint_quad(fill(
+                rect(stem_x - 1.0, top_y, 2.0, (bot_y - top_y).max(2.0)),
+                handle_ink,
+            ));
+            window.paint_quad(fill(
+                rect(
+                    stem_x.min(hx) - 1.0,
+                    hy - 1.0,
+                    (stem_x - hx).abs() + 2.0,
+                    2.0,
+                ),
+                handle_ink,
+            ));
+            window.paint_quad(quad(
+                rect(hx - 9.0, hy - 9.0, 18.0, 18.0),
+                px(9.0),
+                handle_ink,
+                px(1.5),
+                border_ink,
+                BorderStyle::Solid,
+            ));
+        }
+    }
+
+    for r in 0..rows {
+        let y = origin_y + f32::from(r) * ch;
         // Проход B: псевдографика/блоки U+2500..=U+259F и сегментированный шейпинг текста.
         runs.clear();
         seg_text.clear();
@@ -556,7 +594,7 @@ fn paint_session_grid(
             .clamp(24.0_f32.min(track_h), track_h);
         let progress_from_top = 1.0 - (scroll_off as f32 / max_scroll as f32).clamp(0.0, 1.0);
         let thumb_y = origin_y + progress_from_top * (track_h - thumb_h);
-        let thumb_x = bounds.right().as_f32() - SCROLLBAR_WIDTH_DP - 2.0;
+        let thumb_x = bounds.right().as_f32() - SCROLLBAR_WIDTH_DP - 1.0;
 
         window.paint_quad(quad(
             rect(thumb_x, thumb_y, SCROLLBAR_WIDTH_DP, thumb_h),
@@ -566,39 +604,6 @@ fn paint_session_grid(
             gpui::transparent_black(),
             BorderStyle::Solid,
         ));
-    }
-
-    // Ручки выделения текста.
-    if let Some((a, b)) = selection {
-        let handle_ink = input.theme.accent;
-        let border_ink = input.theme.on_accent;
-        for (idx, is_start) in [(a, true), (b, false)] {
-            let (stem_x, stem_y, hx, hy) =
-                selection_handle_geometry(origin_x, origin_y, rows, cols, cw, ch, idx, is_start);
-            let top_y = stem_y.min(hy);
-            let bot_y = (stem_y + ch).max(hy);
-            window.paint_quad(fill(
-                rect(stem_x - 1.0, top_y, 2.0, (bot_y - top_y).max(2.0)),
-                handle_ink,
-            ));
-            window.paint_quad(fill(
-                rect(
-                    stem_x.min(hx) - 1.0,
-                    hy - 1.0,
-                    (stem_x - hx).abs() + 2.0,
-                    2.0,
-                ),
-                handle_ink,
-            ));
-            window.paint_quad(quad(
-                rect(hx - 9.0, hy - 9.0, 18.0, 18.0),
-                px(9.0),
-                handle_ink,
-                px(1.5),
-                border_ink,
-                BorderStyle::Solid,
-            ));
-        }
     }
 }
 
@@ -711,7 +716,8 @@ pub fn resolve_cell_colors(
     }
     if is_selected {
         bg = blend_rgb(palette.bg, 0x007A_A7FF, 110);
-        fg = 0x00FF_FFFF;
+        let brightness = ((bg >> 16) & 255) * 299 + ((bg >> 8) & 255) * 587 + (bg & 255) * 114;
+        fg = if brightness >= 140_000 { 0x0010_1216 } else { 0x00FF_FFFF };
     } else if is_block_cursor {
         bg = palette.cursor;
         fg = palette.bg;
@@ -766,7 +772,7 @@ pub fn selection_handle_geometry(
     let hy = if is_start {
         (stem_y - 13.0).max(origin_y + 9.0)
     } else {
-        (stem_y + ch + 13.0).min(origin_y + f32::from(rows) * ch - 2.0)
+        (stem_y + ch + 13.0).min(origin_y + f32::from(rows) * ch - 9.0)
     };
     (stem_x, stem_y, hx, hy)
 }
@@ -1707,6 +1713,22 @@ mod tests {
         assert_eq!(box_drawing_arms('╭'), Some((0, 1, 0, 1)));
         assert_eq!(box_drawing_arms('╬'), Some((3, 3, 3, 3)));
         assert_eq!(box_drawing_arms('A'), None);
+    }
+
+    #[test]
+    fn selection_contrast_and_controls_stay_inside_the_grid() {
+        let mut p = vt100::Parser::new(2, 8, 0);
+        p.process(b"a");
+        let cell = p.screen().cell(0, 0).unwrap();
+        let mut palette = ColorPalette::default_dark();
+        assert_eq!(resolve_cell_colors(cell, &palette, true, false).0, 0xffffff);
+        palette.bg = 0xffffff;
+        assert_eq!(resolve_cell_colors(cell, &palette, true, false).0, 0x101216);
+        for (idx, start) in [(0, true), (15, false)] {
+            let (_, _, x, y) = selection_handle_geometry(83., 134., 2, 8, 8., 20., idx, start);
+            assert!(x - 9. >= 83. && x + 9. <= 147.);
+            assert!(y - 9. >= 134. && y + 9. <= 174.);
+        }
     }
 
     #[test]

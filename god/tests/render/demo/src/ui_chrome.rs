@@ -11,6 +11,7 @@ use gpui::{
 
 use crate::icons::{icon_chevron_left, icon_chevron_right, icon_settings, icon_split};
 use crate::pages::PageKind;
+use crate::session::MAX_SESSIONS;
 use crate::split::{SplitOrientation, MAX_PANES};
 use crate::theme::ThemePalette;
 
@@ -48,6 +49,7 @@ pub struct SessionEntryView {
     pub exit_code: Option<i32>,
     /// Если сессия открыта в сплит-панели при `count > 1`: `(0-based индекс панели, 0xRRGGBB)`.
     pub pane_badge: Option<(usize, u32)>,
+    pub pane_id: Option<u32>,
 }
 
 /// Текущая страница нижнего тулбара.
@@ -87,7 +89,9 @@ pub enum ModalState {
 /// Команды пользовательского интерфейса, передаваемые в корневую модель.
 #[derive(Clone, Debug)]
 pub enum UiCommand {
-    SelectSession(usize),
+    SelectSession(u64),
+    SplitExisting(u64, SplitOrientation),
+    SwapWithActive(u64),
     NewSession,
     CloseSession(usize),
     OpenSessionMenu(usize),
@@ -181,21 +185,22 @@ pub fn render_drawer_handle(theme: &ThemePalette, on_cmd: CommandSink) -> impl I
         .id("drawer-handle")
         .w(px(18.0))
         .h(px(96.0))
-        .p(px(2.0))
-        .bg(theme.handle)
-        .border_1()
-        .border_color(theme.handle_line)
-        .rounded_r(px(12.0))
         .flex()
         .items_center()
-        .justify_center()
         .occlude()
         .active(|s| s.opacity(0.75))
         .on_click(move |_: &ClickEvent, window, cx| {
             cx.stop_propagation();
             on_cmd(UiCommand::OpenDrawer, window, cx);
         })
-        .child(icon_chevron_right(14.0, 1.8, theme.accent.opacity(0.55)));
+        // Keep the touch target, but draw only in the outer window gutter.
+        .child(
+            div()
+                .w(px(3.))
+                .h(px(60.))
+                .rounded_r(px(2.))
+                .bg(theme.accent.opacity(0.65)),
+        );
 
     // Внешний контейнер без occlude/обработчиков не перехватывает клики по терминалу.
     div()
@@ -230,6 +235,12 @@ pub fn render_drawer(
     let cmd_settings = on_cmd.clone();
     let cmd_kb = on_cmd.clone();
     let cmd_new = on_cmd.clone();
+    let full = props.sessions.len() >= MAX_SESSIONS;
+    let active_pane = props
+        .sessions
+        .iter()
+        .find(|s| s.active)
+        .and_then(|s| s.pane_badge);
 
     let header = div()
         .w_full()
@@ -246,11 +257,24 @@ pub fn render_drawer(
             div()
                 .flex_1()
                 .min_w(px(0.0))
-                .text_size(px(22.0))
+                .flex()
+                .flex_col()
+                .text_size(px(18.0))
                 .font_weight(FontWeight::BOLD)
                 .text_color(theme.text)
-                .truncate()
-                .child("god-termux"),
+                .child(format!("Сеансы {}/{}", props.sessions.len(), MAX_SESSIONS))
+                .when_some(active_pane, |el, (index, color)| {
+                    el.child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(if theme.is_dark {
+                                gpui::rgb(color).into()
+                            } else {
+                                theme.accent
+                            })
+                            .child(format!("Панель {}", index + 1)),
+                    )
+                }),
         )
         .when(!props.split_disabled, |el| {
             el.child(
@@ -342,7 +366,7 @@ pub fn render_drawer(
                     cx.stop_propagation();
                     cmd_kb(UiCommand::ToggleKeyboard, window, cx);
                 })
-                .child("Keyboard"),
+                .child("Клавиатура"),
         )
         .child(
             div()
@@ -350,21 +374,27 @@ pub fn render_drawer(
                 .flex_1()
                 .min_w(px(0.0))
                 .h(px(56.0))
-                .bg(theme.accent)
+                .bg(if full { theme.surface2 } else { theme.accent })
                 .rounded(px(14.0))
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_color(theme.on_accent)
+                .text_color(if full { theme.text2 } else { theme.on_accent })
                 .text_size(px(14.0))
                 .font_weight(FontWeight::MEDIUM)
                 .occlude()
-                .active(|s| s.opacity(0.78))
-                .on_click(move |_, window, cx| {
-                    cx.stop_propagation();
-                    cmd_new(UiCommand::NewSession, window, cx);
+                .when(!full, |el| {
+                    el.active(|s| s.opacity(0.78))
+                        .on_click(move |_, window, cx| {
+                            cx.stop_propagation();
+                            cmd_new(UiCommand::NewSession, window, cx);
+                        })
                 })
-                .child("New session"),
+                .child(if full {
+                    "Лимит сеансов"
+                } else {
+                    "+ Новый"
+                }),
         );
 
     let panel = div()
@@ -421,6 +451,7 @@ fn render_session_row(
     on_cmd: CommandSink,
 ) -> impl IntoElement {
     let idx = entry.index;
+    let session_id = entry.id;
     let exited_nonzero = !entry.running && matches!(entry.exit_code, Some(code) if code != 0);
     let title_color = if exited_nonzero {
         theme.danger
@@ -433,20 +464,28 @@ fn render_session_row(
         theme.text2
     };
 
-    let primary_label = if let Some((pane_idx, _)) = entry.pane_badge {
-        format!("[{}·P{}] {}", idx + 1, pane_idx + 1, entry.name)
+    let primary_label = format!("{}  {}", idx + 1, entry.name);
+    let status = if !entry.running {
+        format!("Завершён ({})", entry.exit_code.unwrap_or(0))
+    } else if let Some((pane, _)) = entry.pane_badge {
+        format!(
+            "Панель {}{}",
+            pane + 1,
+            if entry.active {
+                " · активна"
+            } else {
+                ""
+            }
+        )
+    } else if entry.active {
+        "Активный".to_owned()
     } else {
-        format!("[{}] {}", idx + 1, entry.name)
+        "В фоне".to_owned()
     };
-    let secondary_label = if !entry.running {
-        let code = entry.exit_code.unwrap_or(0);
-        if entry.osc_title.is_empty() {
-            format!("завершён ({code})")
-        } else {
-            format!("{} ({code})", entry.osc_title)
-        }
+    let secondary_label = if entry.osc_title.is_empty() || entry.osc_title == entry.name {
+        status
     } else {
-        entry.osc_title.clone()
+        format!("{status} · {}", entry.osc_title)
     };
 
     let cmd_select = on_cmd.clone();
@@ -502,8 +541,8 @@ fn render_session_row(
 
     let menu_btn = div()
         .id(("session-menu-btn", entry.id))
-        .w(px(32.0))
-        .h(px(34.0))
+        .w(px(40.0))
+        .h(px(40.0))
         .rounded(px(10.0))
         .bg(theme.surface2.opacity(0.75))
         .flex()
@@ -547,7 +586,7 @@ fn render_session_row(
         .active(|s| s.opacity(0.78))
         .on_click(move |_, window, cx| {
             cx.stop_propagation();
-            cmd_select(UiCommand::SelectSession(idx), window, cx);
+            cmd_select(UiCommand::SelectSession(session_id), window, cx);
         })
         .when_some(entry.pane_badge, |el, (_, color)| {
             el.child(
@@ -643,7 +682,7 @@ pub fn render_selection_bar(theme: &ThemePalette, on_cmd: CommandSink) -> impl I
 
     div()
         .absolute()
-        .top(px(10.0))
+        .top_0()
         .left_0()
         .right_0()
         .px(px(10.0))
@@ -678,6 +717,7 @@ pub fn render_toolbar(
 
     div()
         .id("toolbar-root")
+        .relative()
         .w_full()
         .flex()
         .flex_col()
@@ -685,9 +725,12 @@ pub fn render_toolbar(
         .occlude()
         .on_click(|_, _, cx| cx.stop_propagation())
         .when(props.toolbar_nav_visible, |el| {
-            el.child(render_toolbar_nav(props.toolbar_page, theme, on_cmd))
+            el.child(render_toolbar_nav(props.toolbar_page, theme, on_cmd.clone()))
         })
         .child(page_view)
+        .when(props.has_selection, |el| {
+            el.child(render_selection_bar(theme, on_cmd))
+        })
         .into_any_element()
 }
 
@@ -1255,7 +1298,9 @@ fn render_split_menu_modal(
     theme: &ThemePalette,
     on_cmd: CommandSink,
 ) -> AnyElement {
-    let can_split = props.pane_count < MAX_PANES && !props.split_disabled;
+    let can_split = props.pane_count < MAX_PANES
+        && !props.split_disabled
+        && props.sessions.len() < MAX_SESSIONS;
     let can_close = props.pane_count > 1;
     let list = div()
         .id("split-menu-list")
@@ -1264,7 +1309,7 @@ fn render_split_menu_modal(
         .gap(px(4.0))
         .child(modal_menu_item(
             "split-right",
-            "Split right →",
+            "Новый сеанс справа",
             None,
             if can_split { theme.text } else { theme.text2 },
             !can_split,
@@ -1274,7 +1319,7 @@ fn render_split_menu_modal(
         ))
         .child(modal_menu_item(
             "split-down",
-            "Split down ↓",
+            "Новый сеанс снизу",
             None,
             if can_split { theme.text } else { theme.text2 },
             !can_split,
@@ -1285,7 +1330,7 @@ fn render_split_menu_modal(
         .when(can_close, |el| {
             el.child(modal_menu_item(
                 "split-swap",
-                "Swap with neighbor",
+                "Обменять с соседней панелью",
                 None,
                 theme.text,
                 false,
@@ -1295,7 +1340,7 @@ fn render_split_menu_modal(
             ))
             .child(modal_menu_item(
                 "split-close",
-                "Close pane",
+                "Скрыть панель",
                 None,
                 theme.danger,
                 false,
@@ -1307,7 +1352,7 @@ fn render_split_menu_modal(
 
     modal_shell(
         "split-menu-modal",
-        "Split screen",
+        "Разделение экрана",
         300.0,
         theme,
         on_cmd,
@@ -1472,17 +1517,71 @@ fn render_session_menu_modal(
     theme: &ThemePalette,
     on_cmd: CommandSink,
 ) -> AnyElement {
-    let title = props
-        .sessions
-        .iter()
-        .find(|s| s.index == session_index)
-        .map(|s| format!("[{}] {}", s.index + 1, s.name))
-        .unwrap_or_else(|| format!("Сеанс #{}", session_index + 1));
-
+    let Some(entry) = props.sessions.iter().find(|s| s.index == session_index) else {
+        return empty_overlay();
+    };
+    let title = format!("{}  {}", session_index + 1, entry.name);
+    let hidden = !entry.active && entry.pane_id.is_none();
+    let can_split = hidden && props.pane_count < MAX_PANES && !props.split_disabled;
     let body = div()
         .flex()
         .flex_col()
         .gap(px(6.0))
+        .when(can_split, |el| {
+            el.child(modal_menu_item(
+                "session-right",
+                "Открыть справа",
+                Some("→"),
+                theme.text,
+                false,
+                theme,
+                Some(UiCommand::SplitExisting(
+                    entry.id,
+                    SplitOrientation::Horizontal,
+                )),
+                on_cmd.clone(),
+            ))
+            .child(modal_menu_item(
+                "session-below",
+                "Открыть снизу",
+                Some("↓"),
+                theme.text,
+                false,
+                theme,
+                Some(UiCommand::SplitExisting(
+                    entry.id,
+                    SplitOrientation::Vertical,
+                )),
+                on_cmd.clone(),
+            ))
+        })
+        .when(!entry.active && entry.pane_id.is_some(), |el| {
+            el.child(modal_menu_item(
+                "session-swap",
+                "Поменять с активной панелью",
+                None,
+                theme.text,
+                false,
+                theme,
+                Some(UiCommand::SwapWithActive(entry.id)),
+                on_cmd.clone(),
+            ))
+        })
+        .when_some(
+            entry.pane_id.filter(|_| props.pane_count > 1),
+            |el, pane_id| {
+                el.child(modal_menu_item(
+                    "session-hide",
+                    "Скрыть панель",
+                    None,
+                    theme.text,
+                    false,
+                    theme,
+                    Some(UiCommand::ClosePane(pane_id)),
+                    on_cmd.clone(),
+                ))
+            },
+        )
         .child(modal_menu_item(
             "session-rename",
             "Переименовать",
@@ -1495,7 +1594,11 @@ fn render_session_menu_modal(
         ))
         .child(modal_menu_item(
             "session-close",
-            "Закрыть сеанс",
+            if entry.running {
+                "Завершить сеанс"
+            } else {
+                "Закрыть сеанс"
+            },
             None,
             theme.danger,
             false,

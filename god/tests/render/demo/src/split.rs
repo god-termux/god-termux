@@ -14,7 +14,10 @@ pub const MAX_RATIO: f32 = 0.85;
 pub const DIVIDER_DP: f32 = 8.0;
 pub const TOUCH_ZONE_DP: f32 = 24.0;
 pub const MIN_PANE_DP: f32 = 48.0;
-pub const HEADER_HEIGHT_DP: f32 = 20.0;
+pub const PANE_BORDER_DP: f32 = 2.0;
+pub const HEADER_HEIGHT_DP: f32 = 28.0;
+// Header, frame, vertical padding and two 19dp terminal rows.
+const MIN_PANE_HEIGHT_DP: f32 = HEADER_HEIGHT_DP + 2. * PANE_BORDER_DP + 2. + 38.;
 
 /// Цвета рамок и маркеров панелей (1-в-1 с `PaneManager.PANE_COLORS` в Java).
 pub const PANE_COLORS: [u32; 4] = [0x4FC3F7, 0x81C784, 0xFFB74D, 0xBA68C8];
@@ -396,6 +399,7 @@ impl SplitNode {
     // A split along this axis needs space for both children and its own gap.
     fn min_extent(&self, axis: SplitOrientation) -> f32 {
         match self {
+            Self::Leaf(_) if axis == SplitOrientation::Vertical => MIN_PANE_HEIGHT_DP,
             Self::Leaf(_) => MIN_PANE_DP,
             Self::Branch { orientation, a, b, .. } => {
                 let (left, right) = (a.min_extent(axis), b.min_extent(axis));
@@ -931,9 +935,9 @@ mod tests {
         let bottom = mgr.split(0, Vertical, 20).unwrap();
         mgr.split(0, Vertical, 30).unwrap();
         mgr.split(bottom, Vertical, 40).unwrap();
-        let (_, dividers) = mgr.layout(SplitRect::new(0., 0., 360., 300.));
+        let (_, dividers) = mgr.layout(SplitRect::new(0., 0., 360., 400.));
         let limit = dividers[0].ratio_for_point(1., 0.).unwrap();
-        assert!((limit - 104. / 292.).abs() < 1e-5);
+        assert!((limit - (2. * MIN_PANE_HEIGHT_DP + DIVIDER_DP) / 392.).abs() < 1e-5);
         mgr.set_divider_ratio(&[], limit);
         for height in [800., 300., 216., 120., 17., 4., 0.] {
             let (panes, dividers) = mgr.layout(SplitRect::new(0., 0., 360., height));
