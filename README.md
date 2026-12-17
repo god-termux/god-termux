@@ -22,6 +22,7 @@ Quick how-to about Termux package management is available at [Package Management
 ***
 
 ## Contents
+- [Rust/GPUI Android terminal — build, test and install](app-rust/README.md)
 - [Termux App and Plugins](#termux-app-and-plugins)
 - [Installation](#installation)
 - [Uninstallation](#uninstallation)

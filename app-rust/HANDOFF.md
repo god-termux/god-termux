@@ -10,30 +10,26 @@ Java остаётся тонкой оболочкой Activity (окно, IME, �
 Обычный Termux пользователя `com.termux` **не трогать**: ни ставить поверх, ни удалять, ни менять его файлы, кроме обычной работы оболочки.
 
 ## Где что
-- Проект: `~/god-termux/termux-app/god/tests/render/demo`, ветка git `rust` (каталог `god/tests/render/` **не отслеживается git**, ничего не закоммичено; коммитить только по просьбе пользователя).
-- `src/lib.rs` (~540 строк): `State` (парсер `vt100`, журнал `log`, PTY `fd/pid`, выделение, шрифт, прокрутка), `Terminal` (GPUI `Render` + `canvas`), `android_main`, JNI `Java_dev_gpui_mobile_TerminalActivity_action`.
-- `src/pty.rs`: `openpty`, запуск `$PREFIX/bin/login` Termux (если читается) или `/system/bin/sh`, поток чтения, `resize`.
-- `TerminalActivity.java`: Java-оболочка и **временная** Android-вёрстка (ряд клавиш, панель выделения, `TouchPad` с жестами, диалоги). Всё это нужно перенести в Rust/GPUI и удалить.
-- `AndroidManifest.xml`, `build-native.sh`, `package.sh`, `prepare.sh`, `target/` (артефакты, `target/mobile` = клон `gpui-mobile` ревизии из `prepare.sh`).
-- Зависимости: `gpui-pre =0.3.12` (с `bench-support`), `gpui-pre-wgpu`, `gpui-mobile` (локально), `vt100 0.16`, `libc`, `jni`.
-- Исходники GPUI: `~/.cargo/registry/src/*/gpui-pre-0.3.12/src` (читать `elements/div.rs`, `interactive.rs`).
-- Чужие GPUI-терминалы для сверки (только чтение): `~/ref-gpui/{gpui-terminal,zed,ELYTerminal,ashell,ThinkTerm}`.
-- Оригинал интерфейса: `~/god-termux/termux-app/app/src/main/{res,java/com/termux/app,java/com/termux/mod/macros}`, `terminal-view`, `termux-shared`.
 
-## JNI-протокол `action(kind, x, y, text)` (будет заменён нативными жестами)
-0 тап (ссылка / "ime"), 1 начать выделение слова, 2 касание (попадание в ползунок), 3 тянуть ползунок, 4 прокрутка (dy), 5 масштаб шрифта,
-6 выделенный текст, 7 выделить всё, 8 снять выделение, 9 отправить текст в PTY, 10 переключить Ctrl, 11 показать клавиатуру,
-12 SIGHUP, 13 есть ли выделение, 14 растянуть выделение, 15 список ссылок (по строке, новые первыми).
+В ветке `rust` приложение находится в [app-rust](README.md). Перенос зафиксирован в `71555c65`. Пути ниже отсчитываются от каталога приложения.
 
-## Сборка и установка (проверено)
-```
-cd ~/god-termux/termux-app/god/tests/render/demo
-./build-native.sh     # ~20 с после первой сборки; ПЕРВАЯ/полная пересборка ~40 минут (инвалидируется кэш), не прерывать, не запускать вторую копию
-./package.sh          # собирает APK, подписывает, кладёт в ~/storage/downloads/GPUI-Terminal-Demo.apk
-dsu -c 'f=$(mktemp /data/local/tmp/rust.XXXXXX) && cp /sdcard/Download/GPUI-Terminal-Demo.apk "$f" && chmod 644 "$f" && pm install -r "$f"; r=$?; unlink "$f"; exit $r'
+- В `src/lib.rs` находятся `android_main`, общее состояние `Core`, корневой вид `Root` и маршрутизация ввода.
+- `src/pty.rs` открывает PTY и запускает оболочку. `src/session.rs` хранит парсер vt100, историю и диапазон выделения каждого сеанса.
+- `src/renderer.rs` рисует сетку и обрабатывает жесты. `src/split.rs` и `src/split_ui.rs` отвечают за раскладку панелей. Шторка, тулбар и меню находятся в `src/ui_chrome.rs`, полноэкранные страницы — в `src/pages.rs`.
+- `TerminalActivity.java` и `src/jni_bridge.rs` связывают Android с Rust. События IME различают прямой ввод, замену черновика и его отправку. `TerminalService.java` управляет уведомлением и блокировкой сна.
+- `src/split_test.rs` проверяет касания и перерисовку GPUI без Android Activity. Инструкции по проверке рендерера находятся в [чеклисте](RENDER-CHECKLIST.md).
+- Оригинал интерфейса находится в `../app/src/main/`, `../terminal-view/` и `../termux-shared/`. Для справки доступны исходники GPUI в `~/.cargo/registry/src/*/gpui-pre-0.3.12/src/`.
+
+## Сборка и установка
+
+[Команды сборки, тестирования и установки](README.md) выполняются из `~/god-termux/termux-app/app-rust`. Каталог `target/mobile` создаётся при подготовке. У приложения и тестов рендерера общий каталог Cargo — `../god/tests/render/gpui/target`. При изменении рендерера сохраните патч командой `./update-renderer-patch.sh`. Проверьте изменения `gpui-renderer.patch` в Git.
+
+Версию Android определяет `AndroidManifest.xml`. Скрипт сборки её автоматически не увеличивает. После установки с согласия пользователя приложение можно открыть отдельно.
+
+```bash
 dsu -c 'am start -W -n dev.godtermux.rust/dev.gpui.mobile.TerminalActivity'
 ```
-- Пакет `dev.godtermux.rust`, версия растёт в `AndroidManifest.xml` (`versionCode`/`versionName`) при каждой сборке; сейчас 0.4.0 (code 10).
+
 - Манифест: `android:sharedUserId="com.termux"` и `targetSdkVersion=28` обязательны: общий uid даёт доступ к `/data/data/com.termux/files` (префикс и `$HOME` пользователя), а `targetSdk>=29` запрещает exec бинарей из данных приложения.
 - Подпись: публичный тестовый ключ репозитория `app/testkey_untrusted.jks` (параметры в `app/build.gradle`, блок signingConfigs), он совпадает с подписью установленного `com.termux`. Другой ключ даст `INSTALL_FAILED_SHARED_USER_INCOMPATIBLE`. Не публиковать такие APK.
 - **Установка нового пакета** требует, чтобы пользователь нажал «Установить» в окне MIUI «Установка через ADB» (`com.miui.securitycenter`). Без этого `INSTALL_FAILED_USER_RESTRICTED: Install canceled by user`. Обновление уже установленного `pm install -r` проходит без окна. Не нажимать это окно за пользователя. Перед установкой сказать пользователю и дождаться его слова: установка перезапускает демо и сбрасывает сеанс.
@@ -46,16 +42,14 @@ dsu -c 'am start -W -n dev.godtermux.rust/dev.gpui.mobile.TerminalActivity'
 перенос строк при смене шрифта (журнал вывода + повторный разбор при ресайзе, потому что `vt100::set_size` обрезает строки);
 установка с общим uid прошла, SELinux-запретов не было, перезагрузки не было. 
 
-## Не проверено
+## Что оставалось проверить на телефоне 16 декабря
 Щипок после исправления; растягивание выделения без отпускания пальца; поиск ссылок в прокрутке и через перенос строки; шаг «Копировать/Открыть/Поделиться» после выбора ссылки;
-программы `pkg`, `vim`, `htop`, `ssh`, glibc через шим; окружение (`TERMUX_VERSION` и др.) не такое, как в родном Termux; сеансы в фоне (сервиса нет);
+программы `pkg`, `vim`, `htop`, `ssh`, glibc через шим; окружение (`TERMUX_VERSION` и др.) не такое, как в родном Termux; длительная работа фоновых сеансов с TerminalService;
 перезагрузка телефона и watchdog после установки (в прошлом обновление форка `com.termux` вызывало перезагрузку; для этого пакета не наблюдалось, но аптайм проверяли недолго).
 
 ## Ловушки, на которые уже наступили
-- `vt100::Screen::set_size` обрезает строки без переноса. Решение в коде: `State::feed` копит сырой вывод (до 1 МБ), `State::resize` пересоздаёт парсер и проигрывает журнал.
+- `vt100::Screen::set_size` обрезает строки без переноса. Решение в коде: `Session::feed` копит сырой вывод (до 1 МБ), `Session::resize` пересоздаёт парсер и проигрывает журнал.
 - `dumpsys window | grep mCurrentFocus` во время открытого `PopupMenu`/диалога показывает другое окно; не требовать фокус активити перед скриншотом.
-- `shape_line` склеивает строку одним вызовом; фон рисуется квадом на ячейку (медленно, см. план: слияние фонов, атрибуты текста).
-- `README.md` в демо устарел (описывает `/system/bin/sh`, отладочный ключ, версию 0.2.2); править по ходу.
 - Копию чужого кода (`~/ref-gpui`) использовать для идей и сверки API, лицензии MIT/Apache-2.0 (проверить файл LICENSE перед заимствованием кода).
 - Нельзя `pkill -f имя`: убьёт и свою оболочку. Не запускать X11. GUI на телефоне и установку согласовывать с пользователем.
 - Не передавать секреты в логи и ответы.
