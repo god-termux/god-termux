@@ -1,0 +1,12 @@
+{
+  "module": "dapt",
+  "paths": ["god/runtime/dapt", "god/tests/fhs/dapt.py", "god/tests/fhs/refresh.py"],
+  "depends_on": ["fhs"],
+  "tests": [
+    {"name": "dapt.wrappers", "group": "integration", "platform": "termux",
+     "command": ["python3", "god/tests/fhs/dapt.py"],
+     "requires": ["$PREFIX/glibc/shim/libdapt-nolink.so"], "timeout": 300},
+    {"name": "dapt.refresh", "group": "integration", "platform": "termux",
+     "command": ["python3", "god/tests/fhs/refresh.py"], "timeout": 300}
+  ]
+}

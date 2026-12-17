@@ -1,0 +1,10 @@
+{
+  "module": "app-rust",
+  "paths": ["app-rust/src/", "app-rust/Cargo.toml", "app-rust/Cargo.lock", "app-rust/gpui-renderer.patch",
+            "app-rust/prepare.sh", "god/tests/render/prepare-gpui.sh"],
+  "depends_on": [],
+  "tests": [
+    {"name": "app-rust.cargo", "group": "unit", "platform": "termux",
+     "command": ["python3", "tools/testing/rust_unit.py"], "timeout": 5400, "serial": true}
+  ]
+}

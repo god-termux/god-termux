@@ -1,0 +1,10 @@
+{
+  "module": "testing",
+  "paths": ["tools/testing/", "test"],
+  "depends_on": [],
+  "tests": [
+    {"name": "testing.orchestrator", "group": "unit", "platform": "any",
+     "command": ["python3", "tools/testing/test_orchestrator.py"],
+     "requires": ["git", "cmake", "ctest"], "timeout": 600}
+  ]
+}

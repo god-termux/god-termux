@@ -21,5 +21,44 @@ Unofficial fork of [Termux](https://github.com/termux/termux-app) (GPLv3). Not a
 The debug build is signed with Termux's public test key (`app/testkey_untrusted.jks`): do not distribute builds signed with it
 to other people; create your own keystore for releases.
 
+## Tests
+One entry point for every language; it needs Python 3, Git and CMake/CTest 3.29+ and works from any directory.
+
+```bash
+./test list                 # modules and tests
+./test changed              # modules touched by uncommitted files, plus their dependents
+./test changed --base main  # also commits since the merge base
+./test wlcomp               # one module
+./test all -j 2             # everything in the default groups
+./test failed               # only what failed last time
+./test report               # last result, without running
+```
+
+`--dry-run` shows the selection and why. Only the `unit` and `integration` groups run by default; `--group benchmark` or
+`--group device` are opt-in. A test whose requirement is missing is reported as `skip`. Logs, `run.json` and JUnit XML go to
+`.test-results/` (ignored by Git). One `skip`/`ok` line is one CTest test, which may hold many checks (`terminal-emulator.junit`
+is a whole JUnit run, `app-rust.cargo` a whole `cargo test`). The first `app-rust.cargo` run builds the test profile of all
+dependencies and takes tens of minutes on the phone.
+
+To add a module, put a `TEST_MAPPING` file next to it. Paths are relative to the repository root, `command` is an argument list
+(no shell) run from the root, `timeout` is in seconds. `requires` (programs or files, `$VAR` allowed) and `serial` are optional.
+Exit code 77 means skipped.
+
+```json
+{
+  "module": "example",
+  "paths": ["god/example/"],
+  "depends_on": [],
+  "tests": [
+    {"name": "example.unit", "group": "unit", "platform": "any",
+     "command": ["python3", "god/example/test.py"], "timeout": 60}
+  ]
+}
+```
+
+Not registered: `god/tests/render/` (`compare.sh`, `text.sh` are benchmarks that build GPU programs),
+`app-rust/tests/DraftEditTextTest.java` (needs an Android `Context` on the UI thread), Gradle tests of `app/`
+(Gradle does not configure here without the NDK).
+
 ## License
 GPLv3, same as Termux (see `LICENSE.md`). Termux is a trademark of its authors.

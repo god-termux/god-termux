@@ -1,0 +1,20 @@
+{
+  "module": "fhs",
+  "paths": ["god/fhs/", "god/tests/fhs/", "god/runtime/nolink.c"],
+  "depends_on": [],
+  "tests": [
+    {"name": "fhs.memory", "group": "integration", "platform": "termux",
+     "command": ["python3", "god/tests/fhs/run.py"], "requires": ["clang"], "timeout": 120},
+    {"name": "fhs.paths", "group": "integration", "platform": "termux",
+     "command": ["python3", "god/tests/fhs/paths.py"], "requires": ["clang"], "timeout": 300},
+    {"name": "fhs.sigsys", "group": "integration", "platform": "termux",
+     "command": ["python3", "god/tests/fhs/sigsys.py"],
+     "requires": ["clang", "$PREFIX/glibc/bin/aarch64-linux-gnu-gcc"], "timeout": 300},
+    {"name": "fhs.fast", "group": "integration", "platform": "termux",
+     "command": ["python3", "god/tests/fhs/fast.py"], "requires": ["clang", "dpkg-deb"], "timeout": 600, "serial": true},
+    {"name": "fhs.cache-bench", "group": "benchmark", "platform": "termux",
+     "command": ["python3", "god/tests/fhs/cache.py"], "requires": ["clang"], "timeout": 600, "serial": true},
+    {"name": "fhs.sup-bench", "group": "benchmark", "platform": "termux",
+     "command": ["python3", "god/tests/fhs/sup.py"], "requires": ["clang"], "timeout": 900, "serial": true}
+  ]
+}

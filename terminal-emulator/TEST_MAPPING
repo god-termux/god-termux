@@ -1,0 +1,11 @@
+{
+  "module": "terminal-emulator",
+  "paths": ["terminal-emulator/"],
+  "depends_on": [],
+  "tests": [
+    {"name": "terminal-emulator.junit", "group": "unit", "platform": "termux",
+     "command": ["python3", "tools/testing/java_unit.py",
+                 "terminal-emulator/src/main/java", "terminal-emulator/src/test/java"],
+     "requires": ["javac", "java"], "timeout": 600}
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "module": "wlcomp",
+  "paths": ["app/src/main/cpp/wlcomp/", "god/tests/wlcomp/"],
+  "depends_on": [],
+  "tests": [
+    {"name": "wlcomp.headless", "group": "integration", "platform": "termux",
+     "command": ["python3", "god/tests/wlcomp/run.py"],
+     "requires": ["clang", "clang++", "$PREFIX/include/wayland-client.h"], "timeout": 180}
+  ]
+}
