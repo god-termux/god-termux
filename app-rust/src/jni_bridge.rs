@@ -21,6 +21,7 @@ static INSET_IME_BOTTOM_PX: AtomicI32 = AtomicI32::new(0);
 
 pub enum ImeEvent {
     Direct(String),
+    Macro(i32, String),
     Draft(String),
     SendDraft(String),
 }
@@ -90,13 +91,17 @@ fn with_env<R>(f: impl FnOnce(&mut JNIEnv<'_>, JClass<'_>) -> Option<R>) -> Opti
 
 /// None returns focus to the raw terminal input connection.
 pub fn set_draft(text: Option<&str>) {
+    set_editor(text, 1, false);
+}
+
+pub fn set_editor(text: Option<&str>, token: i32, multiline: bool) {
     with_env(|env, cls| {
         env.with_local_frame(2, |env| {
             let draft = match text {
                 Some(s) => JObject::from(env.new_string(s)?),
                 None => JObject::null(),
             };
-            env.call_static_method(&cls, "setDraft", "(Ljava/lang/String;)V", &[JValue::Object(&draft)])?;
+            env.call_static_method(&cls, "setDraft", "(Ljava/lang/String;IZ)V", &[JValue::Object(&draft), JValue::Int(token), JValue::Bool(multiline as u8)])?;
             Ok::<_, jni_android::errors::Error>(())
         }).ok()
     });
@@ -302,6 +307,7 @@ pub extern "system" fn Java_dev_gpui_mobile_TerminalActivity_nativeCommitText(
         0 if !text.is_empty() => ImeEvent::Direct(text),
         1 => ImeEvent::Draft(text),
         2 => ImeEvent::SendDraft(text),
+        3.. => ImeEvent::Macro(kind, text),
         _ => return,
     };
     if let Some(slot) = CALLBACKS.get() {

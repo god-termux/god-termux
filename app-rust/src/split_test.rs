@@ -14,6 +14,8 @@ fn test_core(
         panes: Some(panes),
         split_bounds: bounds,
         config: TermuxConfig::default(),
+        player: Default::default(),
+        editor: None,
         mods: ModifiersState::default(),
         last_tap: [0; 4],
         repaint: async_channel::bounded(1).0,
@@ -614,6 +616,75 @@ fn split_touch_survives_redraw_and_cancel() {
                 let (columns, _) = lock(&core).panes.as_ref().unwrap().layout(b);
                 assert_eq!(columns.len(), 2);
                 assert!(columns[1].rect.x > columns[0].rect.x);
+                root.update(cx, |r, cx| {
+                    r.handle(UiCommand::SetToolbarPage(ToolbarPage::Macros), cx)
+                });
+                w.draw(cx).clear(cx);
+                let pill = w
+                    .rendered_scene()
+                    .quads
+                    .iter()
+                    .filter(|q| {
+                        q.background.as_solid() == Some(ThemePalette::dark().surface2)
+                            && (q.corner_radii.top_left.0 / scale - 14.).abs() < 0.1
+                            && q.bounds.size.width.0 / scale >= 63.
+                            && q.bounds.origin.y.0 / scale > b.bottom() - 1.
+                    })
+                    .min_by_key(|q| (q.bounds.origin.x.0 as u32, q.bounds.origin.y.0 as u32))
+                    .expect("visible macro button");
+                let mx = (pill.bounds.origin.x.0 + pill.bounds.size.width.0 / 2.) / scale;
+                let my = (pill.bounds.origin.y.0 + pill.bounds.size.height.0 / 2.) / scale;
+                let hold = |phase, x, y, w: &mut Window, cx: &mut App| {
+                    w.dispatch_event(
+                        PlatformInput::LongPress(gpui::LongPressEvent {
+                            phase,
+                            start_position: point(px(mx), px(my)),
+                            position: point(px(x), px(y)),
+                        }),
+                        cx,
+                    );
+                    w.draw(cx).clear(cx);
+                };
+                hold(Started, mx, my, w, cx);
+                assert!(root.read(cx).props().macros[0].active);
+                hold(Cancelled, mx, my - 100., w, cx);
+                assert!(!root.read(cx).props().macros[0].active);
+                while right_rx.try_recv().is_ok() {}
+                tap(mx, my, w, cx);
+                assert_eq!(right_rx.recv_timeout(Duration::from_secs(2)).unwrap(), [3]);
+                // A loop can also be stopped without scrolling back to its button.
+                root.update(cx, |r, cx| {
+                    r.handle(UiCommand::Macro(0, Trigger::Tap), cx);
+                    r.handle(UiCommand::StopMacros, cx);
+                    assert!(!lock(&core).player.is_playing());
+                });
+                while right_rx.try_recv().is_ok() {}
+                w.draw(cx).clear(cx);
+                // The manager must cover the terminal, including taps and hardware input.
+                let plus = w
+                    .rendered_scene()
+                    .quads
+                    .iter()
+                    .find(|q| {
+                        q.background.as_solid() == Some(ThemePalette::dark().accent)
+                            && q.bounds.origin.y.0 / scale > b.bottom() - 1.
+                            && (q.bounds.size.height.0 / scale - 32.).abs() < 0.1
+                    })
+                    .expect("add macro");
+                let x = (plus.bounds.origin.x.0 + plus.bounds.size.width.0 / 2.) / scale;
+                let y = (plus.bounds.origin.y.0 + plus.bounds.size.height.0 / 2.) / scale;
+                tap(x, y, w, cx);
+                {
+                    let mut c = lock(&core);
+                    assert!(c.route == Route::Macro);
+                    assert!(c.hardware_key(19, 0, false, false, false));
+                    c.ime_event(ImeEvent::Direct("stale".into()));
+                    assert!(right_rx.try_recv().is_err());
+                }
+                root.update(cx, |r, cx| {
+                    r.handle(UiCommand::EditMacros(macro_editor::Action::Back), cx)
+                });
+                assert!(lock(&core).route == Route::Terminal);
             })
             .unwrap();
     });
@@ -663,4 +734,45 @@ fn reuse_session_at_capacity_and_reject_invalid_placements() {
     assert_eq!(root.props().pane_count, MAX_PANES);
     assert_eq!(lock(&core).sessions.active().unwrap().id, others[2]);
     assert_eq!(lock(&core).sessions.len(), session::MAX_SESSIONS);
+}
+
+#[test]
+fn macro_uses_original_session_and_cancels_delays_on_release() {
+    let mut sessions = SessionManager::new();
+    let left = sessions.add_session(24, 80, 100).unwrap();
+    let right = sessions.add_session_inactive(24, 80, 100).unwrap();
+    let mut pipe = |id| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let s = sessions.by_id_mut(id).unwrap();
+        s.running = true;
+        s.writer_tx = Some(tx);
+        rx
+    };
+    let a = pipe(left);
+    let b = pipe(right);
+    let core = test_core(
+        sessions,
+        PaneManager::new(left),
+        Arc::new(Mutex::new(SplitRect::new(0., 0., 360., 640.))),
+    );
+    let mut book = macros::Book::default();
+    book.items[0].steps = serde_json::from_value(serde_json::json!([
+        {"t":"text","s":"x"},{"t":"delay","ms":80},
+        {"t":"key","k":"CTRL","a":"down"},{"t":"key","k":"C"},
+        {"t":"key","k":"CTRL","a":"up"},{"t":"key","k":"A"}
+    ]))
+    .unwrap();
+    lock(&core).config.macros = book.into();
+    let wait = Duration::from_secs(2);
+    macro_player::start(&core, 0, Trigger::Once, None);
+    assert_eq!(a.recv_timeout(wait).unwrap(), b"x");
+    lock(&core).sessions.switch_to_id(right);
+    assert_eq!(a.recv_timeout(wait).unwrap(), [3]);
+    assert_eq!(a.recv_timeout(wait).unwrap(), b"a");
+    assert!(b.try_recv().is_err());
+    macro_player::start(&core, 0, Trigger::Hold, None);
+    assert_eq!(b.recv_timeout(wait).unwrap(), b"x");
+    macro_player::start(&core, 0, Trigger::Release, None);
+    assert!(b.recv_timeout(Duration::from_millis(180)).is_err());
+    assert!(!lock(&core).player.active(0));
 }

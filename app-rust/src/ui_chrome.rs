@@ -14,6 +14,7 @@ use crate::icons::{
     icon_pane_split_right, icon_settings, icon_split,
 };
 use crate::pages::PageKind;
+use crate::{macro_editor::Action as Edit, macro_player::Trigger};
 use crate::session::MAX_SESSIONS;
 use crate::split::{SplitOrientation, MAX_PANES};
 use crate::theme::ThemePalette;
@@ -38,6 +39,7 @@ pub struct UiExtraKey {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UiMacroItem {
     pub name: String,
+    pub active: bool,
 }
 
 /// Снимок строки сеанса для списка в шторке.
@@ -116,7 +118,9 @@ pub enum UiCommand {
         col: usize,
         use_popup: bool,
     },
-    RunMacro(usize),
+    Macro(usize, Trigger),
+    StopMacros,
+    EditMacros(Edit),
     FocusTextInput,
     SubmitTextInput,
     ClearTextInput,
@@ -1278,52 +1282,40 @@ fn render_macros_page(
     pager_height: f32,
     on_cmd: CommandSink,
 ) -> AnyElement {
-    if props.macros.is_empty() {
-        let cmd_keys = on_cmd.clone();
-        let cmd_menu = on_cmd;
-        return div()
-            .w_full()
-            .h(px(pager_height))
-            .px(px(10.0))
-            .bg(theme.toolbar_bg)
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .gap(px(8.0))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .text_size(px(12.0))
-                    .text_color(theme.text2)
-                    .truncate()
-                    .child("Макросов нет (добавьте в настройках или конфиге)"),
-            )
-            .child(action_chip(
-                "macros-empty-keys",
-                "Клавиши",
-                theme.surface2,
-                theme.text,
-                UiCommand::SetToolbarPage(ToolbarPage::ExtraKeys),
-                cmd_keys,
-            ))
-            .child(action_chip(
-                "macros-empty-menu",
-                "Меню",
-                theme.surface2,
-                theme.accent,
-                UiCommand::OpenContextMenu,
-                cmd_menu,
-            ))
-            .into_any_element();
-    }
-
-    let use_two_rows = pager_height >= 60.0 && props.macros.len() > 2;
+    let use_two_rows = pager_height >= 60.0;
+    let running = props.macros.iter().any(|m| m.active);
+    let (label, color, cmd) = if running {
+        ("Стоп", theme.danger, UiCommand::StopMacros)
+    } else {
+        ("Правка", theme.accent, UiCommand::EditMacros(Edit::List))
+    };
+    let controls = div()
+        .flex()
+        .flex_shrink_0()
+        .gap(px(3.0))
+        .when(use_two_rows, |d| d.flex_col())
+        .child(action_chip(
+            "macro-add",
+            "+",
+            theme.accent,
+            theme.on_accent,
+            UiCommand::EditMacros(Edit::New),
+            on_cmd.clone(),
+        ))
+        .child(div().w(px(72.)).flex().justify_center().child(action_chip(
+            "macro-edit",
+            label,
+            theme.surface2,
+            color,
+            cmd,
+            on_cmd.clone(),
+        )));
     let strip =
         div()
             .id("toolbar-macros-scroll")
-            .size_full()
+            .h_full()
+            .flex_1()
+            .min_w(px(0.0))
             .overflow_x_scroll()
             .restrict_scroll_to_axis()
             .flex()
@@ -1339,6 +1331,7 @@ fn render_macros_page(
                         let bot_idx = top_idx + 1;
                         div()
                             .h_full()
+                            .flex_shrink_0()
                             .flex()
                             .flex_col()
                             .gap(px(3.0))
@@ -1372,6 +1365,10 @@ fn render_macros_page(
         .h(px(pager_height))
         .p(px(2.0))
         .bg(theme.toolbar_bg)
+        .flex()
+        .items_center()
+        .gap(px(5.0))
+        .child(controls)
         .child(strip)
         .into_any_element()
 }
@@ -1383,8 +1380,42 @@ fn render_macro_pill(
     half_height: bool,
     on_cmd: CommandSink,
 ) -> impl IntoElement {
+    let hold = on_cmd.clone();
+    let sensor = canvas(
+        |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+        move |_, hitbox, window, cx| {
+            let owner = window.use_keyed_state(("macro-hold", index), cx, |_, _| ());
+            let cmd = hold.clone();
+            window.on_mouse_event(move |ev: &LongPressEvent, phase, window, cx| {
+                if phase != DispatchPhase::Bubble {
+                    return;
+                }
+                let trigger = match ev.phase {
+                    TouchPhase::Started
+                        if !window.default_prevented() && hitbox.is_hovered(window) =>
+                    {
+                        window.capture_long_press(&owner);
+                        window.prevent_default();
+                        Trigger::Hold
+                    }
+                    TouchPhase::Ended | TouchPhase::Cancelled
+                        if window.has_long_press_capture(&owner) =>
+                    {
+                        Trigger::Release
+                    }
+                    _ => return,
+                };
+                cx.stop_propagation();
+                cmd(UiCommand::Macro(index, trigger), window, cx);
+            });
+        },
+    )
+    .absolute()
+    .inset_0();
     div()
         .id(("macro-btn", index))
+        .relative()
+        .flex_shrink_0()
         .min_w(px(64.0))
         .px(px(12.0))
         .when_else(
@@ -1392,21 +1423,30 @@ fn render_macro_pill(
             |el| el.flex_1().min_h(px(0.0)),
             |el| el.h_full(),
         )
-        .bg(theme.surface2)
+        .bg(if item.active {
+            theme.accent
+        } else {
+            theme.surface2
+        })
         .rounded(px(14.0))
         .flex()
         .items_center()
         .justify_center()
         .text_size(px(13.0))
         .font_weight(FontWeight::BOLD)
-        .text_color(theme.text)
+        .text_color(if item.active {
+            theme.on_accent
+        } else {
+            theme.text
+        })
         .whitespace_nowrap()
         .active(|s| s.opacity(0.72))
         .on_click(move |_, window, cx| {
             cx.stop_propagation();
-            on_cmd(UiCommand::RunMacro(index), window, cx);
+            on_cmd(UiCommand::Macro(index, Trigger::Tap), window, cx);
         })
         .child(item.name.clone())
+        .child(sensor)
 }
 
 /// Модальные диалоги и контекстные меню интерфейса.

@@ -94,5 +94,15 @@ public final class DraftEditTextTest {
         editor.handleDelete(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL));
         editor.handleDelete(new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DEL));
         check(editor, preview[0], "я один два три");
+        editor.setMultilineMode(true);
+        editor.setText("");
+        ime = editor.onCreateInputConnection(new EditorInfo());
+        ime.commitText("строка 1\nстрока 2", 1);
+        check(editor, preview[0], "строка 1\nстрока 2");
+        editor.setMultilineMode(false);
+        editor.setText("");
+        ime = editor.onCreateInputConnection(new EditorInfo());
+        ime.commitText("один\nдва", 1);
+        check(editor, preview[0], "один два");
     }
 }

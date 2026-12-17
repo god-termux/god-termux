@@ -42,6 +42,7 @@ public final class TerminalActivity extends GpuiInputActivity {
     private static final int DIRECT = 0, DRAFT = 1, SEND_DRAFT = 2;
     private DraftEditText draftEditor;
     private boolean editingDraft;
+    private int editorToken = DRAFT;
     private boolean syncingDraft;
     private static native boolean nativeHardwareKey(int keyCode, int unicodeChar, boolean ctrl, boolean alt, boolean shift);
     static native void nativeServiceAction(int kind);
@@ -69,12 +70,13 @@ public final class TerminalActivity extends GpuiInputActivity {
             public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             public void onTextChanged(CharSequence s, int start, int before, int count) {}
             public void afterTextChanged(Editable text) {
-                if (editingDraft && !syncingDraft) nativeCommitText(text.toString(), DRAFT);
+                if (editingDraft && !syncingDraft) nativeCommitText(text.toString(), editorToken);
             }
         });
         editor.setOnEditorActionListener((v, action, event) -> {
             boolean send = event == null ? action == EditorInfo.IME_ACTION_SEND
                     : event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0;
+            if (editorToken != DRAFT) return false;
             if (editingDraft && send) {
                 nativeCommitText(editor.getText().toString(), SEND_DRAFT);
                 replaceDraft("");
@@ -98,12 +100,13 @@ public final class TerminalActivity extends GpuiInputActivity {
 
     // Called only for route changes and toolbar edits. Echoing each keystroke back
     // into EditText would cancel composition and clear the keyboard suggestions.
-    public static void setDraft(String text) {
+    public static void setDraft(String text, int token, boolean multiline) {
         TerminalActivity act = sInstance;
         if (act == null) return;
         act.runOnUiThread(() -> {
             if (act != sInstance) return;
             act.editingDraft = text != null;
+            act.editorToken = token;
             if (text == null) {
                 if (act.draftEditor != null) {
                     act.draftEditor.clearFocus();
@@ -112,6 +115,8 @@ public final class TerminalActivity extends GpuiInputActivity {
                 return;
             }
             if (act.draftEditor == null) act.draftEditor = act.createDraftEditor();
+            act.syncingDraft = true; // Reconfiguring the editor can replace its Editable.
+            act.draftEditor.setMultilineMode(multiline);
             act.draftEditor.setVisibility(View.VISIBLE);
             act.replaceDraft(text);
             act.draftEditor.requestFocus();
@@ -165,6 +170,12 @@ public final class TerminalActivity extends GpuiInputActivity {
         super.onResume();
         sInstance = this;
         getWindow().getDecorView().requestApplyInsets();
+    }
+
+    @Override
+    protected void onPause() {
+        onServiceAction(1); // Stop playback even when Android cancels a gesture off-screen.
+        super.onPause();
     }
 
     @Override

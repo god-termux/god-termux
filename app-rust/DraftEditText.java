@@ -36,6 +36,21 @@ final class DraftEditText extends EditText {
         } });
     }
 
+    private InputFilter[] singleLineFilters;
+
+    void setMultilineMode(boolean enabled) {
+        if (enabled == (singleLineFilters != null)) return;
+        if (enabled) singleLineFilters = getFilters();
+        setSingleLine(!enabled);
+        setInputType(InputType.TYPE_CLASS_TEXT | (enabled
+                ? InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                : InputType.TYPE_TEXT_FLAG_AUTO_CORRECT));
+        setImeOptions(EditorInfo.IME_FLAG_NO_EXTRACT_UI | (enabled
+                ? EditorInfo.IME_ACTION_NONE : EditorInfo.IME_ACTION_SEND));
+        setFilters(enabled ? new InputFilter[0] : singleLineFilters);
+        if (!enabled) singleLineFilters = null;
+    }
+
     boolean handleDelete(KeyEvent event) {
         int code = event.getKeyCode();
         if (code != KeyEvent.KEYCODE_DEL && code != KeyEvent.KEYCODE_FORWARD_DEL) return false;

@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
-const TERMUX_CONFIG_DIR: &str = "/data/data/com.termux/files/home/.termux";
+pub const TERMUX_CONFIG_DIR: &str = "/data/data/com.termux/files/home/.termux";
 const DEFAULT_EXTRA_KEYS_JSON: &str = "[['ESC','/',{key: '-', popup: '|'},'HOME','UP','END','PGUP'],['TAB','CTRL','ALT','LEFT','DOWN','RIGHT','PGDN']]";
 
 /// Описание одной кнопки на панели дополнительных клавиш.
@@ -124,22 +124,6 @@ impl ColorPalette {
     }
 }
 
-/// Один шаг пользовательского макроса.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum MacroStep {
-    Text(String),
-    Key(String),
-    DelayMs(u64),
-    Clipboard,
-}
-
-/// Пользовательский макрос на панели или в радиальном меню.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MacroItem {
-    pub name: String,
-    pub steps: Vec<MacroStep>,
-}
-
 /// Полная конфигурация Termux.
 #[derive(Clone, Debug)]
 pub struct TermuxConfig {
@@ -153,7 +137,7 @@ pub struct TermuxConfig {
     pub terminal_toolbar_height_scale: f32,
     pub palette: ColorPalette,
     pub custom_font: Option<Vec<u8>>,
-    pub macros: Vec<MacroItem>,
+    pub macros: std::sync::Arc<crate::macros::Book>,
     pub split_screen_disabled: bool,
 }
 
@@ -171,7 +155,7 @@ impl Default for TermuxConfig {
             terminal_toolbar_height_scale: 1.0,
             palette: ColorPalette::default_dark(),
             custom_font: None,
-            macros: default_macros(),
+            macros: Default::default(),
             split_screen_disabled: false,
         }
     }
@@ -204,10 +188,8 @@ impl TermuxConfig {
             }
         }
 
-        if let Ok(macros_raw) = fs::read_to_string(dir.join("god-macros.json")) {
-            if let Ok(parsed) = parse_macros_json(&macros_raw) {
-                cfg.macros = parsed;
-            }
+        if let Ok(book) = crate::macros::Book::load(&dir.join("god-macros.json")) {
+            cfg.macros = book.into();
         }
 
         cfg
@@ -669,183 +651,6 @@ pub fn auto_cursor_for_background(bg: u32) -> u32 {
     }
 }
 
-fn default_macros() -> Vec<MacroItem> {
-    vec![
-        MacroItem {
-            name: "Ctrl+C".to_string(),
-            steps: vec![MacroStep::Key("CTRL+C".to_string())],
-        },
-        MacroItem {
-            name: "Ctrl+D".to_string(),
-            steps: vec![MacroStep::Key("CTRL+D".to_string())],
-        },
-        MacroItem {
-            name: "Ctrl+Z".to_string(),
-            steps: vec![MacroStep::Key("CTRL+Z".to_string())],
-        },
-        MacroItem {
-            name: "Ctrl+L".to_string(),
-            steps: vec![MacroStep::Key("CTRL+L".to_string())],
-        },
-        MacroItem {
-            name: "Esc".to_string(),
-            steps: vec![MacroStep::Key("ESC".to_string())],
-        },
-        MacroItem {
-            name: "Tab".to_string(),
-            steps: vec![MacroStep::Key("TAB".to_string())],
-        },
-    ]
-}
-
-struct RawMacro<'a> {
-    id: String,
-    label: String,
-    repeat: usize,
-    steps: Vec<&'a [(String, JsonValue)]>,
-}
-
-/// Разбирает `~/.termux/god-macros.json` формата `MacroStore`.
-pub fn parse_macros_json(raw: &str) -> Result<Vec<MacroItem>, String> {
-    let root = parse_relaxed_json(raw)?;
-    let Some(entries) = root.as_object() else {
-        return Err("god-macros.json root must be an object".to_string());
-    };
-    let Some(JsonValue::Array(arr)) = entries.iter().find(|(k, _)| k == "macros").map(|(_, v)| v)
-    else {
-        return Ok(default_macros());
-    };
-
-    let mut raw_macros = Vec::with_capacity(arr.len());
-    for entry in arr {
-        let Some(obj) = entry.as_object() else {
-            continue;
-        };
-        let id = obj_str(obj, "id").unwrap_or_default();
-        let label = obj_str(obj, "label").unwrap_or_else(|| "?".to_string());
-        let repeat = obj_u64(obj, "repeat").unwrap_or(1).clamp(1, 99) as usize;
-        let mut steps = Vec::new();
-        if let Some(JsonValue::Array(st_arr)) = obj.iter().find(|(k, _)| k == "steps").map(|(_, v)| v) {
-            for s in st_arr {
-                if let Some(so) = s.as_object() {
-                    steps.push(so);
-                }
-            }
-        }
-        raw_macros.push(RawMacro {
-            id,
-            label,
-            repeat,
-            steps,
-        });
-    }
-
-    let mut by_id = HashMap::<String, usize>::new();
-    for (idx, m) in raw_macros.iter().enumerate() {
-        if !m.id.is_empty() {
-            by_id.insert(m.id.clone(), idx);
-        }
-    }
-
-    let mut items = Vec::with_capacity(raw_macros.len());
-    for idx in 0..raw_macros.len() {
-        let mut expanded = Vec::new();
-        expand_raw_macro(&raw_macros, &by_id, idx, 0, &mut expanded);
-        items.push(MacroItem {
-            name: raw_macros[idx].label.clone(),
-            steps: expanded,
-        });
-    }
-    Ok(items)
-}
-
-fn expand_raw_macro(
-    all: &[RawMacro<'_>],
-    by_id: &HashMap<String, usize>,
-    idx: usize,
-    depth: usize,
-    out: &mut Vec<MacroStep>,
-) {
-    if depth > 8 {
-        return;
-    }
-    let m = &all[idx];
-    for _ in 0..m.repeat {
-        for s in &m.steps {
-            let kind = obj_str(s, "t").unwrap_or_else(|| "key".to_string());
-            match kind.as_str() {
-                "delay" => {
-                    let ms = obj_u64(s, "ms").unwrap_or(100).min(60_000);
-                    out.push(MacroStep::DelayMs(ms));
-                }
-                "text" => {
-                    if let Some(txt) = obj_str(s, "s") {
-                        if !txt.is_empty() {
-                            out.push(MacroStep::Text(txt));
-                        }
-                    }
-                }
-                "clip" => out.push(MacroStep::Clipboard),
-                "combo" => {
-                    let mods = obj_str(s, "mods").unwrap_or_default();
-                    let k = obj_str(s, "k").unwrap_or_default();
-                    if !k.is_empty() {
-                        let full = if mods.trim().is_empty() {
-                            k
-                        } else {
-                            format!("{}+{}", mods.trim(), k)
-                        };
-                        out.push(MacroStep::Key(full));
-                    }
-                }
-                "hold" => {
-                    let k = obj_str(s, "k").unwrap_or_default();
-                    let ms = obj_u64(s, "ms").unwrap_or(100).min(60_000);
-                    if !k.is_empty() {
-                        out.push(MacroStep::Key(k));
-                    }
-                    if ms > 0 {
-                        out.push(MacroStep::DelayMs(ms));
-                    }
-                }
-                "macro" => {
-                    if let Some(target_id) = obj_str(s, "s") {
-                        if let Some(&target_idx) = by_id.get(&target_id) {
-                            expand_raw_macro(all, by_id, target_idx, depth + 1, out);
-                        }
-                    }
-                }
-                _ => {
-                    let action = obj_str(s, "a").unwrap_or_else(|| "tap".to_string());
-                    if action != "up" {
-                        if let Some(k) = obj_str(s, "k") {
-                            if !k.is_empty() {
-                                out.push(MacroStep::Key(k));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-fn obj_str(obj: &[(String, JsonValue)], key: &str) -> Option<String> {
-    obj.iter()
-        .find(|(k, _)| k == key)
-        .and_then(|(_, v)| v.as_scalar_string())
-}
-
-fn obj_u64(obj: &[(String, JsonValue)], key: &str) -> Option<u64> {
-    obj.iter()
-        .find(|(k, _)| k == key)
-        .and_then(|(_, v)| match v {
-            JsonValue::Number(n) if *n >= 0.0 => Some(*n as u64),
-            JsonValue::String(s) => s.trim().parse::<u64>().ok(),
-            _ => None,
-        })
-}
-
 /// Упрощённое JSON-дерево для relaxed-парсера.
 #[derive(Clone, Debug, PartialEq)]
 pub enum JsonValue {
@@ -1234,15 +1039,21 @@ extra-keys = [ \
             ]}
           ]
         }"#;
-        let macros = parse_macros_json(json).unwrap();
-        assert_eq!(macros.len(), 3);
-        assert_eq!(macros[0].steps, vec![MacroStep::Key("CTRL+C".into())]);
+        use crate::macros::{Book, MacroStep};
+        let macros: Book = serde_json::from_str(json).unwrap();
+        let steps = |i| {
+            let mut result = Vec::new();
+            assert!(macros.play(i, |step| { result.push(step); true }));
+            result
+        };
+        assert_eq!(macros.items.len(), 3);
+        assert_eq!(steps(0), vec![MacroStep::Key("CTRL+C".into())]);
         assert_eq!(
-            macros[1].steps,
+            steps(1),
             vec![MacroStep::Text("/remote-control\r".into())]
         );
         assert_eq!(
-            macros[2].steps,
+            steps(2),
             vec![
                 MacroStep::Key("CTRL+C".into()),
                 MacroStep::DelayMs(50),
@@ -1264,6 +1075,6 @@ extra-keys = [ \
         assert_eq!(cfg.cursor_style, CursorStyle::Block);
         assert_eq!(cfg.bell, BellMode::Vibrate);
         assert!(cfg.custom_font.is_none());
-        assert!(!cfg.macros.is_empty());
+        assert!(!cfg.macros.items.is_empty());
     }
 }

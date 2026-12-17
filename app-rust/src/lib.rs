@@ -7,6 +7,9 @@ mod icons;
 mod jni_bridge;
 mod keymap;
 mod line_cache;
+mod macros;
+mod macro_player;
+mod macro_editor;
 mod pages;
 mod platform_wrap;
 mod prof;
@@ -34,7 +37,8 @@ use gpui::{
 };
 use gpui_mobile::android::jni;
 
-use config::{BellMode, MacroStep, TermuxConfig};
+use config::{BellMode, TermuxConfig};
+use macro_player::Trigger;
 use jni_bridge::ImeEvent;
 use keymap::{encode_key_combo, encode_named_key, encode_text_input, KeyOutput, ModState, ModifiersState};
 use renderer::{CanvasAction, RendererCache, SessionSnapshotTarget, TerminalPaintInput};
@@ -58,6 +62,7 @@ enum Route {
     Terminal,
     TextInput,
     Rename,
+    Macro,
     Field,
 }
 
@@ -67,6 +72,8 @@ struct Core {
     panes: Option<PaneManager>,
     split_bounds: Arc<Mutex<SplitRect>>,
     config: TermuxConfig,
+    player: macro_player::Player,
+    editor: Option<macro_editor::Editor>,
     mods: ModifiersState,
     last_tap: [u64; 4],
     repaint: async_channel::Sender<()>,
@@ -128,6 +135,7 @@ impl Core {
     }
 
     fn after_close(&mut self, closed_session_id: Option<u64>) {
+        if let Some(id) = closed_session_id { self.player.closed(id); }
         if let (Some(cid), Some(panes)) = (closed_session_id, self.panes.as_mut()) {
             let remaining = self.sessions.session_ids();
             if let Some(focused_sid) = panes.on_session_closed(cid, &remaining) {
@@ -170,6 +178,10 @@ impl Core {
         // Old input connections can finish composing after a page change.
         // Never route a late draft into the shell, or a raw commit into a draft.
         match event {
+            ImeEvent::Macro(token, text) if self.route == Route::Macro => {
+                if let Some(editor) = &mut self.editor { editor.input(token, text); }
+                self.repaint();
+            }
             ImeEvent::Direct(text) if self.route != Route::TextInput => self.commit_text(&text),
             ImeEvent::Draft(text) if self.route == Route::TextInput => {
                 self.text_buf = text;
@@ -187,6 +199,7 @@ impl Core {
     fn commit_text(&mut self, text: &str) {
     let _p = prof::scope("core.commit");
         match self.route {
+            Route::Macro => return,
             Route::TextInput => {
                 for ch in text.chars() {
                     match ch {
@@ -282,6 +295,7 @@ impl Core {
     /// Аппаратная клавиатура: `(keyCode, unicode, ctrl, alt, shift)`.
     fn hardware_key(&mut self, code: i32, unicode: i32, ctrl: bool, alt: bool, shift: bool) -> bool {
     let _p = prof::scope("core.hwkey");
+        if self.route == Route::Macro { return true; }
         let mut mods: ModifiersState = self.mods;
         if ctrl && mods.ctrl == ModState::Off {
             mods.ctrl = ModState::OneShot;
@@ -419,6 +433,7 @@ fn spawn_session_inner(core: &Shared, rows: u16, cols: u16, activate: bool) -> O
         }),
         on_exit: Box::new(move |code| {
             let mut c = lock(&exit_core);
+            c.player.closed(id);
             if let Some(s) = c.sessions.by_id_mut(id) {
                 s.mark_exited(code);
             }
@@ -548,8 +563,13 @@ impl Root {
         let draft_page = self.toolbar_visible && self.page == ToolbarPage::TextInput;
         self.draft_blurred &= draft_page;
         let mut c = lock(&self.core);
+        if self.page != ToolbarPage::Macros || !self.toolbar_visible || c.pages.kind.is_some() || self.drawer_open || !matches!(self.modal, ModalState::None) {
+            c.player.stop_repeats();
+        }
         let was_draft = c.route == Route::TextInput;
-        c.route = if c.pages.kind.is_some() {
+        c.route = if c.editor.is_some() {
+            Route::Macro
+        } else if c.pages.kind.is_some() {
             Route::Field
         } else if matches!(self.modal, ModalState::RenameSession { .. }) {
             Route::Rename
@@ -655,7 +675,7 @@ impl Root {
             CanvasAction::RadialStart(x, y) => {
                 let labels: Vec<String> = lock(&self.core)
                     .config
-                    .macros
+                    .macros.items
                     .iter()
                     .map(|m| m.name.clone())
                     .collect();
@@ -674,7 +694,7 @@ impl Root {
             CanvasAction::RadialEnd(..) => {
                 if let Some(r) = self.radial.take() {
                     if let Some(i) = r.sel {
-                        self.run_macro(i);
+                        macro_player::start(&self.core, i, Trigger::Once, None);
                     }
                 }
             }
@@ -858,33 +878,6 @@ impl Root {
         self.font_size = (self.font_size + delta).clamp(6.0, 48.0);
     }
 
-    fn run_macro(&mut self, index: usize) {
-        let (steps, tx_core) = {
-            let c = lock(&self.core);
-            (
-                c.config.macros.get(index).map(|m| m.steps.clone()),
-                self.core.clone(),
-            )
-        };
-        let Some(steps) = steps else { return };
-        std::thread::spawn(move || {
-            for step in steps {
-                match step {
-                    MacroStep::Text(t) => lock(&tx_core).send_input(t.as_bytes()),
-                    MacroStep::Key(k) => {
-                        let mut c = lock(&tx_core);
-                        let app = c.app_cursor();
-                        for out in encode_key_combo(&k, app) {
-                            c.run_output(out);
-                        }
-                    }
-                    MacroStep::DelayMs(ms) => std::thread::sleep(Duration::from_millis(ms.min(5000))),
-                    MacroStep::Clipboard => lock(&tx_core).paste_clipboard(),
-                }
-            }
-        });
-    }
-
     fn press_extra_key(&mut self, row: usize, col: usize, use_popup: bool) {
         let mut c = lock(&self.core);
         let Some(mut spec) = c.config.extra_keys.get(row).and_then(|r| r.get(col)).cloned() else {
@@ -1030,7 +1023,9 @@ impl Root {
             UiCommand::ToggleToolbarNav => self.nav_visible = !self.nav_visible,
             UiCommand::SetToolbarPage(p) => self.page = p,
             UiCommand::PressExtraKey { row, col, use_popup } => self.press_extra_key(row, col, use_popup),
-            UiCommand::RunMacro(i) => self.run_macro(i),
+            UiCommand::StopMacros => lock(&self.core).player.stop(),
+            UiCommand::Macro(i, trigger) => macro_player::start(&self.core, i, trigger, None),
+            UiCommand::EditMacros(action) => self.edit_macros(action),
             UiCommand::SubmitTextInput => {
                 let focused = {
                     let mut c = lock(&self.core);
@@ -1151,6 +1146,7 @@ impl Root {
                 self.custom_font = cfg.custom_font.clone().map(Arc::new);
                 self.font_gen += 1;
                 let limit = cfg.scrollback_rows;
+                c.player.stop();
                 c.config = cfg;
                 for s in c.sessions.iter_mut() {
                     s.set_scrollback_limit(limit);
@@ -1340,9 +1336,9 @@ impl Root {
             extra_keys,
             macros: c
                 .config
-                .macros
-                .iter()
-                .map(|m| UiMacroItem { name: m.name.clone() })
+                .macros.items
+                .iter().enumerate()
+                .map(|(i, m)| UiMacroItem { name: m.name.clone(), active: c.player.active(i) })
                 .collect(),
             text_input_buffer: c.text_buf.clone(),
             text_input_focused: self.page == ToolbarPage::TextInput
@@ -1472,6 +1468,14 @@ impl Render for Root {
         let on_page: PageSink = Rc::new(move |cmd, _window, app| {
             let _ = w3.update(app, |this, cx| this.handle_page(cmd, cx));
         });
+        {
+            let c = lock(&self.core);
+            if let Some(editor) = &c.editor {
+                let ins = window.insets();
+                return editor.render(&ThemePalette::for_mode(self.dark), ins.safe_area.top,
+                    ins.effective().bottom, c.player.is_playing(), on_cmd);
+            }
+        }
         let mut page_data = lock(&self.core).pages.clone();
         if page_data.kind == Some(pages::PageKind::Settings) {
             let c = lock(&self.core);
@@ -1690,6 +1694,8 @@ fn android_main(app: android_activity::AndroidApp) {
         panes: None,
         split_bounds: Arc::new(Mutex::new(SplitRect::new(0.0, 0.0, 360.0, 640.0))),
         config,
+        player: Default::default(),
+        editor: None,
         mods: ModifiersState::default(),
         last_tap: [0; 4],
         repaint: tx.clone(),
@@ -1715,7 +1721,11 @@ fn android_main(app: android_activity::AndroidApp) {
             move |event| lock(&c_text).ime_event(event),
             move |code, uni, ctrl, alt, shift| lock(&c_key).hardware_key(code, uni, ctrl, alt, shift),
             move |kind| {
-                if kind == 0 {
+                if kind == 1 {
+                    let mut c = lock(&c_service);
+                    c.player.stop();
+                    c.repaint();
+                } else if kind == 0 {
                     let mut c = lock(&c_service);
                     c.sessions.kill_all();
                     c.quit = true;
