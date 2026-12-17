@@ -4,6 +4,63 @@ use gpui::{
     point, AnyWindowHandle, NoopTextSystem, PlatformInput, TouchEvent, TouchId, TouchPhase::*,
 };
 
+fn test_core(sessions: SessionManager, panes: PaneManager, bounds: Arc<Mutex<SplitRect>>) -> Shared {
+    Arc::new(Mutex::new(Core {
+        sessions,
+        panes: Some(panes),
+        split_bounds: bounds,
+        config: TermuxConfig::default(),
+        mods: ModifiersState::default(),
+        last_tap: [0; 4],
+        repaint: async_channel::bounded(1).0,
+        home: PathBuf::new(),
+        route: Route::Terminal,
+        text_buf: String::new(),
+        rename_buf: String::new(),
+        rename_index: 0,
+        wake_lock: false,
+        quit: false,
+        pages: PageData::default(),
+    }))
+}
+
+#[test]
+fn keyboard_suggestions_replace_the_draft_and_submit_once() {
+    let mut sessions = SessionManager::new();
+    let sid = sessions.add_session(24, 80, 100).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let session = sessions.active_mut().unwrap();
+    session.running = true;
+    session.writer_tx = Some(tx);
+    let bounds = Arc::new(Mutex::new(SplitRect::new(0., 0., 360., 640.)));
+    let shared = test_core(sessions, PaneManager::new(sid), bounds);
+    let mut root = Root::new(shared.clone());
+    root.page = ToolbarPage::TextInput;
+    root.sync_route();
+    for word in ["п", "пр", "при", "привет", "привет ", "привет м", "привет мир"] {
+        lock(&shared).ime_event(ImeEvent::Draft(word.into()));
+        assert_eq!(root.props().text_input_buffer, word);
+    }
+    lock(&shared).ime_event(ImeEvent::Direct("stale".into()));
+    root.page = ToolbarPage::ExtraKeys;
+    root.sync_route();
+    lock(&shared).ime_event(ImeEvent::SendDraft("stale".into()));
+    assert!(rx.try_recv().is_err());
+    lock(&shared).ime_event(ImeEvent::Direct("x".into()));
+    assert_eq!(rx.try_recv().unwrap(), b"x");
+    root.page = ToolbarPage::TextInput;
+    root.sync_route();
+    assert_eq!(root.props().text_input_buffer, "привет мир");
+    lock(&shared).ime_event(ImeEvent::SendDraft("привет, мир!".into()));
+    assert_eq!(rx.try_recv().unwrap(), "привет, мир!\r".as_bytes());
+    assert!(rx.try_recv().is_err());
+    assert!(root.props().text_input_buffer.is_empty());
+    lock(&shared).ime_event(ImeEvent::Draft("новое".into()));
+    lock(&shared).ime_event(ImeEvent::Draft(String::new()));
+    assert!(root.props().text_input_buffer.is_empty());
+    assert!(rx.try_recv().is_err());
+}
+
 #[test]
 fn split_touch_survives_redraw_and_cancel() {
     let mut sessions = SessionManager::new();
@@ -20,23 +77,7 @@ fn split_touch_survives_redraw_and_cancel() {
     let mut panes = PaneManager::new(left);
     panes.split(0, SplitOrientation::Horizontal, right).unwrap();
     let bounds = Arc::new(Mutex::new(SplitRect::new(0., 0., 0., 0.)));
-    let core = Arc::new(Mutex::new(Core {
-        sessions,
-        panes: Some(panes),
-        split_bounds: bounds.clone(),
-        config: TermuxConfig::default(),
-        mods: ModifiersState::default(),
-        last_tap: [0; 4],
-        repaint: async_channel::bounded(1).0,
-        home: PathBuf::new(),
-        route: Route::Terminal,
-        text_buf: String::new(),
-        rename_buf: String::new(),
-        rename_index: 0,
-        wake_lock: false,
-        quit: false,
-        pages: PageData::default(),
-    }));
+    let core = test_core(sessions, panes, bounds.clone());
     let platform = gpui::bench_platform(None, Arc::new(NoopTextSystem));
     Application::with_platform(platform_wrap::TerminalPlatform::wrap(platform)).run(move |cx| {
         let model = core.clone();
@@ -106,7 +147,7 @@ fn split_touch_survives_redraw_and_cancel() {
                     .quads
                     .iter()
                     .find(|q| {
-                        q.background.as_solid() == Some(ThemePalette::dark().accent.opacity(0.72))
+                        q.background.as_solid() == Some(ThemePalette::dark().accent.opacity(0.22))
                             && q.corner_radii.top_left.0 > 0.
                     })
                     .expect("selection handle");
@@ -134,6 +175,25 @@ fn split_touch_survives_redraw_and_cancel() {
                 });
                 w.draw(cx).clear(cx);
                 assert_eq!(grid(), initial);
+                root.update(cx, |r, cx| {
+                    r.handle(UiCommand::SetToolbarPage(ToolbarPage::TextInput), cx);
+                    lock(&core).ime_event(ImeEvent::Draft("при🙂".into()));
+                    r.handle(UiCommand::BackspaceTextInput, cx);
+                    assert_eq!(r.props().text_input_buffer, "при");
+                });
+                w.draw(cx).clear(cx);
+                root.update(cx, |r, cx| {
+                    r.handle(UiCommand::ClearTextInput, cx);
+                    assert!(r.props().text_input_buffer.is_empty());
+                    lock(&core).ime_event(ImeEvent::Draft("привет".into()));
+                    r.handle(UiCommand::SubmitTextInput, cx);
+                    assert!(r.props().text_input_buffer.is_empty());
+                    assert_eq!(left_rx.try_recv().unwrap(), "привет\r".as_bytes());
+                    assert!(left_rx.try_recv().is_err());
+                    assert!(right_rx.try_recv().is_err());
+                    r.handle(UiCommand::SetToolbarPage(ToolbarPage::ExtraKeys), cx);
+                });
+                w.draw(cx).clear(cx);
                 let mut touch = |phase, x, y| {
                     w.dispatch_event(
                         PlatformInput::Touch(TouchEvent {

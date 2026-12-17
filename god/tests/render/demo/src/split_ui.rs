@@ -21,7 +21,7 @@ use gpui::{
 };
 
 use crate::{
-    icons::{icon_pane_close, icon_pane_grip, icon_pane_split_down, icon_pane_split_right},
+    icons::{icon_chevron_down, icon_pane_close, icon_pane_grip, icon_pane_split_down, icon_pane_split_right},
     renderer::{
         render_terminal_canvas, CanvasAction, RendererCache, SessionSnapshotTarget,
         TerminalPaintInput,
@@ -333,9 +333,7 @@ fn render_pane(
                         div()
                             .flex_shrink_0()
                             .pr(px(4.))
-                            .text_color(icon_color)
-                            .text_size(px(12.))
-                            .child("▾"),
+                            .child(icon_chevron_down(12., icon_color)),
                     )
                 })
                 .child(handle_sensor),

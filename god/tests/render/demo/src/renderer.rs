@@ -405,32 +405,32 @@ fn paint_session_grid(
 
     // Подложка ручек выделения должна оставаться под символами всех строк.
     if let Some((a, b)) = selection.filter(|_| input.focused) {
-        let handle_ink = input.theme.accent.opacity(0.72);
-        let border_ink = input.theme.on_accent.opacity(0.7);
+        let handle_ink = input.theme.accent.opacity(0.50);
+        let ring_ink = input.theme.accent.opacity(0.80);
         for (idx, is_start) in [(a, true), (b, false)] {
             let (stem_x, stem_y, hx, hy) =
                 selection_handle_geometry(origin_x, origin_y, rows, cols, cw, ch, idx, is_start);
             let top_y = stem_y.min(hy);
             let bot_y = (stem_y + ch).max(hy);
             window.paint_quad(fill(
-                rect(stem_x - 1.0, top_y, 2.0, (bot_y - top_y).max(2.0)),
+                rect(stem_x - 0.5, top_y, 1.0, (bot_y - top_y).max(1.0)),
                 handle_ink,
             ));
             window.paint_quad(fill(
                 rect(
-                    stem_x.min(hx) - 1.0,
-                    hy - 1.0,
-                    (stem_x - hx).abs() + 2.0,
-                    2.0,
+                    stem_x.min(hx) - 0.5,
+                    hy - 0.5,
+                    (stem_x - hx).abs() + 1.0,
+                    1.0,
                 ),
                 handle_ink,
             ));
             window.paint_quad(quad(
                 rect(hx - 9.0, hy - 9.0, 18.0, 18.0),
                 px(9.0),
-                handle_ink,
-                px(1.5),
-                border_ink,
+                input.theme.accent.opacity(0.22),
+                px(1.25),
+                ring_ink,
                 BorderStyle::Solid,
             ));
         }

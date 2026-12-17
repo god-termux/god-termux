@@ -35,6 +35,7 @@ use gpui::{
 use gpui_mobile::android::jni;
 
 use config::{BellMode, MacroStep, TermuxConfig};
+use jni_bridge::ImeEvent;
 use keymap::{encode_key_combo, encode_named_key, encode_text_input, KeyOutput, ModState, ModifiersState};
 use renderer::{CanvasAction, RendererCache, SessionSnapshotTarget, TerminalPaintInput};
 use session::SessionManager;
@@ -148,6 +149,29 @@ impl Core {
         }
     }
 
+    fn submit_draft(&mut self) {
+        let mut out = std::mem::take(&mut self.text_buf).into_bytes();
+        out.push(b'\r');
+        self.send_input(&out);
+    }
+
+    fn ime_event(&mut self, event: ImeEvent) {
+        // Old input connections can finish composing after a page change.
+        // Never route a late draft into the shell, or a raw commit into a draft.
+        match event {
+            ImeEvent::Direct(text) if self.route != Route::TextInput => self.commit_text(&text),
+            ImeEvent::Draft(text) if self.route == Route::TextInput => {
+                self.text_buf = text;
+                self.repaint();
+            }
+            ImeEvent::SendDraft(text) if self.route == Route::TextInput => {
+                self.text_buf = text;
+                self.submit_draft();
+            }
+            _ => {}
+        }
+    }
+
     /// Текст из IME или с экранной клавиатуры с учётом Ctrl/Alt/Fn.
     fn commit_text(&mut self, text: &str) {
     let _p = prof::scope("core.commit");
@@ -159,10 +183,7 @@ impl Core {
                             self.text_buf.pop();
                         }
                         '\n' | '\r' => {
-                            let t = std::mem::take(&mut self.text_buf);
-                            let mut out = t.into_bytes();
-                            out.push(b'\r');
-                            self.send_input(&out);
+                            self.submit_draft();
                         }
                         c => self.text_buf.push(c),
                     }
@@ -509,6 +530,7 @@ impl Root {
 
     fn sync_route(&mut self) {
         let mut c = lock(&self.core);
+        let was_draft = c.route == Route::TextInput;
         c.route = if c.pages.kind.is_some() {
             Route::Field
         } else if matches!(self.modal, ModalState::RenameSession { .. }) {
@@ -518,6 +540,16 @@ impl Root {
         } else {
             Route::Terminal
         };
+        let draft = c.route == Route::TextInput;
+        if draft != was_draft {
+            let text = draft.then(|| c.text_buf.clone());
+            drop(c);
+            jni_bridge::set_draft(text.as_deref());
+            // Rebind an already visible keyboard without closing it between tabs.
+            if jni_bridge::insets_px().2 > 0 {
+                self.set_keyboard(true);
+            }
+        }
     }
 
     fn grid_size(&self) -> (u16, u16) {
@@ -871,6 +903,7 @@ impl Root {
                 c.rename_index = i;
                 self.modal = ModalState::RenameSession { session_index: i, buffer: name };
                 drop(c);
+                self.sync_route();
                 self.set_keyboard(true);
             }
             UiCommand::ConfirmRenameSession(_) => {
@@ -881,6 +914,7 @@ impl Root {
             UiCommand::OpenDrawer => self.drawer_open = true,
             UiCommand::CloseDrawer => self.drawer_open = false,
             UiCommand::ToggleDrawer => self.drawer_open = !self.drawer_open,
+            UiCommand::FocusTextInput => self.set_keyboard(true),
             UiCommand::ToggleKeyboard => {
                 let show = !self.keyboard_shown;
                 self.set_keyboard(show);
@@ -890,14 +924,23 @@ impl Root {
             UiCommand::PressExtraKey { row, col, use_popup } => self.press_extra_key(row, col, use_popup),
             UiCommand::RunMacro(i) => self.run_macro(i),
             UiCommand::SubmitTextInput => {
-                let mut c = lock(&self.core);
-                let mut out = std::mem::take(&mut c.text_buf).into_bytes();
-                out.push(b'\r');
-                c.send_input(&out);
+                lock(&self.core).submit_draft();
+                jni_bridge::set_draft(Some(""));
             }
-            UiCommand::ClearTextInput => lock(&self.core).text_buf.clear(),
-            UiCommand::BackspaceTextInput => {
-                lock(&self.core).text_buf.pop();
+            UiCommand::ClearTextInput | UiCommand::BackspaceTextInput => {
+                let mut c = lock(&self.core);
+                let rename = c.route == Route::Rename;
+                let buf = if rename { &mut c.rename_buf } else { &mut c.text_buf };
+                if matches!(cmd, UiCommand::ClearTextInput) {
+                    buf.clear();
+                } else {
+                    buf.pop();
+                }
+                if !rename {
+                    let text = buf.clone();
+                    drop(c);
+                    jni_bridge::set_draft(Some(&text));
+                }
             }
             UiCommand::CopySelection => lock(&self.core).copy_selection(),
             UiCommand::PasteRequest => {
@@ -1110,10 +1153,10 @@ impl Root {
                 }
             }
         }
+        self.sync_route();
         if focus {
             self.set_keyboard(true);
         }
-        self.sync_route();
         cx.notify();
     }
 
@@ -1552,7 +1595,7 @@ fn android_main(app: android_activity::AndroidApp) {
             move || {
                 let _ = c_repaint.try_send(());
             },
-            move |text| lock(&c_text).commit_text(&text),
+            move |event| lock(&c_text).ime_event(event),
             move |code, uni, ctrl, alt, shift| lock(&c_key).hardware_key(code, uni, ctrl, alt, shift),
             move |kind| {
                 if kind == 0 {

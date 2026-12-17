@@ -9,7 +9,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, TouchDragEvent, TouchPhase, Window,
 };
 
-use crate::icons::{icon_chevron_left, icon_chevron_right, icon_settings, icon_split};
+use crate::icons::{icon_backspace, icon_chevron_left, icon_chevron_right, icon_settings, icon_split};
 use crate::pages::PageKind;
 use crate::session::MAX_SESSIONS;
 use crate::split::{SplitOrientation, MAX_PANES};
@@ -110,6 +110,7 @@ pub enum UiCommand {
         use_popup: bool,
     },
     RunMacro(usize),
+    FocusTextInput,
     SubmitTextInput,
     ClearTextInput,
     BackspaceTextInput,
@@ -660,24 +661,31 @@ pub fn render_selection_bar(theme: &ThemePalette, on_cmd: CommandSink) -> impl I
     let bar = div()
         .id("selection-bar")
         .max_w_full()
-        .p(px(4.0))
-        .bg(theme.glass)
+        .p(px(2.0))
+        .bg(theme.surface)
         .border_1()
         .border_color(theme.glass_line)
-        .rounded(px(18.0))
-        .overflow_x_scroll()
-        .restrict_scroll_to_axis()
+        .rounded(px(16.0))
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(4.0))
+        .gap(px(2.0))
         .occlude()
         .on_click(|_, _, cx| cx.stop_propagation())
-        .child(copy_btn)
-        .child(paste_btn)
-        .child(all_btn)
-        .child(url_btn)
-        .child(menu_btn)
+        .child(
+            div()
+                .id("selection-actions")
+                .min_w(px(0.))
+                .overflow_x_scroll()
+                .restrict_scroll_to_axis()
+                .flex()
+                .gap(px(2.))
+                .child(copy_btn)
+                .child(paste_btn)
+                .child(all_btn)
+                .child(url_btn)
+                .child(menu_btn),
+        )
         .child(close_btn);
 
     div()
@@ -746,7 +754,7 @@ fn render_toolbar_nav(
             Some(ToolbarPage::Macros),
             Some(ToolbarPage::TextInput),
         ),
-        ToolbarPage::TextInput => ("○○●   Ввод текста", Some(ToolbarPage::ExtraKeys), None),
+        ToolbarPage::TextInput => ("○○●  Ввод текста", Some(ToolbarPage::ExtraKeys), None),
     };
 
     let cmd_prev = on_cmd.clone();
@@ -756,7 +764,7 @@ fn render_toolbar_nav(
 
     let left_btn = div()
         .id("toolbar-nav-left")
-        .w(px(76.0))
+        .w(px(48.0))
         .h_full()
         .mr(px(4.0))
         .p(px(5.0))
@@ -778,7 +786,7 @@ fn render_toolbar_nav(
 
     let right_btn = div()
         .id("toolbar-nav-right")
-        .w(px(76.0))
+        .w(px(48.0))
         .h_full()
         .ml(px(4.0))
         .p(px(5.0))
@@ -1058,7 +1066,7 @@ fn render_text_input_page(
     let field_content = if has_text {
         props.text_input_buffer.clone()
     } else {
-        "Введите текст для отправки в терминал...".to_owned()
+        "Введите текст".to_owned()
     };
 
     div()
@@ -1085,27 +1093,29 @@ fn render_text_input_page(
                 .flex()
                 .items_center()
                 .overflow_hidden()
+                .justify_end()
                 .active(|s| s.opacity(0.8))
                 .on_click(move |_, window, cx| {
                     cx.stop_propagation();
-                    cmd_focus(UiCommand::ToggleKeyboard, window, cx);
+                    cmd_focus(UiCommand::FocusTextInput, window, cx);
                 })
                 .child(
                     div()
-                        .w_full()
+                        .min_w(gpui::relative(1.))
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
                         .text_size(px(13.0))
                         .text_color(if has_text {
                             theme.text
                         } else {
                             theme.text2.opacity(0.75)
                         })
-                        .truncate()
                         .child(field_content),
                 ),
         )
         .child(action_chip(
             "toolbar-input-bs",
-            "⌫",
+            icon_backspace(theme.text),
             theme.surface2,
             theme.text,
             UiCommand::BackspaceTextInput,
@@ -1863,7 +1873,7 @@ fn render_rename_session_modal(
                 .gap(px(6.0))
                 .child(action_chip(
                     "rename-bs",
-                    "⌫",
+                    icon_backspace(theme.text),
                     theme.surface2,
                     theme.text,
                     UiCommand::BackspaceTextInput,
@@ -2258,16 +2268,19 @@ fn modal_button(
 
 fn action_chip(
     id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
+    label: impl IntoElement,
     bg: Hsla,
     fg: Hsla,
     cmd: UiCommand,
     on_cmd: CommandSink,
 ) -> impl IntoElement {
+    let compact = matches!(cmd, UiCommand::CopySelection | UiCommand::PasteRequest |
+        UiCommand::SelectAll | UiCommand::OpenUrlPicker | UiCommand::OpenContextMenu |
+        UiCommand::ClearSelection);
     div()
         .id(id)
-        .h(px(32.0))
-        .px(px(10.0))
+        .h(px(if compact { 28. } else { 32. }))
+        .px(px(if compact { 7. } else { 10. }))
         .bg(bg)
         .rounded(px(12.0))
         .flex()
@@ -2283,7 +2296,7 @@ fn action_chip(
             cx.stop_propagation();
             on_cmd(cmd.clone(), window, cx);
         })
-        .child(label.into())
+        .child(label)
 }
 
 fn empty_overlay() -> AnyElement {

@@ -19,9 +19,15 @@ static INSET_TOP_PX: AtomicI32 = AtomicI32::new(0);
 static INSET_BOTTOM_PX: AtomicI32 = AtomicI32::new(0);
 static INSET_IME_BOTTOM_PX: AtomicI32 = AtomicI32::new(0);
 
+pub enum ImeEvent {
+    Direct(String),
+    Draft(String),
+    SendDraft(String),
+}
+
 type GlobalCallbacks = (
     Box<dyn Fn() + Send + Sync>,
-    Box<dyn Fn(String) + Send + Sync>,
+    Box<dyn Fn(ImeEvent) + Send + Sync>,
     Box<dyn Fn(i32, i32, bool, bool, bool) -> bool + Send + Sync>,
     Box<dyn Fn(i32) + Send + Sync>,
 );
@@ -30,7 +36,7 @@ static CALLBACKS: OnceLock<Mutex<Option<GlobalCallbacks>>> = OnceLock::new();
 
 pub fn register_callbacks(
     on_repaint: impl Fn() + Send + Sync + 'static,
-    on_commit_text: impl Fn(String) + Send + Sync + 'static,
+    on_commit_text: impl Fn(ImeEvent) + Send + Sync + 'static,
     on_hardware_key: impl Fn(i32, i32, bool, bool, bool) -> bool + Send + Sync + 'static,
     on_service_action: impl Fn(i32) + Send + Sync + 'static,
 ) {
@@ -80,6 +86,20 @@ fn with_env<R>(f: impl FnOnce(&mut JNIEnv<'_>, JClass<'_>) -> Option<R>) -> Opti
         let _ = env.exception_clear();
     }
     out
+}
+
+/// None returns focus to the raw terminal input connection.
+pub fn set_draft(text: Option<&str>) {
+    with_env(|env, cls| {
+        env.with_local_frame(2, |env| {
+            let draft = match text {
+                Some(s) => JObject::from(env.new_string(s)?),
+                None => JObject::null(),
+            };
+            env.call_static_method(&cls, "setDraft", "(Ljava/lang/String;)V", &[JValue::Object(&draft)])?;
+            Ok::<_, jni_android::errors::Error>(())
+        }).ok()
+    });
 }
 
 pub fn set_clipboard(text: &str) {
@@ -272,18 +292,22 @@ pub extern "system" fn Java_dev_gpui_mobile_TerminalActivity_nativeCommitText(
     mut env: JNIEnv,
     _class: JClass,
     input: JString,
+    kind: jint,
 ) {
     let Ok(jstr) = env.get_string(&input) else {
         return;
     };
     let text: String = jstr.into();
-    if text.is_empty() {
-        return;
-    }
+    let event = match kind {
+        0 if !text.is_empty() => ImeEvent::Direct(text),
+        1 => ImeEvent::Draft(text),
+        2 => ImeEvent::SendDraft(text),
+        _ => return,
+    };
     if let Some(slot) = CALLBACKS.get() {
         if let Ok(guard) = slot.lock() {
             if let Some((_, on_commit, _, _)) = guard.as_ref() {
-                on_commit(text);
+                on_commit(event);
             }
         }
     }

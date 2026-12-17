@@ -16,11 +16,19 @@ import android.os.Bundle;
 import android.os.Looper;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
+import android.text.Editable;
+import android.text.InputFilter;
+import android.text.InputType;
+import android.text.TextWatcher;
 import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.WindowManager;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.EditText;
 import android.widget.Toast;
 
 import java.util.HashSet;
@@ -33,7 +41,11 @@ import java.util.concurrent.atomic.AtomicReference;
 /** Thin Android shell hosting the GPUI NativeActivity surface, IME bridge, insets, clipboard, intents and TerminalService. */
 public final class TerminalActivity extends GpuiInputActivity {
     private static native void nativeOnInsets(int topPx, int bottomPx, int imeBottomPx);
-    private static native void nativeCommitText(String text);
+    private static native void nativeCommitText(String text, int kind);
+    private static final int DIRECT = 0, DRAFT = 1, SEND_DRAFT = 2;
+    private EditText draftEditor;
+    private boolean editingDraft;
+    private boolean syncingDraft;
     private static native boolean nativeHardwareKey(int keyCode, int unicodeChar, boolean ctrl, boolean alt, boolean shift);
     static native void nativeServiceAction(int kind);
 
@@ -44,9 +56,96 @@ public final class TerminalActivity extends GpuiInputActivity {
     static void commit(String s) {
         if (s == null || s.isEmpty()) return;
         try {
-            nativeCommitText(s);
+            TerminalActivity act = sInstance;
+            if (act != null && !act.editingDraft) nativeCommitText(s, DIRECT);
         } catch (UnsatisfiedLinkError ignored) {
         }
+    }
+
+    // The terminal proxy discards committed text. Use an ordinary Android editor
+    // here so the IME can query and replace the whole composing word and its context.
+    private EditText createDraftEditor() {
+        EditText editor = new EditText(this);
+        editor.setAlpha(0f);
+        editor.setPadding(0, 0, 0, 0);
+        editor.setSingleLine(true);
+        editor.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_AUTO_CORRECT);
+        editor.setImeOptions(EditorInfo.IME_ACTION_SEND | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+        editor.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        // A clipboard suggestion may contain several lines, even in a single-line
+        // editor. Only the explicit Send action should create a shell return.
+        editor.setFilters(new InputFilter[] { (source, start, end, dest, dstart, dend) -> {
+            for (int i = start; i < end; i++) {
+                if (source.charAt(i) == '\n' || source.charAt(i) == '\r') {
+                    return source.subSequence(start, end).toString()
+                            .replace("\r\n", " ").replace('\r', ' ').replace('\n', ' ');
+                }
+            }
+            return null;
+        } });
+        editor.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            public void afterTextChanged(Editable text) {
+                if (editingDraft && !syncingDraft) nativeCommitText(text.toString(), DRAFT);
+            }
+        });
+        editor.setOnEditorActionListener((v, action, event) -> {
+            boolean send = event == null ? action == EditorInfo.IME_ACTION_SEND
+                    : event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0;
+            if (editingDraft && send) {
+                nativeCommitText(editor.getText().toString(), SEND_DRAFT);
+                replaceDraft("");
+            }
+            return true;
+        });
+        addContentView(editor, new ViewGroup.LayoutParams(1, 1));
+        return editor;
+    }
+
+    private void replaceDraft(String text) {
+        syncingDraft = true;
+        try {
+            draftEditor.setText(text);
+            draftEditor.setSelection(draftEditor.length());
+            if (draftEditor.hasFocus()) getSystemService(InputMethodManager.class).restartInput(draftEditor);
+        } finally {
+            syncingDraft = false;
+        }
+    }
+
+    // Called only for route changes and toolbar edits. Echoing each keystroke back
+    // into EditText would cancel composition and clear the keyboard suggestions.
+    public static void setDraft(String text) {
+        TerminalActivity act = sInstance;
+        if (act == null) return;
+        act.runOnUiThread(() -> {
+            if (act != sInstance) return;
+            act.editingDraft = text != null;
+            if (text == null) {
+                if (act.draftEditor != null) {
+                    act.draftEditor.clearFocus();
+                    act.draftEditor.setVisibility(View.GONE);
+                }
+                return;
+            }
+            if (act.draftEditor == null) act.draftEditor = act.createDraftEditor();
+            act.draftEditor.setVisibility(View.VISIBLE);
+            act.replaceDraft(text);
+            act.draftEditor.requestFocus();
+        });
+    }
+
+    @Override public void gpuiShowKeyboard(int keyboardType, long session) {
+        runOnUiThread(() -> {
+            if (!editingDraft) {
+                super.gpuiShowKeyboard(keyboardType, session);
+                return;
+            }
+            draftEditor.requestFocus();
+            getSystemService(InputMethodManager.class).showSoftInput(
+                    draftEditor, InputMethodManager.SHOW_IMPLICIT);
+        });
     }
 
     static void onServiceAction(int kind) {
@@ -165,6 +264,10 @@ public final class TerminalActivity extends GpuiInputActivity {
     @Override
     public boolean dispatchKeyEvent(KeyEvent e) {
         int code = e.getKeyCode();
+        if (editingDraft && draftEditor != null && draftEditor.hasFocus()
+                && !(e.isCtrlPressed() && e.isAltPressed())) {
+            return super.dispatchKeyEvent(e);
+        }
         if (code == KeyEvent.KEYCODE_VOLUME_UP
                 || code == KeyEvent.KEYCODE_VOLUME_DOWN
                 || code == KeyEvent.KEYCODE_VOLUME_MUTE

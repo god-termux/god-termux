@@ -176,15 +176,19 @@ pub fn icon_settings(size_px: f32, color: Hsla) -> impl IntoElement {
 
 /// Шеврон вправо (`M9,5 L16,12 L9,19`) из `god_ic_chevron.xml`.
 pub fn icon_chevron_right(size_px: f32, stroke_px: f32, color: Hsla) -> impl IntoElement {
-    chevron(size_px, stroke_px, color, true)
+    chevron(size_px, stroke_px, color, [(9., 5.), (16., 12.), (9., 19.)])
 }
 
 /// Шеврон влево (`M15,5 L8,12 L15,19`) из `god_ic_chevron_left.xml`.
 pub fn icon_chevron_left(size_px: f32, stroke_px: f32, color: Hsla) -> impl IntoElement {
-    chevron(size_px, stroke_px, color, false)
+    chevron(size_px, stroke_px, color, [(15., 5.), (8., 12.), (15., 19.)])
 }
 
-fn chevron(size_px: f32, stroke_px: f32, color: Hsla, right: bool) -> impl IntoElement {
+pub fn icon_chevron_down(size_px: f32, color: Hsla) -> impl IntoElement {
+    chevron(size_px, 1.3, color, [(5., 9.), (12., 16.), (19., 9.)])
+}
+
+fn chevron(size_px: f32, stroke_px: f32, color: Hsla, points: [(f32, f32); 3]) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {
@@ -192,15 +196,10 @@ fn chevron(size_px: f32, stroke_px: f32, color: Hsla, right: bool) -> impl IntoE
             let Some(mut pen) = SvgPen::new(&mut builder, bounds) else {
                 return;
             };
-            if right {
-                pen.m_abs(9.0, 5.0);
-                pen.l_abs(16.0, 12.0);
-                pen.l_abs(9.0, 19.0);
-            } else {
-                pen.m_abs(15.0, 5.0);
-                pen.l_abs(8.0, 12.0);
-                pen.l_abs(15.0, 19.0);
-            }
+            let [a, b, c] = points;
+            pen.m_abs(a.0, a.1);
+            pen.l_abs(b.0, b.1);
+            pen.l_abs(c.0, c.1);
             if let Ok(path) = builder.build() {
                 window.paint_path(path, color);
             }
@@ -337,5 +336,31 @@ pub fn icon_pane_close(size_px: f32, color: Hsla) -> impl IntoElement {
     )
     .w(px(size_px))
     .h(px(size_px))
+    .flex_shrink_0()
+}
+
+pub fn icon_backspace(color: Hsla) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let mut builder = PathBuilder::stroke(px(1.4));
+            let Some(mut pen) = SvgPen::new(&mut builder, bounds) else { return };
+            pen.m_abs(2., 12.);
+            pen.l_abs(8., 4.);
+            pen.l_abs(22., 4.);
+            pen.l_abs(22., 20.);
+            pen.l_abs(8., 20.);
+            pen.close();
+            pen.m_abs(11., 9.);
+            pen.l_abs(17., 15.);
+            pen.m_abs(11., 15.);
+            pen.l_abs(17., 9.);
+            if let Ok(path) = builder.build() {
+                window.paint_path(path, color);
+            }
+        },
+    )
+    .w(px(17.))
+    .h(px(17.))
     .flex_shrink_0()
 }
