@@ -678,6 +678,15 @@ impl PaneManager {
         self.focused_session_id()
     }
 
+    /// Keep this pane, including its render identity. Other sessions stay alive.
+    pub fn keep_only(&mut self, session_id: u64) -> Option<u32> {
+        let id = self.pane_for_session(session_id)?;
+        self.tree = SplitNode::leaf(id);
+        self.panes.retain(|p| p.pane_id == id);
+        self.focused_id = id;
+        Some(id)
+    }
+
     /// Selecting a visible session focuses its pane without rearranging the workspace.
     pub fn select_session(&mut self, session_id: u64) {
         if let Some(pane_id) = self.pane_for_session(session_id) {

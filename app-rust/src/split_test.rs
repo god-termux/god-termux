@@ -411,13 +411,49 @@ fn split_touch_survives_redraw_and_cancel() {
                     .by_id_mut(right)
                     .unwrap()
                     .feed(b"saved output");
-                root.update(cx, |r, cx| {
-                    r.handle(
-                        UiCommand::SplitExisting(right, SplitOrientation::Vertical),
-                        cx,
-                    );
-                });
-                w.draw(cx).clear(cx);
+                // Open the original edge handle and tap the actual bottom placement
+                // button. Find the button in the rendered drawer, including safe insets.
+                let tap = |x: f32, y: f32, w: &mut Window, cx: &mut App| {
+                    for phase in [Started, Ended] {
+                        w.dispatch_event(
+                            PlatformInput::Touch(TouchEvent {
+                                id: TouchId(18),
+                                force: None,
+                                phase,
+                                position: point(px(x), px(y)),
+                                predicted_position: None,
+                            }),
+                            cx,
+                        );
+                        w.draw(cx).clear(cx);
+                    }
+                };
+                let mid = w.viewport_size().height.as_f32() * 0.5;
+                tap(9., mid, w, cx);
+                assert!(root.read(cx).drawer_open);
+                let scale = w.scale_factor();
+                let mut buttons = w
+                    .rendered_scene()
+                    .quads
+                    .iter()
+                    .filter(|q| {
+                        q.background.as_solid() == Some(ThemePalette::dark().accent_soft)
+                            && (q.bounds.size.height.0 / scale - 42.).abs() < 1.
+                    })
+                    .map(|q| {
+                        (
+                            (q.bounds.origin.x.0 + q.bounds.size.width.0 / 2.) / scale,
+                            (q.bounds.origin.y.0 + q.bounds.size.height.0 / 2.) / scale,
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                buttons.sort_by(|a, b| a.0.total_cmp(&b.0));
+                assert_eq!(buttons.len(), 2, "{buttons:?}");
+                tap(buttons[1].0, buttons[1].1, w, cx);
+                assert!(!root.read(cx).drawer_open);
+                let (rows, _) = lock(&core).panes.as_ref().unwrap().layout(b);
+                assert_eq!(rows.len(), 2);
+                assert!(rows[1].rect.y > rows[0].rect.y);
                 assert_eq!(lock(&core).sessions.len(), 2);
                 assert_eq!(lock(&core).sessions.active().unwrap().id, right);
                 assert!(lock(&core)
@@ -458,13 +494,122 @@ fn split_touch_survives_redraw_and_cancel() {
                 assert_eq!(lock(&core).sessions.active().unwrap().id, right);
                 root.update(cx, |r, cx| {
                     r.handle(
-                        UiCommand::SplitExisting(left, SplitOrientation::Vertical),
+                        UiCommand::PlaceSession {
+                            pane_id: focused,
+                            orientation: SplitOrientation::Vertical,
+                            session: Some(left),
+                        },
                         cx,
                     )
                 });
                 assert_eq!(lock(&core).panes.as_ref().unwrap().count(), 2);
                 assert_eq!(lock(&core).sessions.len(), 2);
+
+                // Expanding a non-focused pane preserves the other session for reuse.
+                root.update(cx, |r, cx| r.handle(UiCommand::ShowOnly(left), cx));
+                w.draw(cx).clear(cx);
+                assert_eq!(root.read(cx).props().pane_count, 1);
+                assert_eq!(lock(&core).sessions.active().unwrap().id, left);
+                assert_eq!(lock(&core).sessions.len(), 2);
+                assert_eq!(root.read(cx).props().focused_pane_id, focused);
+                root.update(cx, |r, cx| {
+                    r.handle(
+                        UiCommand::SplitPane {
+                            pane_id: focused,
+                            orientation: SplitOrientation::Horizontal,
+                        },
+                        cx,
+                    )
+                });
+                w.draw(cx).clear(cx);
+                assert_eq!(
+                    root.read(cx).modal,
+                    ModalState::ChooseSplit {
+                        pane_id: focused,
+                        orientation: SplitOrientation::Horizontal,
+                    }
+                );
+                root.update(cx, |r, cx| r.handle(UiCommand::CancelModal, cx));
+                assert_eq!(root.read(cx).props().pane_count, 1);
+                assert_eq!(lock(&core).sessions.active().unwrap().id, left);
+                root.update(cx, |r, cx| {
+                    r.handle(
+                        UiCommand::SplitPane {
+                            pane_id: focused,
+                            orientation: SplitOrientation::Horizontal,
+                        },
+                        cx,
+                    );
+                });
+                w.draw(cx).clear(cx);
+                // The first chooser item is the background session, above "New".
+                let item = w
+                    .rendered_scene()
+                    .quads
+                    .iter()
+                    .filter(|q| {
+                        q.background.as_solid() == Some(ThemePalette::dark().surface2)
+                            && q.bounds.size.width.0 / scale > 230.
+                            && q.bounds.size.height.0 / scale >= 39.
+                    })
+                    .min_by(|a, b| a.bounds.origin.y.0.total_cmp(&b.bounds.origin.y.0))
+                    .expect("background session in chooser");
+                let tx = (item.bounds.origin.x.0 + item.bounds.size.width.0 / 2.) / scale;
+                let ty = (item.bounds.origin.y.0 + item.bounds.size.height.0 / 2.) / scale;
+                tap(tx, ty, w, cx);
+                assert_eq!(root.read(cx).modal, ModalState::None);
+                assert_eq!(lock(&core).sessions.len(), 2);
+                assert_eq!(lock(&core).sessions.active().unwrap().id, right);
+                let (columns, _) = lock(&core).panes.as_ref().unwrap().layout(b);
+                assert_eq!(columns.len(), 2);
+                assert!(columns[1].rect.x > columns[0].rect.x);
             })
             .unwrap();
     });
+}
+
+#[test]
+fn reuse_session_at_capacity_and_reject_invalid_placements() {
+    let mut sessions = SessionManager::new();
+    let first = sessions.add_session(24, 80, 100).unwrap();
+    let others: Vec<_> = (1..session::MAX_SESSIONS)
+        .map(|_| sessions.add_session_inactive(24, 80, 100).unwrap())
+        .collect();
+    let core = test_core(
+        sessions,
+        PaneManager::new(first),
+        Arc::new(Mutex::new(SplitRect::new(0., 0., 360., 640.))),
+    );
+    let mut root = Root::new(core.clone());
+    let right = SplitOrientation::Horizontal;
+    root.request_split(0, right);
+    assert_eq!(
+        root.modal,
+        ModalState::ChooseSplit {
+            pane_id: 0,
+            orientation: right
+        }
+    );
+    root.place_session(0, right, Some(others[0]));
+    let focused = root.props().focused_pane_id;
+    assert_ne!(focused, 0);
+    root.request_split(0, right);
+    assert_eq!(root.props().focused_pane_id, focused);
+    root.place_session(0, right, Some(others[1]));
+    assert_eq!(
+        lock(&core).panes.as_ref().unwrap().tree.leaf_ids(),
+        [0, 2, focused]
+    );
+    for (pane, sid) in [(0, first), (0, u64::MAX), (88, others[2])] {
+        root.place_session(pane, right, Some(sid));
+    }
+    lock(&core).config.split_screen_disabled = true;
+    root.place_session(0, right, Some(others[2]));
+    assert_eq!(root.props().pane_count, 3);
+    lock(&core).config.split_screen_disabled = false;
+    root.place_session(0, right, Some(others[2]));
+    root.place_session(0, right, Some(others[3]));
+    assert_eq!(root.props().pane_count, MAX_PANES);
+    assert_eq!(lock(&core).sessions.active().unwrap().id, others[2]);
+    assert_eq!(lock(&core).sessions.len(), session::MAX_SESSIONS);
 }

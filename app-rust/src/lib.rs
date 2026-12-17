@@ -142,6 +142,14 @@ impl Core {
         self.repaint();
     }
 
+    fn split_target(&self, pane_id: u32) -> Option<&PaneManager> {
+        self.panes.as_ref().filter(|p| {
+            !self.config.split_screen_disabled
+                && p.count() < MAX_PANES
+                && p.session_of(pane_id).is_some()
+        })
+    }
+
     fn focus_pane(&mut self, pane_id: u32) {
         if let Some(sid) = self.panes.as_mut().and_then(|p| p.focus(pane_id)) {
             self.sessions.switch_to_id(sid);
@@ -748,28 +756,49 @@ impl Root {
         cx.notify();
     }
 
-    fn split_pane(&mut self, pane_id: u32, orientation: SplitOrientation) {
-        let can_split = {
+    // Keep the target pane stable even when its header was tapped while another
+    // pane had focus. Opening the chooser alone must not redirect keyboard input.
+    fn request_split(&mut self, pane_id: u32, orientation: SplitOrientation) {
+        let choose = {
             let c = lock(&self.core);
-            !c.config.split_screen_disabled
-                && c.panes.as_ref().is_some_and(|p| p.count() < MAX_PANES)
+            let Some(panes) = c.split_target(pane_id) else { return };
+            c.sessions.len() > panes.count()
         };
-        if !can_split {
-            return;
+        if choose {
+            self.modal = ModalState::ChooseSplit { pane_id, orientation };
+        } else {
+            self.place_session(pane_id, orientation, None);
         }
-        let (rows, cols) = self.grid_size();
-        let Some(new_sid) = spawn_session_inner(&self.core, rows, cols, false) else {
-            return;
+    }
+
+    fn place_session(&mut self, pane_id: u32, orientation: SplitOrientation, existing: Option<u64>) {
+        self.modal = ModalState::None;
+        {
+            let c = lock(&self.core);
+            let Some(panes) = c.split_target(pane_id) else { return };
+            if let Some(sid) = existing {
+                if c.sessions.by_id(sid).is_none() || panes.pane_for_session(sid).is_some() {
+                    return;
+                }
+            }
+        }
+        let sid = match existing {
+            Some(sid) => sid,
+            None => {
+                let (rows, cols) = self.grid_size();
+                let Some(sid) = spawn_session_inner(&self.core, rows, cols, false) else { return };
+                sid
+            }
         };
         let mut c = lock(&self.core);
-        let ok = c
-            .panes
-            .as_mut()
-            .and_then(|p| p.split(pane_id, orientation, new_sid))
-            .is_some();
-        if !ok {
-            if let Some(idx) = c.sessions.session_ids().iter().position(|&id| id == new_sid) {
+        if let Some(new_pane) = c.panes.as_mut().and_then(|p| p.split(pane_id, orientation, sid)) {
+            c.focus_pane(new_pane);
+            self.drawer_open = false;
+            self.drawer_drag = None;
+        } else if existing.is_none() {
+            if let Some(idx) = c.sessions.session_ids().iter().position(|&id| id == sid) {
                 c.sessions.close_at(idx);
+                c.notify_service();
             }
         }
     }
@@ -917,15 +946,14 @@ impl Root {
                 }
                 self.drawer_open = false;
             }
-            UiCommand::SplitExisting(sid, orientation) => {
+            UiCommand::PlaceSession { pane_id, orientation, session } => {
+                self.place_session(pane_id, orientation, session);
+            }
+            UiCommand::ShowOnly(sid) => {
                 let mut c = lock(&self.core);
-                if !c.config.split_screen_disabled && c.sessions.by_id(sid).is_some() {
-                    if let Some(pane_id) = c.panes.as_mut().and_then(|p| {
-                        p.split(p.focused_id(), orientation, sid)
-                    }) {
-                        c.focus_pane(pane_id);
-                        self.drawer_open = false;
-                    }
+                if let Some(pane) = c.panes.as_mut().and_then(|p| p.keep_only(sid)) {
+                    c.focus_pane(pane);
+                    self.drawer_open = false;
                 }
                 self.modal = ModalState::None;
             }
@@ -973,6 +1001,7 @@ impl Root {
             UiCommand::ToggleDrawer => self.drawer_open = !self.drawer_open,
             UiCommand::FocusTextInput => self.set_keyboard(true),
             UiCommand::ToggleKeyboard => {
+                self.drawer_open = false;
                 let show = !self.keyboard_shown;
                 self.set_keyboard(show);
             }
@@ -1134,21 +1163,8 @@ impl Root {
                 self.drawer_open = false;
                 self.modal = ModalState::SplitMenu;
             }
-            UiCommand::SplitPane {
-                pane_id,
-                orientation,
-            } => {
-                self.split_pane(pane_id, orientation);
-                self.modal = ModalState::None;
-            }
-            UiCommand::SplitFocused(orientation) => {
-                let focused = lock(&self.core)
-                    .panes
-                    .as_ref()
-                    .map(|p| p.focused_id())
-                    .unwrap_or(0);
-                self.split_pane(focused, orientation);
-                self.modal = ModalState::None;
+            UiCommand::SplitPane { pane_id, orientation } => {
+                self.request_split(pane_id, orientation);
             }
             UiCommand::ClosePane(pane_id) => {
                 let mut c = lock(&self.core);
@@ -1299,6 +1315,7 @@ impl Root {
                 .map(|m| UiMacroItem { name: m.name.clone() })
                 .collect(),
             text_input_buffer: c.text_buf.clone(),
+            text_input_focused: self.page == ToolbarPage::TextInput && jni_bridge::insets_px().2 > 0,
             has_selection: c.sessions.active().is_some_and(|s| s.selection.is_some()),
             current_pid: c.sessions.active().filter(|s| s.running).map(|s| s.pid),
             font_size: self.font_size,
@@ -1511,7 +1528,7 @@ impl Render for Root {
                             .unwrap_or_else(|| "bash".to_string());
                         (pane_id, title, color, focused, c.config.cursor_style)
                     }).collect();
-                    (palette, bg, c.config.split_screen_disabled || c.sessions.is_full(), meta, tree)
+                    (palette, bg, c.config.split_screen_disabled, meta, tree)
                 };
                 // Closing a session can remove its pane without going through ClosePane.
                 self.pane_caches.retain(|id, _| tree.contains_leaf(*id));
@@ -1579,7 +1596,7 @@ impl Render for Root {
                             .child(render_toolbar(&props, &theme, on_cmd.clone())),
                     )
                     .when(!props.drawer_open && !props.has_selection, |d| {
-                        d.child(render_drawer_handle(&theme, on_cmd.clone()))
+                        d.child(render_drawer_handle(&theme, ins.safe_area.top, eff.bottom, on_cmd.clone()))
                     })
                     .child(render_drawer(
                         &props,
@@ -1596,7 +1613,18 @@ impl Render for Root {
                 eff.bottom,
                 on_page,
             ))
-            .child(render_modal(&props, &theme, on_cmd))
+            .when(!matches!(props.modal, ModalState::None), |root| {
+                // Restrict scrollable menus to the part of the screen above the IME.
+                root.child(
+                    div()
+                        .absolute()
+                        .top(ins.safe_area.top)
+                        .bottom(eff.bottom)
+                        .left(eff.left)
+                        .right(eff.right)
+                        .child(render_modal(&props, &theme, on_cmd)),
+                )
+            })
             .children(self.radial.as_ref().map(|r| render_radial(r, &theme)))
             .children(panel)
             .into_any_element();
