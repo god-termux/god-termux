@@ -24,15 +24,19 @@ public final class DraftEditTextTest {
 
     public static void run(Context context) {
         DraftEditText editor = new DraftEditText(context);
-        editor.setSingleLine(true);
-        editor.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_AUTO_CORRECT);
         String[] preview = {""};
         editor.addTextChangedListener(new TextWatcher() {
             public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             public void onTextChanged(CharSequence s, int start, int before, int count) {}
             public void afterTextChanged(Editable text) { preview[0] = text.toString(); }
         });
-        InputConnection ime = editor.onCreateInputConnection(new EditorInfo());
+        EditorInfo info = new EditorInfo();
+        InputConnection ime = editor.onCreateInputConnection(info);
+        if ((info.inputType & InputType.TYPE_TEXT_FLAG_AUTO_CORRECT) == 0
+                || (info.inputType & InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS) != 0
+                || (info.imeOptions & EditorInfo.IME_MASK_ACTION) != EditorInfo.IME_ACTION_SEND) {
+            throw new AssertionError("Draft must allow suggestions and expose Send");
+        }
         ime.commitText("едаа  с", 1);
         key(ime, KeyEvent.KEYCODE_DEL);
         check(editor, preview[0], "едаа  ");
@@ -78,5 +82,13 @@ public final class DraftEditTextTest {
         ime = editor.onCreateInputConnection(new EditorInfo());
         ime.commitText("я", 1);
         check(editor, preview[0], "я");
+        ime.commitText(" один\r\nдва\nтри\r", 1);
+        check(editor, preview[0], "я один два три ");
+        if (editor.handleDelete(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_A))) {
+            throw new AssertionError("Ordinary keys must pass through");
+        }
+        editor.handleDelete(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL));
+        editor.handleDelete(new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DEL));
+        check(editor, preview[0], "я один два три");
     }
 }

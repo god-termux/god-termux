@@ -1,0 +1,18 @@
+{
+  "module": "app-rust-java",
+  "paths": ["app-rust/TerminalActivity.java", "app-rust/TerminalService.java",
+            "app-rust/DraftEditText.java", "app-rust/tests/", "app-rust/compile-java.sh",
+            "app-rust/package.sh", "app-rust/res/", "app-rust/AndroidManifest.xml"],
+  "depends_on": [],
+  "tests": [
+    {"name": "app-rust-java.keys", "group": "integration", "platform": "termux",
+     "command": ["python3", "app-rust/tests/run.py", "keys"],
+     "requires": ["javac", "java", "aapt2", "bash", "$HOME/android-sdk/platforms/android-36/android.jar",
+                  "app-rust/target/mobile/src/android/java/dev/gpui/mobile/GpuiInputActivity.java"],
+     "timeout": 180},
+    {"name": "app-rust-java.ime", "group": "device", "platform": "termux",
+     "command": ["python3", "app-rust/tests/run.py", "ime"],
+     "requires": ["javac", "d8", "dsu", "$HOME/android-sdk/platforms/android-36/android.jar"],
+     "timeout": 180, "serial": true}
+  ]
+}

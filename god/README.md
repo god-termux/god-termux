@@ -56,9 +56,20 @@ Exit code 77 means skipped.
 }
 ```
 
-Not registered: `god/tests/render/` (`compare.sh`, `text.sh` are benchmarks that build GPU programs),
-`app-rust/tests/DraftEditTextTest.java` (needs an Android `Context` on the UI thread), Gradle tests of `app/`
-(Gradle does not configure here without the NDK).
+### Android keyboard checks
+
+`./test app-rust-java` compiles the Java shell in a temporary directory using the same sources as
+`package.sh` and checks hardware key classification on the JVM. It requires the prepared GPUI sources.
+Changes to the Java shell select this check in `./test changed` independently of the Rust build.
+
+`./test app-rust-java --group integration,device` also runs the real draft editor on Android. The device
+test runs a temporary DEX as Android shell through `dsu --no-autoadb`. It skips if an existing channel
+or the Android mock library is unavailable. It opens no window and installs no APK. The test uses
+private framework APIs to initialize a headless context, so other Android versions may need adjustments.
+It drives InputConnection directly. Check Gboard and the GPUI toolbar separately on screen.
+
+Not registered: `god/tests/render/` (`compare.sh`, `text.sh` are benchmarks that build GPU programs)
+and Gradle tests of `app/` (Gradle does not configure here without the NDK).
 
 ## License
 GPLv3, same as Termux (see `LICENSE.md`). Termux is a trademark of its authors.

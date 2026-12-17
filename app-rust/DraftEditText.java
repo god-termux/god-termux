@@ -1,6 +1,8 @@
 package dev.gpui.mobile;
 
 import android.content.Context;
+import android.text.InputFilter;
+import android.text.InputType;
 import android.view.KeyEvent;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
@@ -11,6 +13,21 @@ import android.widget.EditText;
 final class DraftEditText extends EditText {
     DraftEditText(Context context) {
         super(context, null, 0);
+        setSingleLine(true);
+        setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_AUTO_CORRECT);
+        setImeOptions(EditorInfo.IME_ACTION_SEND | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+        setImportantForAutofill(IMPORTANT_FOR_AUTOFILL_NO);
+        // A clipboard suggestion may contain several lines, even in a single-line
+        // editor. Only the explicit Send action should create a shell return.
+        setFilters(new InputFilter[] { (source, start, end, dest, dstart, dend) -> {
+            for (int i = start; i < end; i++) {
+                if (source.charAt(i) == '\n' || source.charAt(i) == '\r') {
+                    return source.subSequence(start, end).toString()
+                            .replace("\r\n", " ").replace('\r', ' ').replace('\n', ' ');
+                }
+            }
+            return null;
+        } });
     }
 
     boolean handleDelete(KeyEvent event) {

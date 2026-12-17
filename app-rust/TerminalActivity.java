@@ -17,8 +17,6 @@ import android.os.Looper;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.text.Editable;
-import android.text.InputFilter;
-import android.text.InputType;
 import android.text.TextWatcher;
 import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
@@ -67,21 +65,6 @@ public final class TerminalActivity extends GpuiInputActivity {
         DraftEditText editor = new DraftEditText(this);
         editor.setAlpha(0f);
         editor.setPadding(0, 0, 0, 0);
-        editor.setSingleLine(true);
-        editor.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_AUTO_CORRECT);
-        editor.setImeOptions(EditorInfo.IME_ACTION_SEND | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
-        editor.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
-        // A clipboard suggestion may contain several lines, even in a single-line
-        // editor. Only the explicit Send action should create a shell return.
-        editor.setFilters(new InputFilter[] { (source, start, end, dest, dstart, dend) -> {
-            for (int i = start; i < end; i++) {
-                if (source.charAt(i) == '\n' || source.charAt(i) == '\r') {
-                    return source.subSequence(start, end).toString()
-                            .replace("\r\n", " ").replace('\r', ' ').replace('\n', ' ');
-                }
-            }
-            return null;
-        } });
         editor.addTextChangedListener(new TextWatcher() {
             public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             public void onTextChanged(CharSequence s, int start, int before, int count) {}
@@ -217,7 +200,7 @@ public final class TerminalActivity extends GpuiInputActivity {
         }
     }
 
-    private static boolean isModifierKey(int code) {
+    static boolean isModifierKey(int code) {
         switch (code) {
             case KeyEvent.KEYCODE_CTRL_LEFT:
             case KeyEvent.KEYCODE_CTRL_RIGHT:
@@ -237,7 +220,7 @@ public final class TerminalActivity extends GpuiInputActivity {
         }
     }
 
-    private static boolean isSpecialHardwareKey(int code) {
+    static boolean isSpecialHardwareKey(int code) {
         if (code >= KeyEvent.KEYCODE_F1 && code <= KeyEvent.KEYCODE_F12) {
             return true;
         }
