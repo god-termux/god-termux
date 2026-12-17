@@ -19,6 +19,6 @@ if not shutil.which('cargo'):
     print('SKIP: нет cargo')
     sys.exit(77)
 os.chdir(app)
-os.environ.update(CARGO_TARGET_DIR=str(cache), RUSTC_WRAPPER='')
+os.environ['CARGO_TARGET_DIR'] = str(cache)
 os.execvp('cargo', ['cargo', 'test', '-j3', '--locked', '--offline', '--release', '--lib',
                     '--config', f'paths=["{renderer}"]'])
