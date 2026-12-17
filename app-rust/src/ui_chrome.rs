@@ -880,7 +880,8 @@ pub fn render_toolbar(
         })
         .child(page_view)
         .when(props.has_selection, |el| {
-            el.child(render_selection_bar(theme, px(12.0), on_cmd))
+            // Полоса высотой ~34dp: поднята целиком над строкой переключения страниц.
+            el.child(render_selection_bar(theme, px(40.0), on_cmd))
         })
         .into_any_element()
 }
@@ -902,8 +903,7 @@ fn render_toolbar_nav(
 
     let cmd_prev = on_cmd.clone();
     let cmd_next = on_cmd.clone();
-    let cmd_menu = on_cmd.clone();
-    let cmd_hide_nav = on_cmd;
+    let cmd_menu = on_cmd;
 
     let left_btn = div()
         .id("toolbar-nav-left")
@@ -986,26 +986,6 @@ fn render_toolbar_nav(
                     cmd_menu(UiCommand::OpenContextMenu, window, cx);
                 })
                 .child("Меню"),
-        )
-        .child(
-            div()
-                .id("toolbar-nav-toggle")
-                .h(px(24.0))
-                .px(px(8.0))
-                .rounded(px(8.0))
-                .bg(theme.surface2)
-                .flex()
-                .items_center()
-                .justify_center()
-                .flex_shrink_0()
-                .text_size(px(11.0))
-                .text_color(theme.text2)
-                .active(|s| s.opacity(0.72))
-                .on_click(move |_, window, cx| {
-                    cx.stop_propagation();
-                    cmd_hide_nav(UiCommand::ToggleToolbarNav, window, cx);
-                })
-                .child("Скрыть"),
         );
 
     div()

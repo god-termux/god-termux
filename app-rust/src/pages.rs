@@ -689,6 +689,10 @@ impl Pal {
 }
 
 fn card(p: &Pal) -> gpui::Div {
+    card_toned(p.card, p.line)
+}
+
+fn card_toned(bg: Hsla, line: Hsla) -> gpui::Div {
     // Оформление рисуется плоскими кусками (см. fastcard): так дешевле для GPU, чем один большой скруглённый квад.
     div()
         .relative()
@@ -698,7 +702,7 @@ fn card(p: &Pal) -> gpui::Div {
         .py(px(14.0))
         .flex()
         .flex_col()
-        .child(crate::fastcard::decor(p.card, p.line, 16.0, 1.0))
+        .child(crate::fastcard::decor(bg, line, 16.0, 1.0))
 }
 
 fn label(text: impl Into<SharedString>, size: f32, color: Hsla, bold: bool) -> gpui::Div {
@@ -750,6 +754,7 @@ fn status_row(p: &Pal, r: &StatusRow) -> gpui::Div {
         .child(
             div()
                 .flex_1()
+                .min_w(px(0.0))
                 .flex()
                 .flex_col()
                 .child(label(r.key.clone(), 12.0, p.sub, false))
@@ -799,6 +804,7 @@ fn toggle_row(p: &Pal, id: &'static str, title: &str, sub: &str, on_state: bool,
         .child(
             div()
                 .flex_1()
+                .min_w(px(0.0))
                 .flex()
                 .flex_col()
                 .child(label(title.to_string(), 15.0, p.text, true))
@@ -818,6 +824,7 @@ fn nav_row(p: &Pal, id: &'static str, title: &str, sub: &str, cmd: PageCmd, on: 
         .child(
             div()
                 .flex_1()
+                .min_w(px(0.0))
                 .flex()
                 .flex_col()
                 .child(label(title.to_string(), 15.0, p.text, true))
@@ -842,6 +849,7 @@ fn chip(text: &str, color: Hsla) -> gpui::Div {
 fn switch(id: SharedString, on_state: bool, p: &Pal, cmd: PageCmd, on: PageSink) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
+        .flex_shrink_0()
         .w(px(46.0))
         .h(px(26.0))
         .rounded_full()
@@ -872,6 +880,7 @@ fn mod_card(p: &Pal, m: &ModItem, changed: &HashSet<String>, on: PageSink) -> gp
         .items_center()
         .child(
             div()
+                .flex_shrink_0()
                 .w(px(44.0))
                 .h(px(44.0))
                 .rounded(px(14.0))
@@ -880,11 +889,14 @@ fn mod_card(p: &Pal, m: &ModItem, changed: &HashSet<String>, on: PageSink) -> gp
                 .items_center()
                 .justify_center()
                 .text_size(px(20.0))
+                .font_weight(FontWeight::BOLD)
+                .text_color(p.accent)
                 .child(m.icon.clone()),
         )
         .child(
             div()
                 .flex_1()
+                .min_w(px(0.0))
                 .flex()
                 .flex_col()
                 .px(px(12.0))
@@ -998,15 +1010,14 @@ pub fn render_page(
                 );
             if !d.changed.is_empty() {
                 col = col.child(
-                    card(&p)
-                        .bg(p.warn.opacity(0.13))
-                        .border_color(p.warn.opacity(0.4))
+                    card_toned(p.warn.opacity(0.13), p.warn.opacity(0.4))
                         .child(label("Есть изменения", 15.0, p.warn, true))
                         .child(label("Они вступят в силу после перезапуска Termux.", 13.0, p.text, false)),
                 );
             }
             col = col.child(label("ВСТРОЕННЫЕ", 12.0, p.sub, true).pt(px(22.0)).pl(px(4.0)));
-            for m in d.mods.iter().filter(|m| m.builtin) {
+            // modsmgr — это сама эта страница: карточка открывала бы себя же.
+            for m in d.mods.iter().filter(|m| m.builtin && m.name != "modsmgr") {
                 col = col.child(mod_card(&p, m, &d.changed, on.clone()));
             }
             col = col.child(label("СВОИ МОДЫ", 12.0, p.sub, true).pt(px(22.0)).pl(px(4.0)));
@@ -1018,7 +1029,6 @@ pub fn render_page(
                 col = col.child(
                     card(&p)
                         .items_center()
-                        .child(label("Нет модов", 13.0, p.sub, false))
                         .child(label("Своих модов пока нет", 15.0, p.text, true))
                         .child(label(
                             "Положите папку с модом (mod.json, classes.dex, lib/) в ~/.termux/mods и перезапустите Termux.",
