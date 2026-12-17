@@ -9,7 +9,7 @@ java_src=target/mobile/src/android/java/dev/gpui/mobile
 sed -e 's/private static native void nativeIme(long session, int kind, String text, int start, int end);/private void nativeIme(long session, int kind, String text, int start, int end) { if(kind==1) TerminalActivity.commit(text); else if(kind==2 || kind==3) for(int i=0;i<start;i++) TerminalActivity.commit(String.valueOf((char)127)); }/' \
     -e 's/int type = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE;/int type = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;/' \
     "$java_src/GpuiInputActivity.java" >target/GpuiInputActivity.java
-javac -classpath "$sdk" -d target/classes target/gen/dev/godtermux/rust/R.java target/GpuiInputActivity.java "$java_src/GpuiPlatformView.java" TerminalActivity.java TerminalService.java
+javac -classpath "$sdk" -d target/classes target/gen/dev/godtermux/rust/R.java target/GpuiInputActivity.java "$java_src/GpuiPlatformView.java" DraftEditText.java TerminalActivity.java TerminalService.java
 d8 --min-api 28 --lib "$sdk" --output target/dex target/classes/dev/gpui/mobile/*.class target/classes/dev/godtermux/rust/*.class
 cp target/dex/classes.dex target/
 if [[ ${1:-} == --java-only ]]; then exit 0; fi

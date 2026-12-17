@@ -28,7 +28,6 @@ import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
-import android.widget.EditText;
 import android.widget.Toast;
 
 import java.util.HashSet;
@@ -43,7 +42,7 @@ public final class TerminalActivity extends GpuiInputActivity {
     private static native void nativeOnInsets(int topPx, int bottomPx, int imeBottomPx);
     private static native void nativeCommitText(String text, int kind);
     private static final int DIRECT = 0, DRAFT = 1, SEND_DRAFT = 2;
-    private EditText draftEditor;
+    private DraftEditText draftEditor;
     private boolean editingDraft;
     private boolean syncingDraft;
     private static native boolean nativeHardwareKey(int keyCode, int unicodeChar, boolean ctrl, boolean alt, boolean shift);
@@ -64,8 +63,8 @@ public final class TerminalActivity extends GpuiInputActivity {
 
     // The terminal proxy discards committed text. Use an ordinary Android editor
     // here so the IME can query and replace the whole composing word and its context.
-    private EditText createDraftEditor() {
-        EditText editor = new EditText(this);
+    private DraftEditText createDraftEditor() {
+        DraftEditText editor = new DraftEditText(this);
         editor.setAlpha(0f);
         editor.setPadding(0, 0, 0, 0);
         editor.setSingleLine(true);
@@ -266,6 +265,7 @@ public final class TerminalActivity extends GpuiInputActivity {
         int code = e.getKeyCode();
         if (editingDraft && draftEditor != null && draftEditor.hasFocus()
                 && !(e.isCtrlPressed() && e.isAltPressed())) {
+            if (draftEditor.handleDelete(e)) return true;
             return super.dispatchKeyEvent(e);
         }
         if (code == KeyEvent.KEYCODE_VOLUME_UP

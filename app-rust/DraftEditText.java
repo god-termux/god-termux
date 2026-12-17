@@ -1,0 +1,36 @@
+package dev.gpui.mobile;
+
+import android.content.Context;
+import android.view.KeyEvent;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputConnection;
+import android.view.inputmethod.InputConnectionWrapper;
+import android.widget.EditText;
+
+/** Backing editor for the draft painted by GPUI. */
+final class DraftEditText extends EditText {
+    DraftEditText(Context context) {
+        super(context, null, 0);
+    }
+
+    boolean handleDelete(KeyEvent event) {
+        int code = event.getKeyCode();
+        if (code != KeyEvent.KEYCODE_DEL && code != KeyEvent.KEYCODE_FORWARD_DEL) return false;
+        // Keep selection, composing spans and the TextWatcher on the same edit path.
+        // Consume both halves even at the boundary so DEL never falls through to GPUI.
+        dispatchKeyEvent(event);
+        return true;
+    }
+
+    @Override public InputConnection onCreateInputConnection(EditorInfo info) {
+        InputConnection target = super.onCreateInputConnection(info);
+        if (target == null) return null;
+        return new InputConnectionWrapper(target, false) {
+            @Override public boolean sendKeyEvent(KeyEvent event) {
+                // The default implementation posts to the window, where NativeActivity
+                // can delete from the Rust preview without changing the Android text.
+                return handleDelete(event) || super.sendKeyEvent(event);
+            }
+        };
+    }
+}
