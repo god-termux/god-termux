@@ -115,7 +115,7 @@ pub fn spawn_session(
         }
     }
 
-    resize(master_fd, rows.max(2), cols.max(8));
+    resize(master_fd, rows.max(2), cols.max(2));
 
     let login = Path::new(TERMUX_PREFIX).join("bin/login");
     let has_termux = login.exists() && Path::new(TERMUX_HOME).is_dir();

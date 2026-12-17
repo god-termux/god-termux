@@ -4,7 +4,11 @@ use gpui::{
     point, AnyWindowHandle, NoopTextSystem, PlatformInput, TouchEvent, TouchId, TouchPhase::*,
 };
 
-fn test_core(sessions: SessionManager, panes: PaneManager, bounds: Arc<Mutex<SplitRect>>) -> Shared {
+fn test_core(
+    sessions: SessionManager,
+    panes: PaneManager,
+    bounds: Arc<Mutex<SplitRect>>,
+) -> Shared {
     Arc::new(Mutex::new(Core {
         sessions,
         panes: Some(panes),
@@ -37,7 +41,15 @@ fn keyboard_suggestions_replace_the_draft_and_submit_once() {
     let mut root = Root::new(shared.clone());
     root.page = ToolbarPage::TextInput;
     root.sync_route();
-    for word in ["п", "пр", "при", "привет", "привет ", "привет м", "привет мир"] {
+    for word in [
+        "п",
+        "пр",
+        "при",
+        "привет",
+        "привет ",
+        "привет м",
+        "привет мир",
+    ] {
         lock(&shared).ime_event(ImeEvent::Draft(word.into()));
         assert_eq!(root.props().text_input_buffer, word);
     }
@@ -59,6 +71,116 @@ fn keyboard_suggestions_replace_the_draft_and_submit_once() {
     lock(&shared).ime_event(ImeEvent::Draft(String::new()));
     assert!(root.props().text_input_buffer.is_empty());
     assert!(rx.try_recv().is_err());
+}
+
+fn check_selection_edges(root: &gpui::Entity<Root>, w: &mut Window, cx: &mut App) {
+    let core = root.read(cx).core.clone();
+    let (x, y, cw, ch) = {
+        let cache = root.read(cx).pane_caches[&0].lock().unwrap();
+        (cache.origin_x, cache.origin_y, cache.cw, cache.ch)
+    };
+    let (rows, cols) = lock(&core)
+        .sessions
+        .active()
+        .unwrap()
+        .parser
+        .screen()
+        .size();
+    let right = x + f32::from(cols) * cw;
+    let bottom = y + f32::from(rows) * ch;
+    lock(&core)
+        .sessions
+        .active_mut()
+        .unwrap()
+        .feed(&b"abcd\r\n".repeat(usize::from(rows) + 20));
+    w.refresh();
+    w.draw(cx).clear(cx);
+    let long_press = |phase, px_x, px_y, w: &mut Window, cx: &mut App| {
+        w.dispatch_event(
+            PlatformInput::LongPress(gpui::LongPressEvent {
+                phase,
+                start_position: point(px(x + 1.), px(y + 2.5 * ch)),
+                position: point(px(px_x), px(px_y)),
+            }),
+            cx,
+        );
+        w.draw(cx).clear(cx);
+    };
+    long_press(Started, x + 1., y + 2.5 * ch, w, cx);
+    assert_eq!(
+        lock(&core).sessions.active_mut().unwrap().selected_text(),
+        "abcd"
+    );
+    long_press(Moved, x - 20., y - 5., w, cx);
+    root.update(cx, |r, _| {
+        assert!(r.step_selection_scroll());
+        assert!(r.step_selection_scroll());
+    });
+    w.draw(cx).clear(cx);
+    assert_eq!(
+        lock(&core)
+            .sessions
+            .active_mut()
+            .unwrap()
+            .selected_text()
+            .lines()
+            .count(),
+        5
+    );
+    long_press(Ended, x - 20., y - 5., w, cx);
+    assert!(root.read(cx).selection_scroll.is_none());
+
+    let touch = |phase, tx, ty, w: &mut Window, cx: &mut App| {
+        w.dispatch_event(
+            PlatformInput::Touch(TouchEvent {
+                id: TouchId(7),
+                phase,
+                position: point(px(tx), px(ty)),
+                predicted_position: None,
+                force: None,
+            }),
+            cx,
+        );
+        w.draw(cx).clear(cx);
+    };
+    let grip =
+        |idx, start| renderer::selection_handle_geometry(x, y, rows, cols, cw, ch, idx, start);
+    let (_, _, hx, hy) = grip(0, true);
+    touch(Started, hx, hy, w, cx);
+    touch(Moved, x - 16., y - 2., w, cx);
+    root.update(cx, |r, _| assert!(r.step_selection_scroll()));
+    touch(Cancelled, x - 16., y - 2., w, cx);
+    assert!(root.read(cx).selection_scroll.is_none());
+    let (_, _, hx, hy) = grip(5 * usize::from(cols) + 3, false);
+    touch(Started, hx, hy, w, cx);
+    touch(Moved, right + 30., bottom + 5., w, cx);
+    root.update(cx, |r, _| {
+        assert_eq!(
+            r.selection_scroll.as_ref().unwrap().0.idx,
+            usize::from(rows) * usize::from(cols) - 1
+        );
+        assert!(r.step_selection_scroll());
+    });
+    touch(Moved, right + 30., bottom - ch * 4., w, cx);
+    assert!(root.read(cx).selection_scroll.is_none());
+    touch(Ended, right + 30., bottom - ch * 4., w, cx);
+    {
+        let mut c = lock(&core);
+        assert_eq!(c.sessions.get(1).unwrap().parser.screen().scrollback(), 0);
+        let s = c.sessions.active_mut().unwrap();
+        assert_eq!(s.parser.screen().scrollback(), 2);
+        assert!(s.selected_text().contains("abcd\nabcd"));
+        s.selection = None;
+        s.scroll_lines(-100.);
+    }
+    w.refresh();
+    w.draw(cx).clear(cx);
+    touch(Started, x + 2., y + ch, w, cx);
+    touch(Moved, x + 92., y + ch, w, cx);
+    touch(Ended, x + 92., y + ch, w, cx);
+    assert!(root.read(cx).drawer_open);
+    root.update(cx, |r, cx| r.handle(UiCommand::CloseDrawer, cx));
+    w.draw(cx).clear(cx);
 }
 
 #[test]
@@ -106,6 +228,12 @@ fn split_touch_survives_redraw_and_cancel() {
                 let initial = grid();
                 // Change the available height and check the PTY grid in the same frame.
                 let root = view.downcast::<Root>().ok().unwrap();
+                assert!(root.read(cx).props().toolbar_nav_visible);
+                root.update(cx, |r, cx| {
+                    r.handle(UiCommand::ToggleToolbarNav, cx);
+                    assert!(!r.props().toolbar_nav_visible);
+                    r.handle(UiCommand::ToggleToolbarNav, cx);
+                });
                 // Both terminal grids must fit within their own borders and scrollbar gutters.
                 for panel in lock(&core).panes.as_ref().unwrap().layout(b).0 {
                     let cache = root.read(cx).pane_caches[&panel.pane_id].lock().unwrap();
@@ -194,6 +322,7 @@ fn split_touch_survives_redraw_and_cancel() {
                     r.handle(UiCommand::SetToolbarPage(ToolbarPage::ExtraKeys), cx);
                 });
                 w.draw(cx).clear(cx);
+                check_selection_edges(&root, w, cx);
                 let mut touch = |phase, x, y| {
                     w.dispatch_event(
                         PlatformInput::Touch(TouchEvent {

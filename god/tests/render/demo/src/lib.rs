@@ -442,6 +442,7 @@ struct Root {
     pane_targets: HashMap<u32, Arc<Mutex<Option<SessionSnapshotTarget>>>>,
     split_bounds: Arc<Mutex<SplitRect>>,
     pane_drag: Option<PaneDragState>,
+    selection_scroll: Option<(renderer::SelectionScroll, gpui::Task<()>)>,
     divider_preview: Option<(Vec<bool>, f32)>,
     show_pane_titles: bool,
     drawer_open: bool,
@@ -489,12 +490,13 @@ impl Root {
             pane_targets: HashMap::new(),
             split_bounds,
             pane_drag: None,
+            selection_scroll: None,
             divider_preview: None,
             show_pane_titles: true,
             drawer_open: false,
             drawer_drag: None,
             toolbar_visible: true,
-            nav_visible: false,
+            nav_visible: true,
             page: ToolbarPage::ExtraKeys,
             modal: ModalState::None,
             dark: true,
@@ -560,6 +562,60 @@ impl Root {
             .unwrap_or((24, 80))
     }
 
+    fn step_selection_scroll(&mut self) -> bool {
+        let Some((edge, _)) = &self.selection_scroll else {
+            return false;
+        };
+        if self.drawer_open || !matches!(self.modal, ModalState::None) {
+            return false;
+        }
+        let mut c = lock(&self.core);
+        if c.pages.kind.is_some()
+            || c.panes
+                .as_ref()
+                .is_some_and(|p| p.focused_id() != edge.pane_id)
+        {
+            return false;
+        }
+        c.sessions
+            .active_mut()
+            .is_some_and(|s| s.id == edge.session_id && s.scroll_selection(edge.step, edge.idx))
+    }
+
+    fn set_selection_scroll(
+        &mut self,
+        edge: Option<renderer::SelectionScroll>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(edge) = edge else {
+            self.selection_scroll = None;
+            return;
+        };
+        if let Some((current, _)) = &mut self.selection_scroll {
+            *current = edge;
+            return;
+        }
+        // Only run a timer while the finger is at an edge. Dropping the task
+        // cancels a pending tick on release, cancellation or movement back inside.
+        let task = cx.spawn(async move |weak, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(65))
+                .await;
+            let keep = weak.update(cx, |root: &mut Root, cx| {
+                if !root.step_selection_scroll() {
+                    root.selection_scroll = None;
+                    return false;
+                }
+                cx.notify();
+                true
+            });
+            if !matches!(keep, Ok(true)) {
+                break;
+            }
+        });
+        self.selection_scroll = Some((edge, task));
+    }
+
     fn canvas_action(&mut self, action: CanvasAction, cx: &mut Context<Self>) {
     let _p = prof::scope("ui.canvas_act");
         self.input_at.get_or_insert_with(Instant::now);
@@ -573,6 +629,7 @@ impl Root {
                 self.drawer_drag = None;
             }
             CanvasAction::StepFontSize(d) => self.change_font(d),
+            CanvasAction::SelectionScroll(edge) => self.set_selection_scroll(edge, cx),
             CanvasAction::Repaint => {}
             CanvasAction::RadialStart(x, y) => {
                 let labels: Vec<String> = lock(&self.core)
@@ -959,7 +1016,7 @@ impl Root {
             }
             UiCommand::SelectAll => {
                 if let Some(s) = lock(&self.core).sessions.active_mut() {
-                    let _ = s.select_all_visible();
+                    s.select_all();
                 }
                 self.modal = ModalState::None;
             }
@@ -1007,7 +1064,7 @@ impl Root {
             UiCommand::ShareSelection => {
                 let text = lock(&self.core)
                     .sessions
-                    .active()
+                    .active_mut()
                     .map(|s| s.selected_text())
                     .unwrap_or_default();
                 if !text.is_empty() {
@@ -1521,7 +1578,7 @@ impl Render for Root {
                             })
                             .child(render_toolbar(&props, &theme, on_cmd.clone())),
                     )
-                    .when(!props.drawer_open, |d| {
+                    .when(!props.drawer_open && !props.has_selection, |d| {
                         d.child(render_drawer_handle(&theme, on_cmd.clone()))
                     })
                     .child(render_drawer(

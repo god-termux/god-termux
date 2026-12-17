@@ -95,8 +95,9 @@ pub struct Session {
     pub writer_tx: Option<Sender<Vec<u8>>>,
     pub running: bool,
     pub exit_code: Option<i32>,
+    /// Inclusive cell indices from the first retained scrollback row, not the viewport.
     pub selection: Option<(usize, usize)>,
-    pub selection_anchor: (usize, usize),
+    selection_anchor: (usize, usize),
     scroll_accum: f32,
 }
 
@@ -105,7 +106,7 @@ impl Session {
     pub fn new(id: u64, rows: u16, cols: u16, scrollback_limit: usize) -> Self {
         let parser = vt100::Parser::new_with_callbacks(
             rows.max(2),
-            cols.max(8),
+            cols.max(2),
             scrollback_limit,
             VtCallbacks::default(),
         );
@@ -166,7 +167,11 @@ impl Session {
         if bytes.is_empty() {
             return (false, None);
         }
+        let alternate = self.parser.screen().alternate_screen();
         self.parser.process(bytes);
+        if alternate != self.parser.screen().alternate_screen() {
+            self.selection = None;
+        }
         self.raw_log.extend_from_slice(bytes);
         if self.raw_log.len() > MAX_RAW_LOG_BYTES {
             let mut cut = self.raw_log.len() - MAX_RAW_LOG_BYTES / 2;
@@ -236,6 +241,7 @@ impl Session {
         if self.scrollback_limit == limit {
             return;
         }
+        self.selection = None;
         self.scrollback_limit = limit;
         if !self.parser.screen().alternate_screen() {
             let (rows, cols) = self.parser.screen().size();
@@ -335,17 +341,22 @@ impl Session {
             return false;
         }
         self.scroll_accum -= step as f32;
+        self.scroll_rows(step)
+    }
+
+    fn scroll_rows(&mut self, step: i32) -> bool {
         let screen = self.parser.screen_mut();
         let prev = screen.scrollback();
-        let next = (prev as i32 + step).max(0) as usize;
-        screen.set_scrollback(next);
-        let actual = screen.scrollback();
-        if actual != prev {
-            self.selection = None;
-            true
-        } else {
-            false
+        screen.set_scrollback(prev.saturating_add_signed(step as isize));
+        screen.scrollback() != prev
+    }
+
+    pub fn scroll_selection(&mut self, step: i32, idx: usize) -> bool {
+        if self.selection.is_none() || !self.scroll_rows(step) {
+            return false;
         }
+        self.extend_selection_to(idx);
+        true
     }
 
     /// Возвращает текущую и максимальную доступную глубину прокрутки `(current_offset, max_offset)`.
@@ -358,34 +369,52 @@ impl Session {
         (current, max_scroll)
     }
 
-    /// Возвращает текст текущего выделения.
-    pub fn selected_text(&self) -> String {
-        let Some((a, b)) = self.selection else {
-            return String::new();
-        };
-        let screen = self.parser.screen();
-        let (rows, cols) = screen.size();
-        let c = cols.max(1) as usize;
-        let max_idx = (rows as usize * c).saturating_sub(1);
-        let a = a.min(max_idx);
-        let b = b.min(max_idx).max(a);
-        screen.contents_between(
-            (a / c) as u16,
-            (a % c) as u16,
-            (b / c) as u16,
-            (b % c + 1) as u16,
-        )
+    pub fn viewport_start(&mut self) -> usize {
+        let (offset, history) = self.scrollback_metrics();
+        (history - offset) * usize::from(self.parser.screen().size().1)
     }
 
-    /// Выделяет весь видимый экран и возвращает выделенный текст.
-    pub fn select_all_visible(&mut self) -> String {
-        let (rows, cols) = self.parser.screen().size();
-        let total = rows as usize * cols as usize;
-        if total > 0 {
-            self.selection_anchor = (0, total - 1);
-            self.selection = Some((0, total - 1));
+    /// Read the range in screen-sized chunks, restoring the user's scroll position.
+    pub fn selected_text(&mut self) -> String {
+        let Some((start, end)) = self.selection else {
+            return String::new();
+        };
+        let (saved, history) = self.scrollback_metrics();
+        let screen = self.parser.screen_mut();
+        let (rows, cols) = screen.size();
+        let width = usize::from(cols);
+        let end = end.min((history + usize::from(rows)) * width - 1);
+        let mut row = start / width;
+        let mut col = (start % width) as u16;
+        let mut text = String::new();
+        while row <= end / width {
+            let top = row.min(history);
+            screen.set_scrollback(history - top);
+            let last = (end / width).min(top + usize::from(rows) - 1);
+            let final_row = last == end / width;
+            let last_col = if final_row {
+                (end % width + 1) as u16
+            } else {
+                cols
+            };
+            let bottom = (last - top) as u16;
+            text.push_str(&screen.contents_between((row - top) as u16, col, bottom, last_col));
+            if !final_row && !screen.row_wrapped(bottom) {
+                text.push('\n');
+            }
+            row = last + 1;
+            col = 0;
         }
-        self.selected_text()
+        screen.set_scrollback(saved);
+        text
+    }
+
+    pub fn select_all(&mut self) {
+        let (_, history) = self.scrollback_metrics();
+        let (rows, cols) = self.parser.screen().size();
+        let total = (history + usize::from(rows)) * usize::from(cols);
+        self.selection_anchor = (0, total.saturating_sub(1));
+        self.selection = Some(self.selection_anchor);
     }
 
     /// Находит границы непробельного слова вокруг индекса ячейки `idx` (с учётом переноса строк).
@@ -432,20 +461,57 @@ impl Session {
     }
 
     /// Начинает выделение слова по долгому нажатию или двойному тапу.
-    pub fn select_word_at(&mut self, idx: usize) -> String {
-        let bounds = self.word_bounds_at(idx);
-        self.selection_anchor = bounds;
-        self.selection = Some(bounds);
-        self.selected_text()
+    pub fn select_word_at(&mut self, idx: usize) {
+        let (a, b) = self.word_bounds_at(idx);
+        let (saved, history) = self.scrollback_metrics();
+        let (rows, cols) = self.parser.screen().size();
+        let width = usize::from(cols);
+        let page = usize::from(rows) * width;
+        let stride = usize::from(rows) - 1;
+        let base = (history - saved) * width;
+        let (mut first, mut last) = (base + a, base + b);
+        // Overlap one row so word_bounds_at can check the wrap flag and
+        // whitespace at the seam, including a word longer than a whole pane.
+        let mut top = history - saved;
+        while top > 0 && first == top * width {
+            top = top.saturating_sub(stride);
+            self.parser.screen_mut().set_scrollback(history - top);
+            let prev = self.word_bounds_at(first - top * width).0;
+            first = first.min(top * width + prev);
+        }
+        top = history - saved;
+        while top < history && last + 1 == top * width + page {
+            top = (top + stride).min(history);
+            self.parser.screen_mut().set_scrollback(history - top);
+            let next = self.word_bounds_at(last - top * width).1;
+            last = last.max(top * width + next);
+        }
+        self.parser.screen_mut().set_scrollback(saved);
+        self.selection_anchor = (first, last);
+        self.selection = Some(self.selection_anchor);
     }
 
-    /// Обновляет выделение при ведении пальца после долгого нажатия (без отрыва пальца).
+    /// Keep the opposite endpoint fixed, even when the moving end crosses it.
+    pub fn grab_selection_handle(&mut self, start: bool) {
+        if let Some((a, b)) = self.selection {
+            let fixed = if start { b } else { a };
+            self.selection_anchor = (fixed, fixed);
+        }
+    }
+
     pub fn extend_selection_to(&mut self, idx: usize) {
         let (rows, cols) = self.parser.screen().size();
-        let limit = (rows as usize * cols as usize).saturating_sub(1);
-        let idx = idx.min(limit);
+        let width = usize::from(cols);
+        let idx = idx.min(usize::from(rows) * width - 1);
+        let base = self.viewport_start();
+        let cell = self
+            .parser
+            .screen()
+            .cell((idx / width) as u16, (idx % width) as u16);
+        let first = idx.saturating_sub(usize::from(cell.is_some_and(|c| c.is_wide_continuation())));
+        let last = idx + usize::from(cell.is_some_and(|c| c.is_wide()));
         let (a, b) = self.selection_anchor;
-        self.selection = Some((a.min(idx), b.max(idx)));
+        self.selection = Some((a.min(base + first), b.max(base + last)));
     }
 
     /// Проверяет, находится ли под ячейкой `idx` кликабельная `http(s)://` ссылка.
@@ -836,6 +902,62 @@ fn decode_base64(input: &[u8]) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_press_follows_a_wrapped_word_past_both_edges() {
+        let mut s = Session::new(1, 2, 5, 50);
+        s.feed(b"left abcdefghijklmnopqrstuvwxyz end");
+        assert!(s.scroll_lines(2.));
+        s.select_word_at(3);
+        assert_eq!(s.selected_text(), "abcdefghijklmnopqrstuvwxyz");
+        assert_eq!(s.parser.screen().scrollback(), 2);
+    }
+
+    #[test]
+    fn copy_across_viewports_preserves_wraps_and_scroll_position() {
+        let mut s = Session::new(1, 2, 5, 100);
+        s.feed("start\r\nabcdefghijklm\r\n\r\nконец".as_bytes());
+        let (_, history) = s.scrollback_metrics();
+        assert_eq!(history, 4);
+        s.select_word_at(5);
+        assert_eq!(s.selected_text(), "конец");
+        s.grab_selection_handle(true);
+        assert!(s.scroll_selection(2, 0));
+        assert_eq!(s.selected_text(), "fghijklm\n\nконец");
+        assert!(s.scroll_selection(50, 1));
+        assert!(!s.scroll_selection(1, 1));
+        assert_eq!(s.selected_text(), "tart\nabcdefghijklm\n\nконец");
+        assert_eq!(s.parser.screen().scrollback(), history);
+        assert!(s.scroll_lines(-2.));
+        assert_eq!(s.selected_text(), "tart\nabcdefghijklm\n\nконец");
+        assert_eq!(s.parser.screen().scrollback(), 2);
+        s.select_all();
+        assert_eq!(s.selected_text(), "start\nabcdefghijklm\n\nконец");
+        assert_eq!(s.parser.screen().scrollback(), 2);
+        s.send_bytes(b"z");
+        assert!(s.selection.is_none());
+        assert!(!s.scroll_selection(1, 0));
+    }
+
+    #[test]
+    fn extend_down_through_history_and_cross_the_fixed_end() {
+        let mut s = Session::new(1, 2, 6, 100);
+        s.feed("zero\r\none\r\ntwo\r\n界three".as_bytes());
+        assert!(s.scroll_lines(100.));
+        s.select_word_at(6);
+        assert!(s.scroll_selection(-1, 8));
+        assert_eq!(s.selected_text(), "one\ntwo");
+        s.grab_selection_handle(false);
+        assert!(s.scroll_selection(-1, 6));
+        assert_eq!(s.selected_text(), "one\ntwo\n界");
+        assert!(s.scroll_selection(-1, 6));
+        assert_eq!(s.selected_text(), "one\ntwo\n界three");
+        assert!(!s.scroll_selection(-1, 6));
+        assert!(s.scroll_selection(99, 2));
+        assert_eq!(s.selected_text(), "ro\no");
+        s.resize(3, 7);
+        assert!(s.selection.is_none());
+    }
 
     #[test]
     fn osc_title_bell_decscusr_and_osc52_work_and_suppress_on_resize_replay() {

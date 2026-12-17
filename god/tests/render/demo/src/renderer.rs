@@ -46,6 +46,7 @@ pub enum CanvasAction {
     SetDrawerOpen(bool),
     StepFontSize(f32),
     Repaint,
+    SelectionScroll(Option<SelectionScroll>),
     /// Третий тап с удержанием: показать радиальное меню макросов в точке.
     RadialStart(f32, f32),
     RadialMove(f32, f32),
@@ -55,20 +56,13 @@ pub enum CanvasAction {
     FocusPane(u32),
 }
 
-/// Внутреннее состояние активного drag-жеста на холсте терминала.
+/// Index is local to the viewport. After each tick the same cell points to a new line.
 #[derive(Clone, Copy, Debug)]
-enum ActiveCanvasDrag {
-    None,
-    SelectionHandle {
-        /// `1` — левая/начальная ручка, `2` — правая/конечная ручка.
-        which_end: u8,
-        grab_dx: f32,
-        grab_dy: f32,
-    },
-    DrawerEdge {
-        max_travel: f32,
-        last_offset: f32,
-    },
+pub struct SelectionScroll {
+    pub pane_id: u32,
+    pub session_id: u64,
+    pub step: i32,
+    pub idx: usize,
 }
 
 /// Кэш метрик моноширинной ячейки и состояния мультитач-жестов холста.
@@ -81,7 +75,9 @@ pub struct RendererCache {
     pub ch: f32,
     pub origin_x: f32,
     pub origin_y: f32,
-    drag: ActiveCanvasDrag,
+    selection_grab: Option<(f32, f32)>,
+    selecting_word: bool,
+    drawer_offset: Option<f32>,
     pinch_scale: f32,
     mouse_down_reported: bool,
     /// Момент третьего тапа и его позиция: следом долгое нажатие откроет радиальное меню.
@@ -100,7 +96,9 @@ impl Default for RendererCache {
             ch: 19.0,
             origin_x: 0.0,
             origin_y: 0.0,
-            drag: ActiveCanvasDrag::None,
+            selection_grab: None,
+            selecting_word: false,
+            drawer_offset: None,
             pinch_scale: 1.0,
             mouse_down_reported: false,
             radial_arm: None,
@@ -350,6 +348,7 @@ fn paint_session_grid(
     let show_cursor = scroll_off == 0 && !screen.hide_cursor() && input.cursor_blink_on;
     let default_bg = input.palette.bg;
     let selection = session.selection;
+    let base = (max_scroll - scroll_off) * usize::from(cols);
 
     let rect = |x: f32, y: f32, w: f32, h: f32| Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
 
@@ -365,7 +364,7 @@ fn paint_session_grid(
 
         for c in 0..cols {
             let cell_bg = if let Some(cell) = screen.cell(r, c) {
-                let idx = r as usize * cols as usize + c as usize;
+                let idx = base + r as usize * cols as usize + c as usize;
                 let (_, bg) = resolve_cell_colors(
                     cell,
                     &input.palette,
@@ -407,7 +406,11 @@ fn paint_session_grid(
     if let Some((a, b)) = selection.filter(|_| input.focused) {
         let handle_ink = input.theme.accent.opacity(0.50);
         let ring_ink = input.theme.accent.opacity(0.80);
-        for (idx, is_start) in [(a, true), (b, false)] {
+        for (absolute, is_start) in [(a, true), (b, false)] {
+            let Some(idx) = absolute.checked_sub(base) else { continue };
+            if idx >= usize::from(rows) * usize::from(cols) {
+                continue;
+            }
             let (stem_x, stem_y, hx, hy) =
                 selection_handle_geometry(origin_x, origin_y, rows, cols, cw, ch, idx, is_start);
             let top_y = stem_y.min(hy);
@@ -465,7 +468,7 @@ fn paint_session_grid(
                 continue;
             }
 
-            let idx = r as usize * cols as usize + c as usize;
+            let idx = base + r as usize * cols as usize + c as usize;
             let is_block_cursor = show_cursor
                 && effective_cursor_style == CursorStyle::Block
                 && cursor_pos == (r, c);
@@ -777,6 +780,37 @@ pub fn selection_handle_geometry(
     (stem_x, stem_y, hx, hy)
 }
 
+/// Keep the grip offset in the interior, but let the fingertip itself reach
+/// the first/last cell. A stationary finger at a vertical edge also scrolls.
+fn selection_target(
+    cache: &RendererCache,
+    pos: Point<Pixels>,
+    grab: (f32, f32),
+    rows: u16,
+    cols: u16,
+) -> (usize, i32) {
+    let x = pos.x.as_f32() - cache.origin_x;
+    let y = pos.y.as_f32() - cache.origin_y;
+    let width = f32::from(cols) * cache.cw;
+    let height = f32::from(rows) * cache.ch;
+    let edge = (cache.ch * 0.75).min(height * 0.25);
+    let step = if y <= edge {
+        1 + (-y / 24.).clamp(0., 3.) as i32
+    } else if y >= height - edge {
+        -1 - ((y - height) / 24.).clamp(0., 3.) as i32
+    } else {
+        0
+    };
+    let mut adjusted = pos - point(px(grab.0), px(grab.1));
+    if x <= cache.cw * 0.5 || x >= width - cache.cw * 0.5 {
+        adjusted.x = pos.x;
+    }
+    if step != 0 {
+        adjusted.y = pos.y;
+    }
+    (cache.point_to_cell(adjusted, rows, cols).0, step)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn register_canvas_gestures(
     window: &mut Window,
@@ -792,6 +826,79 @@ fn register_canvas_gestures(
     cache_arc: Arc<Mutex<RendererCache>>,
     on_action: Rc<dyn Fn(CanvasAction, &mut Window, &mut gpui::App)>,
 ) {
+    let move_selection = {
+        let cache = cache_arc.clone();
+        let target = session_arc.clone();
+        let action = on_action.clone();
+        Rc::new(move |pos, grab, window: &mut Window, cx: &mut gpui::App| {
+            let (idx, step) = selection_target(&cache.lock().unwrap(), pos, grab, rows, cols);
+            let mut scroll = None;
+            if let Some(target) = target.lock().unwrap().as_mut() {
+                target.with_active_session(|session| {
+                    if session.selection.is_some() {
+                        session.extend_selection_to(idx);
+                        scroll = (step != 0).then_some(SelectionScroll {
+                            pane_id,
+                            session_id: session.id,
+                            step,
+                            idx,
+                        });
+                    }
+                });
+            }
+            action(CanvasAction::SelectionScroll(scroll), window, cx);
+            cx.stop_propagation();
+        })
+    };
+
+    // Wait for a horizontal pan before opening the drawer. Claiming touch-down
+    // here would prevent long-press selection in the first columns.
+    {
+        let cache = cache_arc.clone();
+        let hitbox = hitbox.clone();
+        let action = on_action.clone();
+        window.on_mouse_event(move |ev: &ScrollEvent, phase, window, cx| {
+            if phase != DispatchPhase::Capture || !focused || ev.source != gpui::ScrollSource::Touch
+            {
+                return;
+            }
+            let ScrollDelta::Pixels(delta) = ev.delta else {
+                return;
+            };
+            let mut state = cache.lock().unwrap();
+            if ev.touch_phase == TouchPhase::Started {
+                state.drawer_offset = None;
+                if !hitbox.is_hovered(window)
+                    || bounds.origin.x > px(32.)
+                    || ev.position.x - bounds.origin.x > px(EDGE_SWIPE_GUTTER_DP)
+                    || delta.x <= delta.y.abs()
+                {
+                    return;
+                }
+                state.drawer_offset = Some(0.);
+            }
+            let Some(offset) = state.drawer_offset else {
+                return;
+            };
+            let offset = (offset + delta.x.as_f32()).clamp(0., DRAWER_SPAN_DP);
+            let ended = matches!(ev.touch_phase, TouchPhase::Ended | TouchPhase::Cancelled);
+            state.drawer_offset = (!ended).then_some(offset);
+            drop(state);
+            if ended {
+                action(
+                    CanvasAction::SetDrawerOpen(
+                        ev.touch_phase == TouchPhase::Ended && offset >= 76.,
+                    ),
+                    window,
+                    cx,
+                );
+            } else {
+                action(CanvasAction::DrawerDrag(Some(offset)), window, cx);
+            }
+            cx.stop_propagation();
+        });
+    }
+
     // Let the first swipe scroll the touched pane, even if it was inactive.
     {
         let hitbox = hitbox.clone();
@@ -865,174 +972,72 @@ fn register_canvas_gestures(
         return;
     }
 
-    // 1. TouchDragEvent: перетаскивание ручек выделения ИЛИ свайп от левого края (открытие шторки).
+    // Capture the grip before the expanded divider target can steal it.
     {
         let hitbox = hitbox.clone();
         let session_arc = session_arc.clone();
-        let cache_arc = cache_arc.clone();
+        let cache = cache_arc.clone();
         let on_action = on_action.clone();
+        let move_selection = move_selection.clone();
         window.on_mouse_event(move |ev: &TouchDragEvent, phase, window, cx| {
-            if phase != DispatchPhase::Bubble {
+            if phase != DispatchPhase::Capture {
                 return;
             }
             match ev.phase {
                 TouchPhase::Started => {
+                    cache.lock().unwrap().selection_grab = None;
                     if !hitbox.is_hovered(window) {
                         return;
                     }
                     let sx = ev.start_position.x.as_f32();
                     let sy = ev.start_position.y.as_f32();
-
-                    // Приоритет 1: захват ручки активного выделения.
-                    let mut grabbed_handle: Option<(u8, f32, f32)> = None;
-                    if let Ok(mut s_guard) = session_arc.lock() {
-                        if let Some(target) = s_guard.as_mut() {
-                            target.with_active_session(|session| {
-                                if let Some((a, b)) = session.selection {
-                                    let ox = bounds.origin.x.as_f32();
-                                    let oy = bounds.origin.y.as_f32();
-                                    let mut best_d2 = HANDLE_HIT_RADIUS_DP * HANDLE_HIT_RADIUS_DP;
-                                    let cols_usize = cols.max(1) as usize;
-                                    for (which, p) in [(1u8, a), (2u8, b)] {
-                                        let (_, _, hx, hy) = selection_handle_geometry(
-                                            ox,
-                                            oy,
-                                            rows,
-                                            cols,
-                                            cw,
-                                            ch,
-                                            p,
-                                            which == 1,
-                                        );
-                                        let d2 = (sx - hx).powi(2) + (sy - hy).powi(2);
-                                        if d2 <= best_d2 {
-                                            best_d2 = d2;
-                                            let cell_cx = ox + (p % cols_usize) as f32 * cw + cw * 0.5;
-                                            let cell_cy = oy + (p / cols_usize) as f32 * ch + ch * 0.5;
-                                            grabbed_handle =
-                                                Some((which, sx - cell_cx, sy - cell_cy));
-                                        }
-                                    }
+                    let ox = bounds.origin.x.as_f32();
+                    let oy = bounds.origin.y.as_f32();
+                    let mut grab = None;
+                    if let Some(target) = session_arc.lock().unwrap().as_mut() {
+                        target.with_active_session(|session| {
+                            let Some((a, b)) = session.selection else {
+                                return;
+                            };
+                            let base = session.viewport_start();
+                            let mut best = HANDLE_HIT_RADIUS_DP * HANDLE_HIT_RADIUS_DP;
+                            let width = usize::from(cols);
+                            for (absolute, start) in [(a, true), (b, false)] {
+                                let Some(p) = absolute.checked_sub(base) else {
+                                    continue;
+                                };
+                                if p >= usize::from(rows) * width {
+                                    continue;
                                 }
-                            });
-                        }
+                                let (_, _, hx, hy) =
+                                    selection_handle_geometry(ox, oy, rows, cols, cw, ch, p, start);
+                                let distance = (sx - hx).powi(2) + (sy - hy).powi(2);
+                                if distance <= best {
+                                    best = distance;
+                                    let dx = sx - ox - (p % width) as f32 * cw - cw * 0.5;
+                                    let dy = sy - oy - (p / width) as f32 * ch - ch * 0.5;
+                                    grab = Some((dx, dy));
+                                    session.grab_selection_handle(start);
+                                }
+                            }
+                        });
                     }
-
-                    if let Some((which_end, grab_dx, grab_dy)) = grabbed_handle {
-                        if let Ok(mut cache) = cache_arc.lock() {
-                            cache.drag = ActiveCanvasDrag::SelectionHandle {
-                                which_end,
-                                grab_dx,
-                                grab_dy,
-                            };
-                        }
-                        window.prevent_default();
-                        cx.stop_propagation();
-                        return;
-                    }
-
-                    // Приоритет 2: свайп от левой кромки экрана (`x <= 22dp`) для вытягивания шторки.
-                    if bounds.origin.x.as_f32() <= 32.0
-                        && sx - bounds.origin.x.as_f32() <= EDGE_SWIPE_GUTTER_DP
-                    {
-                        if let Ok(mut cache) = cache_arc.lock() {
-                            cache.drag = ActiveCanvasDrag::DrawerEdge {
-                                max_travel: 0.0,
-                                last_offset: 0.0,
-                            };
-                        }
+                    if grab.is_some() {
+                        cache.lock().unwrap().selection_grab = grab;
                         window.prevent_default();
                         cx.stop_propagation();
                     }
                 }
                 TouchPhase::Moved => {
-                    let current_drag = cache_arc
-                        .lock()
-                        .map(|c| c.drag)
-                        .unwrap_or(ActiveCanvasDrag::None);
-                    match current_drag {
-                        ActiveCanvasDrag::None => {}
-                        ActiveCanvasDrag::SelectionHandle {
-                            which_end,
-                            grab_dx,
-                            grab_dy,
-                        } => {
-                            let adjusted = point(
-                                px(ev.position.x.as_f32() - grab_dx),
-                                px(ev.position.y.as_f32() - grab_dy),
-                            );
-                            let idx = cache_arc
-                                .lock()
-                                .map(|c| c.point_to_cell(adjusted, rows, cols).0)
-                                .unwrap_or(0);
-                            if let Ok(mut s_guard) = session_arc.lock() {
-                                if let Some(target) = s_guard.as_mut() {
-                                    target.with_active_session(|session| {
-                                        if let Some((a, b)) = session.selection {
-                                            session.selection = Some(if which_end == 1 {
-                                                (idx.min(b), b)
-                                            } else {
-                                                (a, idx.max(a))
-                                            });
-                                        }
-                                    });
-                                }
-                            }
-                            on_action(CanvasAction::Repaint, window, cx);
-                            cx.stop_propagation();
-                        }
-                        ActiveCanvasDrag::DrawerEdge { max_travel, .. } => {
-                            let dx = ev.position.x.as_f32() - ev.start_position.x.as_f32();
-                            let dy = ev.position.y.as_f32() - ev.start_position.y.as_f32();
-                            let dist = dx.hypot(dy);
-                            let offset = dx.clamp(0.0, DRAWER_SPAN_DP);
-                            if let Ok(mut cache) = cache_arc.lock() {
-                                cache.drag = ActiveCanvasDrag::DrawerEdge {
-                                    max_travel: max_travel.max(dist),
-                                    last_offset: offset,
-                                };
-                            }
-                            if offset > 4.0 {
-                                on_action(CanvasAction::DrawerDrag(Some(offset)), window, cx);
-                            }
-                            cx.stop_propagation();
-                        }
+                    let grab = cache.lock().unwrap().selection_grab;
+                    if let Some(grab) = grab {
+                        move_selection(ev.position, grab, window, cx);
                     }
                 }
                 TouchPhase::Ended | TouchPhase::Cancelled => {
-                    let finished = cache_arc
-                        .lock()
-                        .map(|mut c| std::mem::replace(&mut c.drag, ActiveCanvasDrag::None))
-                        .unwrap_or(ActiveCanvasDrag::None);
-                    match finished {
-                        ActiveCanvasDrag::None => {}
-                        ActiveCanvasDrag::SelectionHandle { .. } => {
-                            on_action(CanvasAction::Repaint, window, cx);
-                            cx.stop_propagation();
-                        }
-                        ActiveCanvasDrag::DrawerEdge {
-                            max_travel,
-                            last_offset,
-                        } => {
-                            on_action(CanvasAction::DrawerDrag(None), window, cx);
-                            if ev.phase == TouchPhase::Ended && max_travel < 8.0 {
-                                handle_single_tap(
-                                    ev.position,
-                                    rows,
-                                    cols,
-                                    &session_arc,
-                                    &cache_arc,
-                                    &on_action,
-                                    window,
-                                    cx,
-                                );
-                            } else {
-                                let should_open =
-                                    ev.phase == TouchPhase::Ended && last_offset >= 76.0;
-                                on_action(CanvasAction::SetDrawerOpen(should_open), window, cx);
-                            }
-                            cx.stop_propagation();
-                        }
+                    if cache.lock().unwrap().selection_grab.take().is_some() {
+                        on_action(CanvasAction::SelectionScroll(None), window, cx);
+                        cx.stop_propagation();
                     }
                 }
             }
@@ -1041,7 +1046,6 @@ fn register_canvas_gestures(
 
     // 2. LongPressEvent: долгое нажатие выделяет слово + ведение без отрыва пальца расширяет выделение.
     {
-        let hitbox = hitbox.clone();
         let session_arc = session_arc.clone();
         let cache_arc = cache_arc.clone();
         let on_action = on_action.clone();
@@ -1051,7 +1055,7 @@ fn register_canvas_gestures(
             }
             match ev.phase {
                 TouchPhase::Started => {
-                    if !hitbox.is_hovered(window) {
+                    if !bounds.contains(&ev.start_position) {
                         return;
                     }
                     let armed = cache_arc
@@ -1087,13 +1091,14 @@ fn register_canvas_gestures(
                         if let Some(target) = s_guard.as_mut() {
                             target.with_active_session(|session| {
                                 if !session.mouse_reporting_active() {
-                                    let _ = session.select_word_at(idx);
+                                    session.select_word_at(idx);
                                     selected = true;
                                 }
                             });
                         }
                     }
                     if selected {
+                        cache_arc.lock().unwrap().selecting_word = true;
                         window.prevent_default();
                         cx.stop_propagation();
                         on_action(CanvasAction::HapticLongPress, window, cx);
@@ -1110,27 +1115,15 @@ fn register_canvas_gestures(
                         );
                         return;
                     }
-                    let idx = cache_arc
-                        .lock()
-                        .map(|c| c.point_to_cell(ev.position, rows, cols).0)
-                        .unwrap_or(0);
-                    let mut updated = false;
-                    if let Ok(mut s_guard) = session_arc.lock() {
-                        if let Some(target) = s_guard.as_mut() {
-                            target.with_active_session(|session| {
-                                if session.selection.is_some() {
-                                    session.extend_selection_to(idx);
-                                    updated = true;
-                                }
-                            });
-                        }
-                    }
-                    if updated {
-                        cx.stop_propagation();
-                        on_action(CanvasAction::Repaint, window, cx);
+                    if cache_arc.lock().unwrap().selecting_word {
+                        move_selection(ev.position, (0., 0.), window, cx);
                     }
                 }
                 TouchPhase::Ended | TouchPhase::Cancelled => {
+                    if std::mem::take(&mut cache_arc.lock().unwrap().selecting_word) {
+                        on_action(CanvasAction::SelectionScroll(None), window, cx);
+                        cx.stop_propagation();
+                    }
                     let was = cache_arc
                         .lock()
                         .map(|mut c| std::mem::replace(&mut c.radial_active, false))
@@ -1223,7 +1216,7 @@ fn register_canvas_gestures(
                             session.selection = None;
                             triple = true;
                         } else if ev.click_count >= 2 {
-                            let _ = session.select_word_at(idx);
+                            session.select_word_at(idx);
                             double_selected = true;
                         }
                     });
