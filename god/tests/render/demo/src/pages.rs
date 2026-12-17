@@ -72,6 +72,7 @@ pub struct SettingsInfo {
     pub wake_lock: bool,
     pub keep_screen: bool,
     pub toolbar_nav: bool,
+    pub show_pane_titles: bool,
     pub profiler: bool,
 }
 
@@ -953,6 +954,7 @@ pub fn render_page(
                     card(&p)
                         .child(toggle_row(&p, "st-dark", "Тёмная тема", "Оформление шторки, меню и страниц", st.dark, ui(UiCommand::ToggleDarkTheme), on.clone()))
                         .child(toggle_row(&p, "st-nav", "Панель навигации тулбара", "Стрелки переключения страниц тулбара", st.toolbar_nav, ui(UiCommand::ToggleToolbarNav), on.clone()))
+                        .child(toggle_row(&p, "st-pane-titles", "Заголовки сплит-панелей", "Названия сеансов в мини-шапке панелей", st.show_pane_titles, ui(UiCommand::TogglePaneTitles), on.clone()))
                         .child(
                             div()
                                 .flex()

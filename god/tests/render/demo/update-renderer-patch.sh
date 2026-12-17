@@ -11,7 +11,7 @@ tmp=$(mktemp -d "$PWD/target/renderer-patch.XXXXXX")
 trap 'rm -rf -- "$tmp"' EXIT
 cp -R "$original" "$tmp/src"
 chmod -R u+w "$tmp/src"
-for f in gpui_wgpu.rs wgpu_context.rs wgpu_atlas.rs shaders.wgsl wgpu_renderer.rs retained.rs; do
+for f in gpui_wgpu.rs wgpu_context.rs wgpu_atlas.rs shaders.wgsl shaders_webgl.wgsl wgpu_renderer.rs retained.rs; do
     source="$original/$f"
     label="a/src/$f"
     if [[ $f == retained.rs ]]; then source=/dev/null; label=/dev/null; fi

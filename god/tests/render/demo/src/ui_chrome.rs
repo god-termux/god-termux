@@ -9,8 +9,9 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, TouchDragEvent, TouchPhase, Window,
 };
 
-use crate::icons::{icon_chevron_left, icon_chevron_right, icon_settings};
+use crate::icons::{icon_chevron_left, icon_chevron_right, icon_settings, icon_split};
 use crate::pages::PageKind;
+use crate::split::{SplitOrientation, MAX_PANES};
 use crate::theme::ThemePalette;
 
 const DRAWER_WIDTH_DP: f32 = 288.0;
@@ -45,6 +46,8 @@ pub struct SessionEntryView {
     pub active: bool,
     pub running: bool,
     pub exit_code: Option<i32>,
+    /// Если сессия открыта в сплит-панели при `count > 1`: `(0-based индекс панели, 0xRRGGBB)`.
+    pub pane_badge: Option<(usize, u32)>,
 }
 
 /// Текущая страница нижнего тулбара.
@@ -78,6 +81,7 @@ pub enum ModalState {
     },
     StyleDialog,
     HelpDialog,
+    SplitMenu,
 }
 
 /// Команды пользовательского интерфейса, передаваемые в корневую модель.
@@ -130,6 +134,15 @@ pub enum UiCommand {
     OpenSettings,
     OpenPage(PageKind),
     ToggleHud,
+    OpenSplitMenu,
+    SplitPane {
+        pane_id: u32,
+        orientation: SplitOrientation,
+    },
+    SplitFocused(SplitOrientation),
+    ClosePane(u32),
+    SwapFocusedPane,
+    TogglePaneTitles,
     QuitApp,
 }
 
@@ -152,6 +165,9 @@ pub struct ChromeProps {
     pub keep_screen_on: bool,
     pub wake_lock_held: bool,
     pub hud: bool,
+    pub split_disabled: bool,
+    pub pane_count: usize,
+    pub focused_pane_id: u32,
     pub modal: ModalState,
 }
 
@@ -210,6 +226,7 @@ pub fn render_drawer(
     let openness = ((DRAWER_SPAN_DP + shift_x) / DRAWER_SPAN_DP).clamp(0.0, 1.0);
 
     let cmd_scrim = on_cmd.clone();
+    let cmd_split = on_cmd.clone();
     let cmd_settings = on_cmd.clone();
     let cmd_kb = on_cmd.clone();
     let cmd_new = on_cmd.clone();
@@ -235,6 +252,27 @@ pub fn render_drawer(
                 .truncate()
                 .child("god-termux"),
         )
+        .when(!props.split_disabled, |el| {
+            el.child(
+                div()
+                    .id("drawer-split-btn")
+                    .size(px(48.0))
+                    .p(px(10.0))
+                    .rounded_full()
+                    .bg(theme.surface2)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .flex_shrink_0()
+                    .occlude()
+                    .active(|s| s.opacity(0.75))
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        cmd_split(UiCommand::OpenSplitMenu, window, cx);
+                    })
+                    .child(icon_split(24.0, theme.text)),
+            )
+        })
         .child(
             div()
                 .id("drawer-settings-btn")
@@ -395,7 +433,11 @@ fn render_session_row(
         theme.text2
     };
 
-    let primary_label = format!("[{}] {}", idx + 1, entry.name);
+    let primary_label = if let Some((pane_idx, _)) = entry.pane_badge {
+        format!("[{}·P{}] {}", idx + 1, pane_idx + 1, entry.name)
+    } else {
+        format!("[{}] {}", idx + 1, entry.name)
+    };
     let secondary_label = if !entry.running {
         let code = entry.exit_code.unwrap_or(0);
         if entry.osc_title.is_empty() {
@@ -506,6 +548,18 @@ fn render_session_row(
         .on_click(move |_, window, cx| {
             cx.stop_propagation();
             cmd_select(UiCommand::SelectSession(idx), window, cx);
+        })
+        .when_some(entry.pane_badge, |el, (_, color)| {
+            el.child(
+                div()
+                    .absolute()
+                    .left(px(10.0))
+                    .top_0()
+                    .bottom_0()
+                    .flex()
+                    .items_center()
+                    .child(div().size(px(8.0)).rounded_full().bg(gpui::rgb(color))),
+            )
         })
         .child(long_press_sensor)
         .child(text_col)
@@ -1192,7 +1246,74 @@ pub fn render_modal(
         } => render_rename_session_modal(*session_index, buffer, theme, on_cmd),
         ModalState::StyleDialog => render_style_modal(props, theme, on_cmd),
         ModalState::HelpDialog => render_help_modal(theme, on_cmd),
+        ModalState::SplitMenu => render_split_menu_modal(props, theme, on_cmd),
     }
+}
+
+fn render_split_menu_modal(
+    props: &ChromeProps,
+    theme: &ThemePalette,
+    on_cmd: CommandSink,
+) -> AnyElement {
+    let can_split = props.pane_count < MAX_PANES && !props.split_disabled;
+    let can_close = props.pane_count > 1;
+    let list = div()
+        .id("split-menu-list")
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .child(modal_menu_item(
+            "split-right",
+            "Split right →",
+            None,
+            if can_split { theme.text } else { theme.text2 },
+            !can_split,
+            theme,
+            can_split.then_some(UiCommand::SplitFocused(SplitOrientation::Horizontal)),
+            on_cmd.clone(),
+        ))
+        .child(modal_menu_item(
+            "split-down",
+            "Split down ↓",
+            None,
+            if can_split { theme.text } else { theme.text2 },
+            !can_split,
+            theme,
+            can_split.then_some(UiCommand::SplitFocused(SplitOrientation::Vertical)),
+            on_cmd.clone(),
+        ))
+        .when(can_close, |el| {
+            el.child(modal_menu_item(
+                "split-swap",
+                "Swap with neighbor",
+                None,
+                theme.text,
+                false,
+                theme,
+                Some(UiCommand::SwapFocusedPane),
+                on_cmd.clone(),
+            ))
+            .child(modal_menu_item(
+                "split-close",
+                "Close pane",
+                None,
+                theme.danger,
+                false,
+                theme,
+                Some(UiCommand::ClosePane(props.focused_pane_id)),
+                on_cmd.clone(),
+            ))
+        });
+
+    modal_shell(
+        "split-menu-modal",
+        "Split screen",
+        300.0,
+        theme,
+        on_cmd,
+        list,
+        Vec::new(),
+    )
 }
 
 fn render_context_menu_modal(

@@ -588,9 +588,19 @@ impl SessionManager {
         self.sessions.get_mut(index)
     }
 
+    /// Ссылка на сеанс по уникальному `id`.
+    pub fn by_id(&self, id: u64) -> Option<&Session> {
+        self.sessions.iter().find(|s| s.id == id)
+    }
+
     /// Изменяемая ссылка на сеанс по уникальному `id` (безопасна для фоновых потоков чтения PTY).
     pub fn by_id_mut(&mut self, id: u64) -> Option<&mut Session> {
         self.sessions.iter_mut().find(|s| s.id == id)
+    }
+
+    /// Список всех уникальных `id` открытых сеансов.
+    pub fn session_ids(&self) -> Vec<u64> {
+        self.sessions.iter().map(|s| s.id).collect()
     }
 
     /// Итератор по всем сеансам.
@@ -611,10 +621,37 @@ impl SessionManager {
         Some(id)
     }
 
+    /// Создаёт новый сеанс без переключения активного (используется при сплите панели).
+    pub fn add_session_inactive(
+        &mut self,
+        rows: u16,
+        cols: u16,
+        scrollback_limit: usize,
+    ) -> Option<u64> {
+        if self.is_full() {
+            return None;
+        }
+        let id = self.next_id;
+        self.next_id += 1;
+        let session = Session::new(id, rows, cols, scrollback_limit);
+        self.sessions.push(session);
+        Some(id)
+    }
+
     /// Переключает активный сеанс по индексу.
     pub fn switch_to(&mut self, index: usize) -> bool {
         if index < self.sessions.len() {
             self.active = index;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Переключает активный сеанс по уникальному `id`.
+    pub fn switch_to_id(&mut self, id: u64) -> bool {
+        if let Some(idx) = self.sessions.iter().position(|s| s.id == id) {
+            self.active = idx;
             true
         } else {
             false
@@ -671,6 +708,7 @@ impl SessionManager {
                 active: index == self.active,
                 running: s.running,
                 exit_code: s.exit_code,
+                pane_badge: None,
             })
             .collect()
     }

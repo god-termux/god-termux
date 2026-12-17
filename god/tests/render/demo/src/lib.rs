@@ -6,6 +6,7 @@ mod fastcard;
 mod icons;
 mod jni_bridge;
 mod keymap;
+mod line_cache;
 mod pages;
 mod platform_wrap;
 mod prof;
@@ -13,10 +14,13 @@ mod pty;
 mod radial;
 mod renderer;
 mod session;
+mod split;
+mod split_ui;
 mod theme;
 mod ui_chrome;
 
 use std::{
+    collections::HashMap,
     path::PathBuf,
     rc::Rc,
     sync::{Arc, Mutex, MutexGuard},
@@ -30,10 +34,13 @@ use gpui_mobile::android::jni;
 
 use config::{BellMode, MacroStep, TermuxConfig};
 use keymap::{encode_key_combo, encode_named_key, encode_text_input, KeyOutput, ModState, ModifiersState};
-use renderer::{
-    render_terminal_canvas, CanvasAction, RendererCache, SessionSnapshotTarget, TerminalPaintInput,
-};
+use renderer::{CanvasAction, RendererCache, SessionSnapshotTarget, TerminalPaintInput};
 use session::SessionManager;
+use split::{PaneDir, PaneManager, SplitNode, SplitOrientation, SplitRect, MAX_PANES};
+use split_ui::{
+    render_split_workspace, PaneDragState, PaneRenderSpec, SplitAction, SplitSink,
+    SplitWorkspaceProps,
+};
 use pages::{PageCmd, PageData, PageEffect, PageSink};
 use radial::{render_radial, RadialState};
 use theme::ThemePalette;
@@ -54,6 +61,8 @@ enum Route {
 /// Общее состояние, доступное из потоков PTY, JNI и главного потока GPUI.
 struct Core {
     sessions: SessionManager,
+    panes: Option<PaneManager>,
+    split_bounds: Arc<Mutex<SplitRect>>,
     config: TermuxConfig,
     mods: ModifiersState,
     last_tap: [u64; 4],
@@ -105,8 +114,9 @@ impl Core {
         if !s.running {
             if bytes.contains(&b'\r') {
                 let idx = self.sessions.active_index();
+                let closed_id = self.sessions.get(idx).map(|s| s.id);
                 self.sessions.close_at(idx);
-                self.after_close();
+                self.after_close(closed_id);
             }
             return;
         }
@@ -114,13 +124,26 @@ impl Core {
         self.repaint();
     }
 
-    fn after_close(&mut self) {
+    fn after_close(&mut self, closed_session_id: Option<u64>) {
+        if let (Some(cid), Some(panes)) = (closed_session_id, self.panes.as_mut()) {
+            let remaining = self.sessions.session_ids();
+            if let Some(focused_sid) = panes.on_session_closed(cid, &remaining) {
+                self.sessions.switch_to_id(focused_sid);
+            }
+        }
         self.notify_service();
         if self.sessions.is_empty() {
             self.quit = true;
             jni_bridge::request_shutdown();
         }
         self.repaint();
+    }
+
+    fn focus_pane(&mut self, pane_id: u32) {
+        if let Some(sid) = self.panes.as_mut().and_then(|p| p.focus(pane_id)) {
+            self.sessions.switch_to_id(sid);
+            self.repaint();
+        }
     }
 
     /// Текст из IME или с экранной клавиатуры с учётом Ctrl/Alt/Fn.
@@ -257,6 +280,33 @@ impl Core {
             self.paste_clipboard();
             return true;
         }
+        // god-termux: при нескольких сплит-панелях Ctrl+Alt+стрелки переводят фокус между панелями.
+        if ctrl && alt && !shift {
+            let dir = match code {
+                19 => Some(PaneDir::Up),
+                20 => Some(PaneDir::Down),
+                21 => Some(PaneDir::Left),
+                22 => Some(PaneDir::Right),
+                _ => None,
+            };
+            if let Some(dir) = dir {
+                let bounds = self
+                    .split_bounds
+                    .lock()
+                    .map(|b| SplitRect::new(0.0, 0.0, b.w, b.h))
+                    .unwrap_or_else(|_| SplitRect::new(0.0, 0.0, 360.0, 640.0));
+                if let Some(panes) = self.panes.as_mut() {
+                    if panes.is_multi() {
+                        let (rects, _) = panes.layout(bounds);
+                        if let Some(sid) = panes.focus_neighbor(&rects, dir) {
+                            self.sessions.switch_to_id(sid);
+                            self.repaint();
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
         let ch = u32::try_from(unicode).ok().and_then(char::from_u32).filter(|c| *c != '\0');
         if ctrl && shift {
             match ch {
@@ -287,16 +337,29 @@ impl Core {
 
 /// Создаёт сеанс и запускает для него PTY.
 fn start_session(core: &Shared, rows: u16, cols: u16) -> bool {
+    spawn_session_inner(core, rows, cols, true).is_some()
+}
+
+fn spawn_session_inner(core: &Shared, rows: u16, cols: u16, activate: bool) -> Option<u64> {
     let _p = prof::scope("pty.spawn");
-    let (id, home, scroll) = {
+    let (id, home) = {
         let mut c = lock(core);
         let scroll = c.config.scrollback_rows;
-        let Some(id) = c.sessions.add_session(rows, cols, scroll) else {
-            return false;
+        let id = if activate {
+            c.sessions.add_session(rows, cols, scroll)?
+        } else {
+            c.sessions.add_session_inactive(rows, cols, scroll)?
         };
-        (id, c.home.clone(), scroll)
+        if activate {
+            if let Some(panes) = c.panes.as_mut() {
+                let focused = panes.focused_id();
+                panes.assign(focused, id);
+            } else {
+                c.panes = Some(PaneManager::new(id));
+            }
+        }
+        (id, c.home.clone())
     };
-    let _ = scroll;
     let env = jni_bridge::get_termux_env_block();
     let out_core = core.clone();
     let exit_core = core.clone();
@@ -346,14 +409,17 @@ fn start_session(core: &Shared, rows: u16, cols: u16) -> bool {
             c.repaint();
         }
     }
-    true
+    Some(id)
 }
 
 /// Корневой вид: состояние интерфейса, который не нужен потокам PTY.
 struct Root {
     core: Shared,
-    cache: Arc<Mutex<RendererCache>>,
-    target: Arc<Mutex<Option<SessionSnapshotTarget>>>,
+    pane_caches: HashMap<u32, Arc<Mutex<RendererCache>>>,
+    pane_targets: HashMap<u32, Arc<Mutex<Option<SessionSnapshotTarget>>>>,
+    split_bounds: Arc<Mutex<SplitRect>>,
+    pane_drag: Option<PaneDragState>,
+    show_pane_titles: bool,
     drawer_open: bool,
     drawer_drag: Option<f32>,
     toolbar_visible: bool,
@@ -385,21 +451,21 @@ struct Root {
 
 impl Root {
     fn new(core: Shared) -> Self {
-        let (font_size, custom_font) = {
+        let (font_size, custom_font, split_bounds) = {
             let c = lock(&core);
-            (c.config.default_font_size, c.config.custom_font.clone().map(Arc::new))
+            (
+                c.config.default_font_size,
+                c.config.custom_font.clone().map(Arc::new),
+                c.split_bounds.clone(),
+            )
         };
-        let c2 = core.clone();
-        let target = SessionSnapshotTarget::new(move |f| {
-            let mut g = lock(&c2);
-            if let Some(s) = g.sessions.active_mut() {
-                f(s);
-            }
-        });
         Self {
             core,
-            cache: Arc::new(Mutex::new(RendererCache::default())),
-            target: Arc::new(Mutex::new(Some(target))),
+            pane_caches: HashMap::new(),
+            pane_targets: HashMap::new(),
+            split_bounds,
+            pane_drag: None,
+            show_pane_titles: true,
             drawer_open: false,
             drawer_drag: None,
             toolbar_visible: true,
@@ -499,9 +565,145 @@ impl Root {
                 }
             }
             CanvasAction::RadialCancel => self.radial = None,
+            CanvasAction::FocusPane(pane_id) => lock(&self.core).focus_pane(pane_id),
         }
         self.sync_route();
         cx.notify();
+    }
+
+    fn split_action(&mut self, action: SplitAction, cx: &mut Context<Self>) {
+        let _p = prof::scope("ui.split_act");
+        self.input_at.get_or_insert_with(Instant::now);
+        match action {
+            SplitAction::FocusPane(pane_id) => {
+                lock(&self.core).focus_pane(pane_id);
+            }
+            SplitAction::ResizeDivider { path, ratio } => {
+                if let Some(panes) = lock(&self.core).panes.as_mut() {
+                    panes.set_divider_ratio(&path, ratio);
+                }
+            }
+            SplitAction::DragMove {
+                pane_id,
+                local_x,
+                local_y,
+            } => {
+                let bounds = self
+                    .split_bounds
+                    .lock()
+                    .map(|b| SplitRect::new(0.0, 0.0, b.w, b.h))
+                    .unwrap_or_else(|_| SplitRect::new(0.0, 0.0, 360.0, 640.0));
+                let c = lock(&self.core);
+                if let Some(panes) = c.panes.as_ref() {
+                    let (rects, _) = panes.layout(bounds);
+                    let mut drop_target = None;
+                    let mut drop_zone = None;
+                    for r in &rects {
+                        if r.pane_id == pane_id || r.rect.w <= 0.0 || r.rect.h <= 0.0 {
+                            continue;
+                        }
+                        if r.rect.contains(local_x, local_y) {
+                            let fx = (local_x - r.rect.x) / r.rect.w;
+                            let fy = (local_y - r.rect.y) / r.rect.h;
+                            drop_target = Some(r.pane_id);
+                            drop_zone = Some(SplitNode::zone_for(fx, fy));
+                            break;
+                        }
+                    }
+                    let src_color = panes.color_of(pane_id);
+                    let src_title = panes
+                        .session_of(pane_id)
+                        .and_then(|sid| c.sessions.by_id(sid))
+                        .map(|s| s.display_name().to_string())
+                        .unwrap_or_else(|| "bash".to_string());
+                    self.pane_drag = Some(PaneDragState {
+                        src_pane_id: pane_id,
+                        src_color,
+                        src_title,
+                        drag_x: local_x,
+                        drag_y: local_y,
+                        drop_target,
+                        drop_zone,
+                    });
+                }
+            }
+            SplitAction::DragEnd { commit } => {
+                if let Some(drag) = self.pane_drag.take() {
+                    if commit {
+                        if let (Some(target), Some(zone)) = (drag.drop_target, drag.drop_zone) {
+                            let mut c = lock(&self.core);
+                            let focused_sid = c
+                                .panes
+                                .as_mut()
+                                .and_then(|p| p.dock(drag.src_pane_id, target, zone));
+                            if let Some(sid) = focused_sid {
+                                c.sessions.switch_to_id(sid);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        self.sync_route();
+        cx.notify();
+    }
+
+    fn split_pane(&mut self, pane_id: u32, orientation: SplitOrientation) {
+        let can_split = {
+            let c = lock(&self.core);
+            !c.config.split_screen_disabled
+                && c.panes.as_ref().is_some_and(|p| p.count() < MAX_PANES)
+        };
+        if !can_split {
+            return;
+        }
+        let (rows, cols) = self.grid_size();
+        let Some(new_sid) = spawn_session_inner(&self.core, rows, cols, false) else {
+            return;
+        };
+        let mut c = lock(&self.core);
+        let ok = c
+            .panes
+            .as_mut()
+            .and_then(|p| p.split(pane_id, orientation, new_sid))
+            .is_some();
+        if !ok {
+            if let Some(idx) = c.sessions.session_ids().iter().position(|&id| id == new_sid) {
+                c.sessions.close_at(idx);
+            }
+        }
+    }
+
+    fn ensure_pane_handles(
+        &mut self,
+        pane_id: u32,
+    ) -> (
+        Arc<Mutex<RendererCache>>,
+        Arc<Mutex<Option<SessionSnapshotTarget>>>,
+    ) {
+        let cache = self
+            .pane_caches
+            .entry(pane_id)
+            .or_insert_with(|| Arc::new(Mutex::new(RendererCache::default())))
+            .clone();
+        let target = self
+            .pane_targets
+            .entry(pane_id)
+            .or_insert_with(|| {
+                let c2 = self.core.clone();
+                let t = SessionSnapshotTarget::new(move |f| {
+                    let mut g = lock(&c2);
+                    let sid = g.panes.as_ref().and_then(|p| p.session_of(pane_id));
+                    if let Some(s) = sid.and_then(|id| g.sessions.by_id_mut(id)) {
+                        f(s);
+                    } else if let Some(s) = g.sessions.active_mut() {
+                        f(s);
+                    }
+                });
+                Arc::new(Mutex::new(Some(t)))
+            })
+            .clone();
+        (cache, target)
     }
 
     fn change_font(&mut self, delta: f32) {
@@ -605,7 +807,14 @@ impl Root {
         self.input_at.get_or_insert_with(Instant::now);
         match cmd {
             UiCommand::SelectSession(i) => {
-                lock(&self.core).sessions.switch_to(i);
+                let mut c = lock(&self.core);
+                if let Some(sid) = c.sessions.get(i).map(|s| s.id) {
+                    if let Some(panes) = c.panes.as_mut() {
+                        let focused = panes.focused_id();
+                        panes.assign(focused, sid);
+                    }
+                    c.sessions.switch_to_id(sid);
+                }
                 self.drawer_open = false;
             }
             UiCommand::NewSession => {
@@ -615,8 +824,9 @@ impl Root {
             }
             UiCommand::CloseSession(i) => {
                 let mut c = lock(&self.core);
+                let closed_id = c.sessions.get(i).map(|s| s.id);
                 c.sessions.close_at(i);
-                c.after_close();
+                c.after_close(closed_id);
                 self.modal = ModalState::None;
             }
             UiCommand::OpenSessionMenu(i) => self.modal = ModalState::SessionMenu { session_index: i },
@@ -786,6 +996,57 @@ impl Root {
                 self.drawer_open = false;
                 pages::open(&self.core, kind);
             }
+            UiCommand::OpenSplitMenu => {
+                self.drawer_open = false;
+                self.modal = ModalState::SplitMenu;
+            }
+            UiCommand::SplitPane {
+                pane_id,
+                orientation,
+            } => {
+                self.split_pane(pane_id, orientation);
+                self.modal = ModalState::None;
+            }
+            UiCommand::SplitFocused(orientation) => {
+                let focused = lock(&self.core)
+                    .panes
+                    .as_ref()
+                    .map(|p| p.focused_id())
+                    .unwrap_or(0);
+                self.split_pane(focused, orientation);
+                self.modal = ModalState::None;
+            }
+            UiCommand::ClosePane(pane_id) => {
+                let mut c = lock(&self.core);
+                if let Some(sid) = c.panes.as_mut().and_then(|p| p.close(pane_id)) {
+                    c.sessions.switch_to_id(sid);
+                }
+                drop(c);
+                self.pane_caches.remove(&pane_id);
+                self.pane_targets.remove(&pane_id);
+                self.modal = ModalState::None;
+            }
+            UiCommand::SwapFocusedPane => {
+                let bounds = self
+                    .split_bounds
+                    .lock()
+                    .map(|b| SplitRect::new(0.0, 0.0, b.w, b.h))
+                    .unwrap_or_else(|_| SplitRect::new(0.0, 0.0, 360.0, 640.0));
+                let mut c = lock(&self.core);
+                if let Some(panes) = c.panes.as_mut() {
+                    let focused = panes.focused_id();
+                    let (rects, _) = panes.layout(bounds);
+                    if panes.swap_with_neighbor(focused, &rects) {
+                        if let Some(sid) = panes.focused_session_id() {
+                            c.sessions.switch_to_id(sid);
+                        }
+                    }
+                }
+                self.modal = ModalState::None;
+            }
+            UiCommand::TogglePaneTitles => {
+                self.show_pane_titles = !self.show_pane_titles;
+            }
             UiCommand::QuitApp => {
                 lock(&self.core).sessions.kill_all();
                 jni_bridge::request_shutdown();
@@ -875,11 +1136,22 @@ impl Root {
             },
             other => other.clone(),
         };
+        let mut sessions = c.sessions.views();
+        if let Some(panes) = c.panes.as_ref() {
+            for entry in &mut sessions {
+                entry.pane_badge = panes.session_badge(entry.id);
+            }
+        }
+        let (pane_count, focused_pane_id) = c
+            .panes
+            .as_ref()
+            .map(|p| (p.count(), p.focused_id()))
+            .unwrap_or((1, 0));
         ChromeProps {
             dark_theme: self.dark,
             drawer_open: self.drawer_open,
             drawer_drag_offset: self.drawer_drag,
-            sessions: c.sessions.views(),
+            sessions,
             toolbar_visible: self.toolbar_visible,
             toolbar_nav_visible: self.nav_visible,
             toolbar_page: self.page,
@@ -897,6 +1169,9 @@ impl Root {
             keep_screen_on: self.keep_screen_on,
             wake_lock_held: c.wake_lock,
             hud: self.hud,
+            split_disabled: c.config.split_screen_disabled,
+            pane_count,
+            focused_pane_id,
             modal,
         }
     }
@@ -1022,6 +1297,7 @@ impl Render for Root {
                 wake_lock: c.wake_lock,
                 keep_screen: self.keep_screen_on,
                 toolbar_nav: self.nav_visible,
+                show_pane_titles: self.show_pane_titles,
                 profiler: self.hud,
             };
         }
@@ -1072,32 +1348,100 @@ impl Render for Root {
             .size_full()
             .relative()
             .when(show_terminal, |root| {
-                let (palette, cursor_style, bg) = {
+                let w_split = weak.clone();
+                let on_split: SplitSink = Rc::new(move |act, _window, app| {
+                    let _ = w_split.update(app, |this, cx| this.split_action(act, cx));
+                });
+
+                let modal_open = !matches!(self.modal, ModalState::None);
+                let bounds_local = self
+                    .split_bounds
+                    .lock()
+                    .map(|b| SplitRect::new(0.0, 0.0, b.w, b.h))
+                    .unwrap_or_else(|_| SplitRect::new(0.0, 0.0, self.viewport.0, self.viewport.1));
+
+                let (palette, bg, split_disabled, pane_meta, dividers) = {
                     let c = lock(&self.core);
-                    let style = c
-                        .sessions
-                        .active()
-                        .map(|s| s.effective_cursor_style(c.config.cursor_style))
-                        .unwrap_or(c.config.cursor_style);
-                    (c.config.palette.clone(), style, c.config.palette.bg)
+                    let palette = c.config.palette.clone();
+                    let bg = palette.bg;
+                    let split_disabled = c.config.split_screen_disabled;
+                    let mut meta = Vec::new();
+                    let mut divs = Vec::new();
+                    if let Some(panes) = c.panes.as_ref() {
+                        let (rects, d) = panes.layout(bounds_local);
+                        divs = d;
+                        let focused_id = panes.focused_id();
+                        for r in rects {
+                            let sid = panes.session_of(r.pane_id);
+                            let sess = sid.and_then(|id| c.sessions.by_id(id));
+                            let title = sess
+                                .map(|s| s.display_name().to_string())
+                                .unwrap_or_else(|| "bash".to_string());
+                            let cursor_style = sess
+                                .map(|s| s.effective_cursor_style(c.config.cursor_style))
+                                .unwrap_or(c.config.cursor_style);
+                            let color = panes.color_of(r.pane_id);
+                            meta.push((
+                                r.pane_id,
+                                r.rect,
+                                title,
+                                color,
+                                r.pane_id == focused_id,
+                                cursor_style,
+                            ));
+                        }
+                    } else {
+                        let cursor_style = c
+                            .sessions
+                            .active()
+                            .map(|s| s.effective_cursor_style(c.config.cursor_style))
+                            .unwrap_or(c.config.cursor_style);
+                        meta.push((0, bounds_local, "bash".to_string(), 0x4FC3F7, true, cursor_style));
+                    }
+                    (palette, bg, split_disabled, meta, divs)
                 };
 
-                let input = TerminalPaintInput {
-                    font_size: self.font_size,
-                    font_gen: self.font_gen,
-                    custom_font: self.custom_font.clone(),
-                    palette,
-                    cursor_style,
-                    cursor_blink_on: self.blink_on,
-                    drawer_open: self.drawer_open,
-                    modal_open: !matches!(self.modal, ModalState::None),
-                    theme: theme.clone(),
-                };
-                let canvas = render_terminal_canvas(
-                    self.target.clone(),
-                    self.cache.clone(),
-                    input,
+                let can_split = pane_meta.len() < MAX_PANES && !split_disabled;
+                let mut pane_specs = Vec::with_capacity(pane_meta.len());
+                for (pane_id, rect, title, color, focused, cursor_style) in pane_meta {
+                    let (cache, target) = self.ensure_pane_handles(pane_id);
+                    pane_specs.push(PaneRenderSpec {
+                        pane_id,
+                        rect,
+                        title,
+                        color,
+                        focused,
+                        target,
+                        cache,
+                        paint_input: TerminalPaintInput {
+                            pane_id,
+                            focused,
+                            font_size: self.font_size,
+                            font_gen: self.font_gen,
+                            custom_font: self.custom_font.clone(),
+                            palette: palette.clone(),
+                            cursor_style,
+                            cursor_blink_on: self.blink_on,
+                            drawer_open: self.drawer_open,
+                            modal_open,
+                            theme: theme.clone(),
+                        },
+                    });
+                }
+
+                let workspace = render_split_workspace(
+                    SplitWorkspaceProps {
+                        panes: pane_specs,
+                        dividers,
+                        show_titles: self.show_pane_titles,
+                        can_split,
+                        drag: self.pane_drag.clone(),
+                        bounds_out: self.split_bounds.clone(),
+                        modal_or_drawer_open: modal_open || self.drawer_open,
+                    },
                     on_action,
+                    on_cmd.clone(),
+                    on_split,
                 );
 
                 root.bg(rgb(bg))
@@ -1110,7 +1454,7 @@ impl Render for Root {
                             .pb(eff.bottom)
                             .pl(eff.left.max(px(3.0)))
                             .pr(eff.right.max(px(3.0)))
-                            .child(div().flex_1().min_h_0().w_full().when(!page_open, |d| d.child(canvas)))
+                            .child(div().flex_1().min_h_0().w_full().when(!page_open, |d| d.child(workspace)))
                             .when(props.has_selection, |d| {
                                 d.child(render_selection_bar(&theme, on_cmd.clone()))
                             })
@@ -1165,6 +1509,8 @@ fn android_main(app: android_activity::AndroidApp) {
     let blink_ms = config.cursor_blink_ms;
     let core: Shared = Arc::new(Mutex::new(Core {
         sessions: SessionManager::new(),
+        panes: None,
+        split_bounds: Arc::new(Mutex::new(SplitRect::new(0.0, 0.0, 360.0, 640.0))),
         config,
         mods: ModifiersState::default(),
         last_tap: [0; 4],

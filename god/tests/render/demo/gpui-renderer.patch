@@ -159,7 +159,7 @@
 
      let gradient = prepare_gradient_color(
          quad.background.tag,
-@@ -557,21 +579,129 @@
+@@ -557,21 +579,133 @@
      out.background_color1 = gradient.color1;
      out.border_color = hsla_to_rgba(quad.border_color);
      out.quad_id = instance_id;
@@ -242,6 +242,10 @@
 +    if (any(input.clip_distances < vec4<f32>(0.0))) {
 +        return vec4<f32>(0.0);
 +    }
++    // Adjacent small flat fills can share this draw with rounded rectangles.
++    if (all(input.shape == vec2<f32>(0.0))) {
++        return blend_color(input.fill, 1.0);
++    }
 +    let half_size = input.bounds.zw;
 +    let p = input.position.xy * globals.pos_scale - input.bounds.xy - half_size;
 +    let d = abs(p) - half_size;
@@ -293,7 +297,7 @@
 
      let unrounded = quad.corner_radii.top_left == 0.0 &&
          quad.corner_radii.bottom_left == 0.0 &&
-@@ -589,9 +719,23 @@
+@@ -589,9 +723,23 @@
 
      let size = quad.bounds.size;
      let half_size = size / 2.0;
@@ -318,7 +322,7 @@
      // Signed distance field threshold for inclusion of pixels. 0.5 is the
      // minimum distance between the center of the pixel and the edge.
      let antialias_threshold = 0.5;
-@@ -1006,13 +1150,13 @@
+@@ -1006,13 +1154,13 @@
      let shadow = load_shadow(input.shadow_id);
      let half_size = shadow.bounds.size / 2.0;
      let center = shadow.bounds.origin + half_size;
@@ -334,7 +338,7 @@
          alpha = saturate(0.5 - distance);
      } else {
          // The signal is only non-zero in a limited range, so don't waste samples
-@@ -1037,7 +1181,7 @@
+@@ -1037,7 +1185,7 @@
          // The inset shadow is the complement of the (blurred) hole rect, clipped to the element.
          // `saturate(0.5 - d)` gives a 1-pixel antialiased edge: d <= -0.5 -> 1, d >= 0.5 -> 0.
          alpha = 1.0 - alpha;
@@ -343,7 +347,7 @@
                                          shadow.element_corner_radii);
          alpha *= saturate(0.5 - element_distance);
      }
-@@ -1104,7 +1248,7 @@
+@@ -1104,7 +1252,7 @@
          background.solid,
          background.colors,
      );
@@ -352,7 +356,27 @@
          prepared_gradient.solid, prepared_gradient.color0, prepared_gradient.color1);
      return vec4<f32>(color.rgb * color.a * alpha, color.a * alpha);
  }
-@@ -1144,6 +1288,12 @@
+@@ -1113,6 +1261,7 @@
+
+ struct PathSprite {
+     bounds: Bounds,
++    offset: vec2<f32>,
+ }
+
+
+@@ -1127,9 +1276,9 @@
+     let sprite = load_path_sprite(instance_id);
+     // Don't apply content mask because it was already accounted for when rasterizing the path.
+     let device_position = to_device_position(unit_vertex, sprite.bounds);
+-    // For screen-space intermediate texture, convert screen position to texture coordinates
++    // The atlas translation is integral, preserving subpixel coverage.
+     let screen_position = sprite.bounds.origin + unit_vertex * sprite.bounds.size;
+-    let texture_coords = screen_position / globals.viewport_size;
++    let texture_coords = (screen_position + sprite.offset) / vec2<f32>(textureDimensions(t_sprite));
+
+     var out = PathVarying();
+     out.position = device_position;
+@@ -1144,6 +1293,12 @@
      return sample;
  }
 
@@ -365,7 +389,7 @@
  // --- underlines --- //
 
  struct Underline {
-@@ -1196,7 +1346,7 @@
+@@ -1196,7 +1351,7 @@
 
      let half_thickness = underline.thickness * 0.5;
 
@@ -374,7 +398,7 @@
      let frequency = M_PI_F * WAVE_FREQUENCY * underline.thickness / underline.bounds.size.y;
      let amplitude = (underline.thickness * WAVE_HEIGHT_RATIO) / underline.bounds.size.y;
 
-@@ -1300,7 +1450,7 @@
+@@ -1300,7 +1455,7 @@
      }
 
      let sprite = load_poly_sprite(input.sprite_id);
@@ -383,6 +407,19 @@
 
      var color = sample;
      if (sprite.grayscale != 0u) {
+--- a/src/shaders_webgl.wgsl
++++ b/src/shaders_webgl.wgsl
+@@ -217,8 +217,8 @@
+ }
+
+ fn load_path_sprite(instance_id: u32) -> PathSprite {
+-    var cursor = instance_cursor(instance_id * 4u);
+-    return PathSprite(read_bounds(&cursor));
++    var cursor = instance_cursor(instance_id * 6u);
++    return PathSprite(read_bounds(&cursor), read_vec2_f32(&cursor));
+ }
+
+ fn load_underline(instance_id: u32) -> Underline {
 --- a/src/wgpu_renderer.rs
 +++ b/src/wgpu_renderer.rs
 @@ -17,6 +17,9 @@
@@ -404,7 +441,15 @@
  }
 
  #[repr(C)]
-@@ -126,9 +129,12 @@
+@@ -101,6 +104,7 @@
+ #[repr(C)]
+ struct PathSprite {
+     bounds: Bounds<ScaledPixels>,
++    offset: [f32; 2],
+ }
+
+ #[derive(Clone, Debug)]
+@@ -126,9 +130,12 @@
 
  struct WgpuPipelines {
      quads: wgpu::RenderPipeline,
@@ -417,7 +462,7 @@
      underlines: wgpu::RenderPipeline,
      mono_sprites: wgpu::RenderPipeline,
      subpixel_sprites: Option<wgpu::RenderPipeline>,
-@@ -181,6 +187,7 @@
+@@ -181,6 +188,7 @@
 
  /// GPU resources that must be dropped together during device recovery.
  struct WgpuResources {
@@ -425,15 +470,36 @@
      device: Arc<wgpu::Device>,
      queue: Arc<wgpu::Queue>,
      pipelines: WgpuPipelines,
-@@ -204,6 +211,7 @@
+@@ -191,6 +199,12 @@
+     globals_bind_group: wgpu::BindGroup,
+     path_globals_bind_group: wgpu::BindGroup,
+     instance_data: InstanceData,
++    // A binding is valid only for this particular buffer (or WebGL texture).
++    instance_groups: FxHashMap<(u64, u64), wgpu::BindGroup>,
++    path_group: Option<wgpu::BindGroup>,
++    path_offsets: Vec<[f32; 2]>,
++    idle_path_frames: u8,
++    small_frames: u8,
+     path_intermediate_texture: Option<wgpu::Texture>,
+     path_intermediate_view: Option<wgpu::TextureView>,
+     path_msaa_texture: Option<wgpu::Texture>,
+@@ -204,6 +218,15 @@
 
  impl WgpuResources {
      fn invalidate_intermediate_textures(&mut self) {
 +        self.cache = retained::Cache::default();
++        self.instance_groups.clear();
++        self.release_paths();
++    }
++
++    fn release_paths(&mut self) {
++        self.cache.icons = None;
++        self.path_group = None;
++        self.path_offsets.clear();
          self.path_intermediate_texture = None;
          self.path_intermediate_view = None;
          self.path_msaa_texture = None;
-@@ -211,7 +219,70 @@
+@@ -211,7 +234,70 @@
      }
  }
 
@@ -504,7 +570,7 @@
      resources: WgpuResources,
      atlas: Arc<WgpuAtlas>,
      path_globals_offset: u64,
-@@ -244,6 +315,59 @@
+@@ -244,6 +330,59 @@
      Released,
  }
 
@@ -564,7 +630,7 @@
  pub struct WgpuRenderer {
      /// Shared GPU context for device recovery coordination (unused on WASM).
      #[allow(dead_code)]
-@@ -448,8 +572,8 @@
+@@ -448,8 +587,8 @@
 
          let max_texture_size = device.limits().max_texture_dimension_2d;
 
@@ -575,7 +641,7 @@
          let clamped_width = requested_width.min(max_texture_size);
          let clamped_height = requested_height.min(max_texture_size);
 
-@@ -461,17 +585,31 @@
+@@ -461,17 +600,31 @@
              );
          }
 
@@ -612,7 +678,7 @@
              alpha_mode,
              view_formats: vec![],
          };
-@@ -781,7 +919,12 @@
+@@ -781,7 +934,12 @@
                      module,
                      entry_point: Some(vs_entry),
                      buffers: &[],
@@ -626,7 +692,7 @@
                  },
                  fragment: Some(wgpu::FragmentState {
                      module,
-@@ -822,6 +965,32 @@
+@@ -822,6 +980,32 @@
              &shader_module,
          );
 
@@ -659,7 +725,7 @@
          let shadows = create_pipeline(
              "shadows",
              "vs_shadow",
-@@ -869,6 +1038,14 @@
+@@ -869,6 +1053,14 @@
              &shader_module,
          );
 
@@ -674,7 +740,7 @@
          let underlines = create_pipeline(
              "underlines",
              "vs_underline",
-@@ -957,9 +1134,12 @@
+@@ -957,9 +1149,12 @@
 
          WgpuPipelines {
              quads,
@@ -687,7 +753,7 @@
              underlines,
              mono_sprites,
              subpixel_sprites,
-@@ -1025,8 +1205,8 @@
+@@ -1025,8 +1220,8 @@
      /// Records the new drawable size and reconfigures the surface when one is present.
      /// The size is kept even without GPU resources so that recovery restores it.
      pub fn update_drawable_size(&mut self, size: Size<DevicePixels>) {
@@ -698,7 +764,7 @@
 
          if width == self.surface_config.width && height == self.surface_config.height {
              return;
-@@ -1146,6 +1326,7 @@
+@@ -1146,6 +1341,7 @@
      }
 
      pub fn draw(&mut self, scene: &Scene) -> bool {
@@ -706,7 +772,7 @@
          #[cfg(target_family = "wasm")]
          if self.device_lost() {
              if matches!(self.state, RendererState::Ready { .. }) {
-@@ -1169,6 +1350,7 @@
+@@ -1169,6 +1365,7 @@
              self.device_errors
                  .observe_error(&mut self.observed_error_generation)
          }) {
@@ -714,7 +780,7 @@
              self.failed_frame_count += 1;
              log::error!(
                  "GPU error during frame (failure {} of 10): {error}",
-@@ -1210,11 +1392,13 @@
+@@ -1210,11 +1407,13 @@
              }
          };
 
@@ -730,7 +796,7 @@
          };
          let frame_view = frame
              .texture
-@@ -1232,7 +1416,19 @@
+@@ -1232,7 +1431,19 @@
              return false;
          }
 
@@ -750,7 +816,7 @@
          true
      }
  }
-@@ -1363,7 +1559,9 @@
+@@ -1363,7 +1574,9 @@
          let max_texture_size = device.limits().max_texture_dimension_2d;
 
          Self {
@@ -760,26 +826,78 @@
                  device,
                  queue,
                  pipelines,
-@@ -1417,6 +1615,7 @@
+@@ -1374,6 +1587,11 @@
+                 globals_bind_group,
+                 path_globals_bind_group,
+                 instance_data,
++                instance_groups: FxHashMap::default(),
++                path_group: None,
++                path_offsets: Vec::new(),
++                idle_path_frames: 0,
++                small_frames: 0,
+                 path_intermediate_texture: None,
+                 path_intermediate_view: None,
+                 path_msaa_texture: None,
+@@ -1403,8 +1621,7 @@
+         &mut self.resources
+     }
+
+-    /// Path rendering goes through an intermediate texture that must match the frame
+-    /// target's dimensions, so the textures are keyed by size and rebuilt on mismatch.
++    /// Raster targets are sized to the icon atlas or the fallback screen-space pass.
+     fn ensure_intermediate_textures(&mut self, size: Size<DevicePixels>) {
+         let width = size.width.0 as u32;
+         let height = size.height.0 as u32;
+@@ -1417,12 +1634,14 @@
              return;
          }
 
 +        self.resources.cache.icons = None;
          let format = self.target_format;
          let path_sample_count = self.rendering_params.path_sample_count;
-         let resources = &mut self.resources;
-@@ -1459,7 +1658,9 @@
+-        let resources = &mut self.resources;
+-
+         let (texture, view) =
+-            Self::create_path_intermediate(&resources.device, format, width, height);
++            Self::create_path_intermediate(&self.resources.device, format, width, height);
++        let group = self.create_texture_bind_group("path_intermediate_texture_bind_group", &view);
++        let resources = &mut self.resources;
++        resources.path_group = Some(group);
+         resources.path_intermediate_texture = Some(texture);
+         resources.path_intermediate_view = Some(view);
+
+@@ -1459,7 +1678,29 @@
          );
 
          self.atlas.before_frame();
 -        self.ensure_intermediate_textures(size);
++        let mut path_size = size;
++        let packed = retained::pack(scene, size);
++        let offsets = if let Some((atlas_size, offsets)) = packed {
++            path_size = atlas_size;
++            log::trace!(target: "gpui_retained", "packed atlas {}x{}", path_size.width.0, path_size.height.0);
++            offsets
++        } else {
++            Vec::new()
++        };
 +        if !scene.paths.is_empty() {
-+            self.ensure_intermediate_textures(size);
++            self.resources.idle_path_frames = 0;
++            self.ensure_intermediate_textures(path_size);
++            if self.resources.path_offsets != offsets {
++                self.resources.cache.icons = None;
++                self.resources.path_offsets = offsets;
++            }
++        } else if self.resources.path_intermediate_texture.is_some() {
++            self.resources.idle_path_frames += 1;
++            if self.resources.idle_path_frames >= 8 {
++                log::trace!(target: "gpui_retained", "idle atlas released");
++                self.resources.release_paths();
++            }
 +        }
 
          let gamma_params = GammaParams {
              gamma_ratios: self.rendering_params.gamma_ratios,
-@@ -1471,10 +1672,12 @@
+@@ -1471,11 +1712,12 @@
          let globals = GlobalParams {
              viewport_size: [size.width.0 as f32, size.height.0 as f32],
              premultiplied_alpha: premultiplied_alpha as u32,
@@ -788,12 +906,13 @@
          };
          let path_globals = GlobalParams {
              premultiplied_alpha: 0,
-+            // Заготовка путей рисуется в текстуру полного размера: пересчёт координат не нужен.
+-            ..globals
++            viewport_size: [path_size.width.0 as f32, path_size.height.0 as f32],
 +            pos_scale: 1.0,
-             ..globals
          };
          self.resources.queue.write_buffer(
-@@ -1493,8 +1696,9 @@
+             &self.resources.globals_buffer,
+@@ -1493,8 +1735,9 @@
              bytemuck::bytes_of(&gamma_params),
          );
 
@@ -804,7 +923,7 @@
                  // Queue writes are staged before encoding; flush them even if the frame fails.
                  self.resources.queue.submit(std::iter::empty());
              })
-@@ -1505,6 +1709,8 @@
+@@ -1505,6 +1748,8 @@
          scene: &Scene,
          frame_view: &wgpu::TextureView,
          clear_color: wgpu::Color,
@@ -813,7 +932,7 @@
      ) -> Result<wgpu::SubmissionIndex> {
          let mut instance_offset = 0;
          let instance_bindings = self
-@@ -1530,6 +1736,103 @@
+@@ -1530,6 +1775,210 @@
                      label: Some("main_encoder"),
                  });
 
@@ -826,7 +945,7 @@
 +        let timed = timer.is_some();
 +        // A shared path atlas keeps icon batches in their original painter order
 +        // without breaking the main pass. On a miss, populate it once up front.
-+        let icons = retained::icons(scene);
++        let icons = retained::icons(scene, !self.resources.path_offsets.is_empty());
 +        let shared_paths = icons.is_some();
 +        let reuse_icons = shared_paths && icons == self.resources.cache.icons;
 +        if shared_paths && !reuse_icons {
@@ -839,17 +958,31 @@
 +        let background = background_clear(scene, viewport);
 +        let clear_color = background.unwrap_or(clear_color);
 +        let size = [viewport[0] as u32, viewport[1] as u32];
-+        let eligible = retained::enabled() && background.is_some() && render_scale() == 1.0
-+            && (scene.paths.is_empty() || shared_paths) && !self.uses_webgl_instance_data
-+            && (size[0] as u64 * size[1] as u64 <= 4_194_304);
++        let eligible = retained::enabled()
++            && background.is_some()
++            && render_scale() == 1.0
++            && (scene.paths.is_empty() || shared_paths)
++            && !self.uses_webgl_instance_data
++            && self.layer_fits_budget(size);
 +        let (base, overlay) = retained::batches(scene, viewport, eligible);
 +        let snapshot = if eligible && (base.len() > 1 || scene.quads.len() > 1) {
-+            retained::snapshot(scene, &base, size, self.atlas.content_epoch(), self.is_bgr, premultiplied)
-+        } else { None };
++            retained::snapshot(
++                scene,
++                &base,
++                size,
++                self.atlas.content_epoch(),
++                self.is_bgr,
++                premultiplied,
++            )
++        } else {
++            None
++        };
 +
 +        use retained::Damage;
 +        let previous = self.resources.cache.previous.take();
-+        let damage = snapshot.as_ref().map_or(Damage::Full, |s| s.damage(previous.as_ref()));
++        let damage = snapshot
++            .as_ref()
++            .map_or(Damage::Full, |s| s.damage(previous.as_ref()));
 +        self.resources.cache.previous = snapshot;
 +        // Don't pay for a second pass on large updates or on the first frame
 +        // unless there is an overlay. A swapchain image is never assumed valid.
@@ -860,9 +993,14 @@
 +            let resized = previous.as_ref().is_none_or(|s| s.size != size);
 +            let refresh = layer.is_none() || resized || matches!(damage, Damage::Full);
 +            if layer.is_none() || resized {
-+                let (_, view) = Self::create_path_intermediate(&self.resources.device,
-+                    self.target_format, size[0], size[1]);
-+                layer = Some(view);
++                let (_, view) = Self::create_path_intermediate(
++                    &self.resources.device,
++                    self.target_format,
++                    size[0],
++                    size[1],
++                );
++                let group = self.create_texture_bind_group("layer_texture", &view);
++                layer = Some((view, group));
 +            }
 +            if !refresh {
 +                log::trace!(target: "gpui_retained", "layer {damage:?}");
@@ -874,22 +1012,58 @@
 +                };
 +                // A partial replay includes the original opaque first quad. It
 +                // erases old glyphs/cursor pixels inside the scissor before blending.
-+                let load = if scissor.is_some() { wgpu::LoadOp::Load }
-+                    else { wgpu::LoadOp::Clear(clear_color) };
-+                self.encode_pass(scene, &mut encoder, &instance_bindings, &mut instance_offset,
-+                    layer.as_ref().unwrap(), viewport, base, load, scissor.is_none(),
-+                    shared_paths, scissor, None)?;
++                let load = if scissor.is_some() {
++                    wgpu::LoadOp::Load
++                } else {
++                    wgpu::LoadOp::Clear(clear_color)
++                };
++                self.encode_pass(
++                    scene,
++                    &mut encoder,
++                    &instance_bindings,
++                    &mut instance_offset,
++                    &layer.as_ref().unwrap().0,
++                    viewport,
++                    base,
++                    load,
++                    scissor.is_none(),
++                    shared_paths,
++                    scissor,
++                    None,
++                )?;
 +            }
-+            self.encode_pass(scene, &mut encoder, &instance_bindings, &mut instance_offset,
-+                frame_view, viewport, overlay, wgpu::LoadOp::Clear(clear_color), false,
-+                shared_paths, None, layer.as_ref())?;
++            self.encode_pass(
++                scene,
++                &mut encoder,
++                &instance_bindings,
++                &mut instance_offset,
++                frame_view,
++                viewport,
++                overlay,
++                wgpu::LoadOp::Clear(clear_color),
++                false,
++                shared_paths,
++                None,
++                layer.as_ref().map(|(_, group)| group),
++            )?;
 +            self.resources.cache.layer = layer;
 +        } else {
 +            let mut all = base;
 +            all.extend(overlay);
-+            self.encode_pass(scene, &mut encoder, &instance_bindings, &mut instance_offset,
-+                frame_view, viewport, all, wgpu::LoadOp::Clear(clear_color), background.is_some(),
-+                shared_paths, None, None)?;
++            self.encode_pass(
++                scene,
++                &mut encoder,
++                &instance_bindings,
++                &mut instance_offset,
++                frame_view,
++                viewport,
++                all,
++                wgpu::LoadOp::Clear(clear_color),
++                background.is_some(),
++                shared_paths,
++                None,
++                None,
++            )?;
 +        }
 +
 +        let timer = self.timer.as_ref().filter(|_| timed);
@@ -903,21 +1077,73 @@
 +        if let Some(t) = timer {
 +            t.read(queue.get_timestamp_period());
 +        }
++        self.trim_instance_buffer(instance_offset);
 +        Ok(submission)
++    }
++
++    // Budget the optional RGBA8 layer together with path targets. Required
++    // scene storage can exceed the budget and is never silently truncated.
++    fn layer_fits_budget(&self, size: [u32; 2]) -> bool {
++        let bytes = |t: &wgpu::Texture| {
++            u64::from(t.width()) * u64::from(t.height()) * 4 * u64::from(t.sample_count())
++        };
++        let path = self
++            .resources
++            .path_intermediate_texture
++            .as_ref()
++            .map_or(0, bytes)
++            + self.resources.path_msaa_texture.as_ref().map_or(0, bytes);
++        let layer = u64::from(size[0]) * u64::from(size[1]) * 4;
++        layer <= 16 * 1024 * 1024 && path + layer + self.instance_data_capacity <= 32 * 1024 * 1024
++    }
++
++    fn trim_instance_buffer(&mut self, used: u64) {
++        const FLOOR: u64 = 2 * 1024 * 1024;
++        let r = &mut self.resources;
++        if self.uses_webgl_instance_data
++            || self.instance_data_capacity <= FLOOR
++            || used > self.instance_data_capacity / 4
++        {
++            r.small_frames = 0;
++            return;
++        }
++        r.small_frames += 1;
++        if r.small_frames < 120 {
++            return;
++        }
++        let capacity = (used * 2).next_power_of_two().max(FLOOR);
++        r.instance_groups.clear();
++        r.instance_data = InstanceData::Storage(r.device.create_buffer(&wgpu::BufferDescriptor {
++            label: Some("instance_buffer"),
++            size: capacity,
++            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
++            mapped_at_creation: false,
++        }));
++        r.small_frames = 0;
++        self.instance_data_capacity = capacity;
++        log::trace!(target: "gpui_retained", "instance buffer trimmed to {capacity}");
 +    }
 +
 +    #[allow(clippy::too_many_arguments)]
 +    fn encode_pass(
-+        &mut self, scene: &Scene, encoder: &mut wgpu::CommandEncoder,
-+        instance_bindings: &InstanceBindings, instance_offset: &mut u64,
-+        frame_view: &wgpu::TextureView, viewport: [f32;2], draws: Vec<PrimitiveBatch>,
-+        load: wgpu::LoadOp<wgpu::Color>, skip_background: bool, shared_paths: bool,
-+        scissor: Option<[u32;4]>, layer: Option<&wgpu::TextureView>,
++        &mut self,
++        scene: &Scene,
++        encoder: &mut wgpu::CommandEncoder,
++        instance_bindings: &InstanceBindings,
++        instance_offset: &mut u64,
++        frame_view: &wgpu::TextureView,
++        viewport: [f32; 2],
++        draws: Vec<PrimitiveBatch>,
++        load: wgpu::LoadOp<wgpu::Color>,
++        skip_background: bool,
++        shared_paths: bool,
++        scissor: Option<[u32; 4]>,
++        layer: Option<&wgpu::BindGroup>,
 +    ) -> Result<()> {
          {
              let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                  label: Some("main_pass"),
-@@ -1537,7 +1840,7 @@
+@@ -1537,7 +1986,7 @@
                      view: frame_view,
                      resolve_target: None,
                      ops: wgpu::Operations {
@@ -926,26 +1152,33 @@
                          store: wgpu::StoreOp::Store,
                      },
                      depth_slice: None,
-@@ -1546,14 +1849,49 @@
+@@ -1546,14 +1995,52 @@
                  ..Default::default()
              });
 
 -            for batch in scene.batches() {
-+            if let Some([x,y,w,h]) = scissor {
-+                pass.set_scissor_rect(x,y,w,h);
++            if let Some([x, y, w, h]) = scissor {
++                pass.set_scissor_rect(x, y, w, h);
 +            }
-+            if let Some(view) = layer {
-+                let sprite = PathSprite {bounds: Bounds { origin: Point::default(), size: Size {
-+                    width: ScaledPixels(viewport[0]), height: ScaledPixels(viewport[1]),
-+                }}};
-+                let instances = self.write_instance_binding("layer_sprite", instance_offset, &[sprite])?;
-+                let texture = self.create_texture_bind_group("layer_texture", view);
++            if let Some(texture) = layer {
++                let sprite = PathSprite {
++                    offset: [0.; 2],
++                    bounds: Bounds {
++                        origin: Point::default(),
++                        size: Size {
++                            width: ScaledPixels(viewport[0]),
++                            height: ScaledPixels(viewport[1]),
++                        },
++                    },
++                };
++                let instances =
++                    self.write_instance_binding("layer_sprite", instance_offset, &[sprite])?;
 +                let resources = self.resources();
 +                pass.set_pipeline(&resources.pipelines.layer);
 +                pass.set_bind_group(0, &resources.globals_bind_group, &[]);
 +                pass.set_bind_group(1, &instances.bind_group, &[]);
-+                pass.set_bind_group(2, &texture, &[]);
-+                pass.draw(0..4, instances.first_instance..instances.first_instance+1);
++                pass.set_bind_group(2, texture, &[]);
++                pass.draw(0..4, instances.first_instance..instances.first_instance + 1);
 +            }
 +
 +            for batch in draws {
@@ -961,11 +1194,7 @@
 +                        let mut start = range.start.max(usize::from(skip_background));
 +                        let pipelines = &self.resources().pipelines;
 +                        while start < range.end {
-+                            let kind = quad_kind(&scene.quads[start]);
-+                            let mut end = start + 1;
-+                            while end < range.end && quad_kind(&scene.quads[end]) == kind {
-+                                end += 1;
-+                            }
++                            let (kind, end) = retained::quad_run(&scene.quads, start, range.end);
 +                            let pipeline = match kind {
 +                                QuadKind::Plain => &pipelines.quads_plain,
 +                                QuadKind::Uniform => &pipelines.quads_uniform,
@@ -983,34 +1212,47 @@
                      PrimitiveBatch::Shadows(range) => self.draw_instances(
                          &instance_bindings.shadows,
                          &self.resources().pipelines.shadows,
-@@ -1566,11 +1904,15 @@
+@@ -1561,17 +2048,24 @@
+                         &mut pass,
+                     ),
+                     PrimitiveBatch::Paths(range) => {
++                        let first = range.start;
+                         let paths = &scene.paths[range];
+                         if paths.is_empty() {
                              continue;
                          }
 
 +                        if shared_paths {
-+                            self.draw_paths_from_intermediate(paths, instance_offset, &mut pass)?;
++                            self.draw_paths_from_intermediate(
++                                paths,
++                                first,
++                                instance_offset,
++                                &mut pass,
++                            )?;
 +                            continue;
 +                        }
                          drop(pass);
-                         let rasterized = self.draw_paths_to_intermediate(
+-                        let rasterized = self.draw_paths_to_intermediate(
 -                            &mut encoder,
-+                            encoder,
-                             paths,
+-                            paths,
 -                            &mut instance_offset,
-+                            instance_offset,
-                         )?;
+-                        )?;
++                        let rasterized =
++                            self.draw_paths_to_intermediate(encoder, paths, instance_offset)?;
 
                          pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-@@ -1591,7 +1933,7 @@
+                             label: Some("main_pass_continued"),
+@@ -1591,7 +2085,8 @@
                          if rasterized {
                              self.draw_paths_from_intermediate(
                                  paths,
 -                                &mut instance_offset,
++                                first,
 +                                instance_offset,
                                  &mut pass,
                              )?;
                          }
-@@ -1641,11 +1983,7 @@
+@@ -1641,11 +2136,7 @@
              }
          }
 
@@ -1023,7 +1265,147 @@
      }
 
      fn write_instances(
-@@ -2576,6 +2914,69 @@
+@@ -1817,15 +2308,25 @@
+     fn draw_paths_from_intermediate(
+         &mut self,
+         paths: &[Path<ScaledPixels>],
++        first: usize,
+         instance_offset: &mut u64,
+         pass: &mut wgpu::RenderPass<'_>,
+     ) -> Result<()> {
++        let offset = |i: usize| {
++            self.resources
++                .path_offsets
++                .get(first + i)
++                .copied()
++                .unwrap_or_default()
++        };
+         let first_path = &paths[0];
+         let sprites: Vec<PathSprite> = if paths.last().map(|p| &p.order) == Some(&first_path.order)
+         {
+             paths
+                 .iter()
+-                .map(|p| PathSprite {
++                .enumerate()
++                .map(|(i, p)| PathSprite {
++                    offset: offset(i),
+                     bounds: p.clipped_bounds(),
+                 })
+                 .collect()
+@@ -1834,23 +2335,22 @@
+             for path in paths.iter().skip(1) {
+                 bounds = bounds.union(&path.clipped_bounds());
+             }
+-            vec![PathSprite { bounds }]
++            vec![PathSprite {
++                bounds,
++                offset: offset(0),
++            }]
+         };
+
+-        let Some(path_intermediate_view) = self.resources().path_intermediate_view.clone() else {
+-            return Ok(());
+-        };
+         let instances =
+             self.write_instance_binding("path_sprites_bind_group", instance_offset, &sprites)?;
+-        let texture = self.create_texture_bind_group(
+-            "path_intermediate_texture_bind_group",
+-            &path_intermediate_view,
+-        );
+         let resources = self.resources();
++        let Some(texture) = resources.path_group.as_ref() else {
++            return Ok(());
++        };
+         pass.set_pipeline(&resources.pipelines.paths);
+         pass.set_bind_group(0, &resources.globals_bind_group, &[]);
+         pass.set_bind_group(1, &instances.bind_group, &[]);
+-        pass.set_bind_group(2, &texture, &[]);
++        pass.set_bind_group(2, texture, &[]);
+         pass.draw(
+             0..4,
+             instances.first_instance..instances.first_instance + sprites.len() as u32,
+@@ -1865,10 +2365,22 @@
+         instance_offset: &mut u64,
+     ) -> Result<bool> {
+         let mut vertices = Vec::new();
+-        for path in paths {
+-            let bounds = path.clipped_bounds();
++        for (i, path) in paths.iter().enumerate() {
++            // Packed paths are always rasterized together. Fallback passes use zero offset.
++            let [x, y] = self
++                .resources
++                .path_offsets
++                .get(i)
++                .copied()
++                .unwrap_or_default();
++            let shift = Point {
++                x: ScaledPixels(x),
++                y: ScaledPixels(y),
++            };
++            let mut bounds = path.clipped_bounds();
++            bounds.origin = bounds.origin + shift;
+             vertices.extend(path.vertices.iter().map(|v| PathRasterizationVertex {
+-                xy_position: v.xy_position,
++                xy_position: v.xy_position + shift,
+                 st_position: v.st_position,
+                 color: path.color,
+                 bounds,
+@@ -1904,7 +2416,12 @@
+                     resolve_target,
+                     ops: wgpu::Operations {
+                         load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+-                        store: wgpu::StoreOp::Store,
++                        // The resolved image is sampled, never the multisample attachment.
++                        store: if resolve_target.is_some() {
++                            wgpu::StoreOp::Discard
++                        } else {
++                            wgpu::StoreOp::Store
++                        },
+                     },
+                     depth_slice: None,
+                 })],
+@@ -1974,6 +2491,18 @@
+                 }
+             }
+         }
++        let key = if self.uses_webgl_instance_data {
++            (0, 0)
++        } else {
++            (offset, size)
++        };
++        if let Some(group) = resources.instance_groups.get(&key) {
++            log::trace!(target: "gpui_retained", "instance group reused");
++            return Ok(InstanceBinding {
++                bind_group: group.clone(),
++                first_instance,
++            });
++        }
+         let bind_group = resources
+             .device
+             .create_bind_group(&wgpu::BindGroupDescriptor {
+@@ -1995,6 +2524,12 @@
+                     },
+                 }],
+             });
++        if self.resources.instance_groups.len() >= 96 {
++            self.resources.instance_groups.clear();
++        }
++        self.resources
++            .instance_groups
++            .insert(key, bind_group.clone());
+         Ok(InstanceBinding {
+             bind_group,
+             first_instance,
+@@ -2109,6 +2644,8 @@
+         // only subsequent writes land in the new allocation.
+         let uses_webgl_instance_data = self.uses_webgl_instance_data;
+         let resources = self.resources_mut();
++        resources.instance_groups.clear();
++        resources.small_frames = 0;
+         if uses_webgl_instance_data {
+             let max_texture_dimension = resources.device.limits().max_texture_dimension_2d;
+             let (instance_data, actual_capacity) =
+@@ -2576,6 +3113,69 @@
      }
  }
 
@@ -1093,7 +1475,16 @@
  fn instance_range(range: Range<usize>) -> Range<u32> {
      range.start as u32..range.end as u32
  }
-@@ -2958,3 +3359,17 @@
+@@ -2833,7 +3433,7 @@
+         assert_eq!(std::mem::size_of::<Quad>(), 40 * 4);
+         assert_eq!(std::mem::size_of::<Shadow>(), 28 * 4);
+         assert_eq!(std::mem::size_of::<PathRasterizationVertex>(), 26 * 4);
+-        assert_eq!(std::mem::size_of::<PathSprite>(), 4 * 4);
++        assert_eq!(std::mem::size_of::<PathSprite>(), 6 * 4);
+         assert_eq!(std::mem::size_of::<Underline>(), 16 * 4);
+         assert_eq!(std::mem::size_of::<MonochromeSprite>(), 28 * 4);
+         assert_eq!(std::mem::size_of::<SubpixelSprite>(), 28 * 4);
+@@ -2958,3 +3558,17 @@
          );
      }
  }
@@ -1113,7 +1504,7 @@
 +}
 --- /dev/null
 +++ b/src/retained.rs
-@@ -0,0 +1,391 @@
+@@ -0,0 +1,525 @@
 +//! Per-renderer caches. Keys compare typed inputs, never pointers, hashes or struct padding.
 +use super::*;
 +use gpui::{AtlasTile, BorderStyle, Corners, Edges, Hsla, PaddedBool32, TransformationMatrix};
@@ -1150,7 +1541,7 @@
 +// Reuse the screen-space path texture as a sparse atlas. Rasterize all groups
 +// before the first main pass only when their sampling footprints are disjoint.
 +// Different-order groups use a union sprite, so include its empty space too.
-+pub(super) fn icons(scene: &Scene) -> Option<Vec<Icon>> {
++pub(super) fn icons(scene: &Scene, packed: bool) -> Option<Vec<Icon>> {
 +    if !enabled()
 +        || scene.paths.is_empty()
 +        || scene.paths.len() > 128
@@ -1158,6 +1549,9 @@
 +        || scene.paths.iter().any(|p| p.vertices.is_empty())
 +    {
 +        return None;
++    }
++    if packed {
++        return Some(scene.paths.iter().map(icon).collect());
 +    }
 +    let mut occupied: Vec<Rect> = Vec::new();
 +    for batch in scene.batches() {
@@ -1357,6 +1751,17 @@
 +    premultiplied: bool,
 +) -> Option<Snapshot> {
 +    use PrimitiveBatch::*;
++    // Bound the CPU history as well. Large scenes use direct rendering.
++    if scene.quads.len()
++        + scene.monochrome_sprites.len()
++        + scene.subpixel_sprites.len()
++        + scene.polychrome_sprites.len()
++        + scene.paths.len()
++        + scene.underlines.len()
++        > 8192
++    {
++        return None;
++    }
 +    let mut items = Vec::new();
 +    for batch in draws {
 +        match batch {
@@ -1442,7 +1847,7 @@
 +pub(super) struct Cache {
 +    pub icons: Option<Vec<Icon>>,
 +    pub previous: Option<Snapshot>,
-+    pub layer: Option<wgpu::TextureView>,
++    pub layer: Option<(wgpu::TextureView, wgpu::BindGroup)>,
 +}
 +
 +#[derive(Clone, Copy, Debug)]
@@ -1504,4 +1909,124 @@
 +            Damage::Rect([x, y, width, height])
 +        }
 +    }
++}
++
++// Keep large fills on the plain pipeline. Small flat rectangles next to a
++// uniform border can use that pipeline's exact flat branch in a single draw.
++pub(super) fn quad_run(quads: &[gpui::Quad], start: usize, limit: usize) -> (QuadKind, usize) {
++    let first = quad_kind(&quads[start]);
++    let mut end = start + 1;
++    let small = |q: &gpui::Quad| q.bounds.size.width.0 * q.bounds.size.height.0 <= 4096.;
++    let mut mixed = false;
++    let mut kind = first;
++    if enabled()
++        && (first == QuadKind::Uniform || (first == QuadKind::Plain && small(&quads[start])))
++    {
++        while end < limit {
++            let next = quad_kind(&quads[end]);
++            match next {
++                QuadKind::Uniform => kind = QuadKind::Uniform,
++                QuadKind::Plain if small(&quads[end]) => (),
++                _ => break,
++            }
++            mixed |= next != first;
++            end += 1;
++        }
++    }
++    if mixed {
++        log::trace!(target:"gpui_retained","mixed quad run");
++    }
++    while end < limit && quad_kind(&quads[end]) == kind {
++        end += 1;
++    }
++    (kind, end)
++}
++
++// Shelf-pack compact solid paths. Reserve a transparent gutter, and move
++// vertices only by even integer pixels to preserve the 2x2 derivative grid.
++// A batch rendered with a union sprite must move as a unit.
++pub(super) fn pack(
++    scene: &Scene,
++    screen: Size<DevicePixels>,
++) -> Option<(Size<DevicePixels>, Vec<[f32; 2]>)> {
++    let paths = &scene.paths;
++    if !enabled()
++        || paths.is_empty()
++        || paths.len() > 128
++        || render_scale() != 1.
++        || paths.iter().map(|p| p.vertices.len()).sum::<usize>() > 32768
++        || paths
++            .iter()
++            .any(|p| p.vertices.is_empty() || p.color.as_solid().is_none())
++    {
++        return None;
++    }
++    let mut tiles = Vec::new();
++    for batch in scene.batches() {
++        let PrimitiveBatch::Paths(range) = batch else {
++            continue;
++        };
++        let group = &paths[range.clone()];
++        if group.first()?.order == group.last()?.order {
++            for i in range.clone() {
++                let r = paths[i].clipped_bounds();
++                if paths[range.start..i]
++                    .iter()
++                    .any(|p| p.clipped_bounds().dilate(ScaledPixels(2.)).intersects(&r))
++                {
++                    return None;
++                }
++                tiles.push((i..i + 1, r));
++            }
++        } else {
++            let area = group
++                .iter()
++                .map(|p| p.clipped_bounds())
++                .reduce(|a, b| a.union(&b))?;
++            tiles.push((range, area));
++        }
++    }
++    let mut offsets = vec![[0.; 2]; paths.len()];
++    let (mut x, mut y, mut row, mut width) = (0u32, 0u32, 0u32, 0u32);
++    for (range, r) in tiles {
++        if r.origin.x.0 < 0.
++            || r.origin.y.0 < 0.
++            || r.right().0 > screen.width.0 as f32
++            || r.bottom().0 > screen.height.0 as f32
++            || r.is_empty()
++        {
++            return None;
++        }
++        let left = (r.origin.x.0 * 0.5).floor() * 2.;
++        let top = (r.origin.y.0 * 0.5).floor() * 2.;
++        let w = ((r.right().0 - left).ceil() as u32 + 4).next_multiple_of(2);
++        let h = ((r.bottom().0 - top).ceil() as u32 + 4).next_multiple_of(2);
++        if w > 512 || h > 512 {
++            return None;
++        }
++        if x + w > 512 {
++            y += row;
++            row = 0;
++            x = 0;
++        }
++        if y + h > 512 {
++            return None;
++        }
++        offsets[range].fill([x as f32 + 2. - left, y as f32 + 2. - top]);
++        x += w;
++        width = width.max(x);
++        row = row.max(h);
++    }
++    let width = width.next_power_of_two();
++    let height = (y + row).next_power_of_two();
++    if width * height >= (screen.width.0 as u32) * (screen.height.0 as u32) {
++        return None;
++    }
++    Some((
++        Size {
++            width: DevicePixels(width as i32),
++            height: DevicePixels(height as i32),
++        },
++        offsets,
++    ))
 +}

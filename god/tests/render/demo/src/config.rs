@@ -154,6 +154,7 @@ pub struct TermuxConfig {
     pub palette: ColorPalette,
     pub custom_font: Option<Vec<u8>>,
     pub macros: Vec<MacroItem>,
+    pub split_screen_disabled: bool,
 }
 
 impl Default for TermuxConfig {
@@ -171,6 +172,7 @@ impl Default for TermuxConfig {
             palette: ColorPalette::default_dark(),
             custom_font: None,
             macros: default_macros(),
+            split_screen_disabled: false,
         }
     }
 }
@@ -220,6 +222,12 @@ impl TermuxConfig {
         if let Some(v) = map.get("extra-keys-text-all-caps") {
             if let Some(b) = parse_bool_prop(v) {
                 self.all_caps = b;
+            }
+        }
+
+        if let Some(v) = map.get("disable-split-screen") {
+            if let Some(b) = parse_bool_prop(v) {
+                self.split_screen_disabled = b;
             }
         }
 

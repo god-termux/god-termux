@@ -210,3 +210,132 @@ fn chevron(size_px: f32, stroke_px: f32, color: Hsla, right: bool) -> impl IntoE
     .h(px(size_px))
     .flex_shrink_0()
 }
+
+/// Иконка разделения экрана (`god_ic_split.xml`: две панели рядом).
+pub fn icon_split(size_px: f32, color: Hsla) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let mut builder = PathBuilder::stroke(px(1.6));
+            let Some(mut pen) = SvgPen::new(&mut builder, bounds) else {
+                return;
+            };
+            // Левая панель: x=3.75..9.75, y=4.75..19.25
+            pen.m_abs(3.75, 4.75);
+            pen.l_abs(9.75, 4.75);
+            pen.l_abs(9.75, 19.25);
+            pen.l_abs(3.75, 19.25);
+            pen.close();
+            // Правая панель: x=14.25..20.25, y=4.75..19.25
+            pen.m_abs(14.25, 4.75);
+            pen.l_abs(20.25, 4.75);
+            pen.l_abs(20.25, 19.25);
+            pen.l_abs(14.25, 19.25);
+            pen.close();
+            if let Ok(path) = builder.build() {
+                window.paint_path(path, color);
+            }
+        },
+    )
+    .w(px(size_px))
+    .h(px(size_px))
+    .flex_shrink_0()
+}
+
+/// Иконка захвата панели в мини-шапке (3 горизонтальные полоски, `PaneView.IconButton.GRIP`).
+pub fn icon_pane_grip(size_px: f32, color: Hsla) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let mut builder = PathBuilder::stroke(px(1.2));
+            let Some(mut pen) = SvgPen::new(&mut builder, bounds) else {
+                return;
+            };
+            for y in [7.5, 12.0, 16.5] {
+                pen.m_abs(6.0, y);
+                pen.l_abs(18.0, y);
+            }
+            if let Ok(path) = builder.build() {
+                window.paint_path(path, color);
+            }
+        },
+    )
+    .w(px(size_px))
+    .h(px(size_px))
+    .flex_shrink_0()
+}
+
+/// Иконка «разделить вправо» в мини-шапке (`PaneView.IconButton.SPLIT_RIGHT`).
+pub fn icon_pane_split_right(size_px: f32, color: Hsla) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let mut builder = PathBuilder::stroke(px(1.2));
+            let Some(mut pen) = SvgPen::new(&mut builder, bounds) else {
+                return;
+            };
+            pen.m_abs(5.0, 5.0);
+            pen.l_abs(19.0, 5.0);
+            pen.l_abs(19.0, 19.0);
+            pen.l_abs(5.0, 19.0);
+            pen.close();
+            pen.m_abs(12.0, 5.0);
+            pen.l_abs(12.0, 19.0);
+            if let Ok(path) = builder.build() {
+                window.paint_path(path, color);
+            }
+        },
+    )
+    .w(px(size_px))
+    .h(px(size_px))
+    .flex_shrink_0()
+}
+
+/// Иконка «разделить вниз» в мини-шапке (`PaneView.IconButton.SPLIT_DOWN`).
+pub fn icon_pane_split_down(size_px: f32, color: Hsla) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let mut builder = PathBuilder::stroke(px(1.2));
+            let Some(mut pen) = SvgPen::new(&mut builder, bounds) else {
+                return;
+            };
+            pen.m_abs(5.0, 5.0);
+            pen.l_abs(19.0, 5.0);
+            pen.l_abs(19.0, 19.0);
+            pen.l_abs(5.0, 19.0);
+            pen.close();
+            pen.m_abs(5.0, 12.0);
+            pen.l_abs(19.0, 12.0);
+            if let Ok(path) = builder.build() {
+                window.paint_path(path, color);
+            }
+        },
+    )
+    .w(px(size_px))
+    .h(px(size_px))
+    .flex_shrink_0()
+}
+
+/// Иконка «закрыть панель» в мини-шапке (`PaneView.IconButton.CLOSE`).
+pub fn icon_pane_close(size_px: f32, color: Hsla) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let mut builder = PathBuilder::stroke(px(1.3));
+            let Some(mut pen) = SvgPen::new(&mut builder, bounds) else {
+                return;
+            };
+            pen.m_abs(6.5, 6.5);
+            pen.l_abs(17.5, 17.5);
+            pen.m_abs(6.5, 17.5);
+            pen.l_abs(17.5, 6.5);
+            if let Ok(path) = builder.build() {
+                window.paint_path(path, color);
+            }
+        },
+    )
+    .w(px(size_px))
+    .h(px(size_px))
+    .flex_shrink_0()
+}

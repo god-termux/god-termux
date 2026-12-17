@@ -3,8 +3,7 @@
 //! Горячий путь кадра:
 //! - пакетная заливка фоновых прямоугольников одинакового цвета (пропуск ячеек с базовым фоном);
 //! - бесшовная векторно-квадовая отрисовка символов псевдографики и блоков `U+2500..=U+259F`;
-//! - один вызов `shape_line` на непрерывный узкий сегмент строки и точное выравнивание `2`-ячеечных
-//!   широких глифов (CJK / Emoji) по сетке `2 * cw`;
+//! - кеш сформированных сегментов строк и широких глифов (CJK / Emoji) с учётом ширины и стиля;
 //! - стили курсора (`Block`, `Underline`, `Bar`) с миганием, полоса прокрутки `4dp` `#66FFFFFF`
 //!   и ручки выделения с тем же геометрическим расчётом для отрисовки и hit-test.
 
@@ -24,6 +23,7 @@ use gpui::{
 
 use crate::{
     config::{ColorPalette, CursorStyle},
+    line_cache::LineCache,
     session::{MouseReportKind, Session},
     theme::{argb, ThemePalette},
 };
@@ -49,6 +49,8 @@ pub enum CanvasAction {
     RadialMove(f32, f32),
     RadialEnd(f32, f32),
     RadialCancel,
+    /// Первое касание нефокусной сплит-панели переводит фокус без передачи клика в терминал.
+    FocusPane(u32),
 }
 
 /// Внутреннее состояние активного drag-жеста на холсте терминала.
@@ -69,6 +71,7 @@ enum ActiveCanvasDrag {
 
 /// Кэш метрик моноширинной ячейки и состояния мультитач-жестов холста.
 pub struct RendererCache {
+    lines: LineCache,
     loaded_font_gen: u64,
     font_family: SharedString,
     cached_metrics_key: (SharedString, u32),
@@ -87,6 +90,7 @@ pub struct RendererCache {
 impl Default for RendererCache {
     fn default() -> Self {
         Self {
+            lines: LineCache::default(),
             loaded_font_gen: 0,
             font_family: SharedString::from(DEFAULT_MONO_FAMILY),
             cached_metrics_key: (SharedString::from(""), 0),
@@ -115,6 +119,7 @@ impl RendererCache {
             return;
         }
         self.loaded_font_gen = font_gen;
+        self.lines.clear();
         self.cached_metrics_key = (SharedString::from(""), 0);
 
         let Some(bytes) = custom_font else {
@@ -152,6 +157,7 @@ impl RendererCache {
         if self.cached_metrics_key == key {
             return (self.cw, self.ch);
         }
+        self.lines.clear();
         let sample = "MMMMMMMMMM";
         let run = TextRun {
             len: sample.len(),
@@ -193,6 +199,8 @@ impl RendererCache {
 
 /// Входные параметры отрисовки одного кадра терминального холста.
 pub struct TerminalPaintInput {
+    pub pane_id: u32,
+    pub focused: bool,
     pub font_size: f32,
     pub font_gen: u64,
     pub custom_font: Option<Arc<Vec<u8>>>,
@@ -240,11 +248,11 @@ pub fn render_terminal_canvas(
                 .floor()
                 .clamp(8.0, 320.0) as u16;
 
-            let font_family = cache_arc
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .font_family
-                .clone();
+            // Do not hold the gesture/cache mutex across session access or GPUI paint.
+            let (font_family, mut lines) = {
+                let mut cache = cache_arc.lock().unwrap_or_else(|e| e.into_inner());
+                (cache.font_family.clone(), std::mem::take(&mut cache.lines))
+            };
 
             // 1. Обновление размеров сетки и GPU-отрисовка активного сеанса.
             if let Ok(mut guard) = session_arc.lock() {
@@ -260,6 +268,7 @@ pub fn render_terminal_canvas(
                             session,
                             &input,
                             &font_family,
+                            &mut lines,
                             cw,
                             ch,
                         );
@@ -267,8 +276,42 @@ pub fn render_terminal_canvas(
                 }
             }
 
+            cache_arc.lock().unwrap_or_else(|e| e.into_inner()).lines = lines;
+
             // Когда открыто модальное окно или шторка полностью открыта, жесты холста не перехватываются.
             if input.modal_open || input.drawer_open {
+                return;
+            }
+
+            // Нефокусная сплит-панель: первое касание только переводит фокус (как PaneView.dispatchTouchEvent).
+            if !input.focused {
+                let pane_id = input.pane_id;
+                let hb_down = hitbox.clone();
+                let act_down = on_action.clone();
+                window.on_mouse_event(move |ev: &MouseDownEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Bubble
+                        && ev.button == MouseButton::Left
+                        && !window.default_prevented()
+                        && hb_down.is_hovered(window)
+                    {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        act_down(CanvasAction::FocusPane(pane_id), window, cx);
+                    }
+                });
+                let hb_drag = hitbox;
+                let act_drag = on_action;
+                window.on_mouse_event(move |ev: &TouchDragEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Bubble
+                        && ev.phase == TouchPhase::Started
+                        && !window.default_prevented()
+                        && hb_drag.is_hovered(window)
+                    {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        act_drag(CanvasAction::FocusPane(pane_id), window, cx);
+                    }
+                });
                 return;
             }
 
@@ -315,6 +358,7 @@ fn paint_session_grid(
     session: &mut Session,
     input: &TerminalPaintInput,
     font_family: &SharedString,
+    lines: &mut LineCache,
     cw: f32,
     ch: f32,
 ) {
@@ -440,6 +484,7 @@ fn paint_session_grid(
                 flush_text_segment(
                     window,
                     cx,
+                    lines,
                     &mut seg_text,
                     &mut runs,
                     origin_x + f32::from(seg_start_col) * cw,
@@ -461,12 +506,7 @@ fn paint_session_grid(
                         }),
                         strikethrough: None,
                     };
-                    let shaped = window.text_system().shape_line(
-                        SharedString::from(contents.to_string()),
-                        px(input.font_size),
-                        &[wide_run],
-                        Some(px(cw * 2.0)),
-                    );
+                    let shaped = lines.shape(window, contents, &[wide_run], input.font_size, cw * 2.0);
                     let _ = shaped.paint(
                         point(px(origin_x + f32::from(c) * cw), px(y)),
                         px(ch),
@@ -498,6 +538,7 @@ fn paint_session_grid(
         flush_text_segment(
             window,
             cx,
+            lines,
             &mut seg_text,
             &mut runs,
             origin_x + f32::from(seg_start_col) * cw,
@@ -590,6 +631,7 @@ fn paint_session_grid(
 fn flush_text_segment(
     window: &mut Window,
     cx: &mut gpui::App,
+    lines: &mut LineCache,
     seg_text: &mut String,
     runs: &mut Vec<TextRun>,
     x: f32,
@@ -606,12 +648,7 @@ fn flush_text_segment(
     let has_ink = seg_text.bytes().any(|b| b != b' ')
         || runs.iter().any(|r| r.underline.is_some() || r.strikethrough.is_some());
     if has_ink {
-        let shaped = window.text_system().shape_line(
-            SharedString::from(seg_text.clone()),
-            px(font_size),
-            runs,
-            Some(px(cw)),
-        );
+        let shaped = lines.shape(window, seg_text, runs, font_size, cw);
         let _ = shaped.paint(
             point(px(x), px(y)),
             px(ch),
@@ -838,7 +875,9 @@ fn register_canvas_gestures(
                     }
 
                     // Приоритет 2: свайп от левой кромки экрана (`x <= 22dp`) для вытягивания шторки.
-                    if sx - bounds.origin.x.as_f32() <= EDGE_SWIPE_GUTTER_DP {
+                    if bounds.origin.x.as_f32() <= 32.0
+                        && sx - bounds.origin.x.as_f32() <= EDGE_SWIPE_GUTTER_DP
+                    {
                         if let Ok(mut cache) = cache_arc.lock() {
                             cache.drag = ActiveCanvasDrag::DrawerEdge {
                                 max_travel: 0.0,
