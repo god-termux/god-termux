@@ -679,7 +679,12 @@ impl Root {
                 }
             }
             CanvasAction::RadialCancel => self.radial = None,
-            CanvasAction::FocusPane(pane_id) => lock(&self.core).focus_pane(pane_id),
+            CanvasAction::FocusPane(pane_id) => {
+                // The first tap on an inactive pane consumes the click before ShowIme.
+                // Rebind an open keyboard via sync_route without opening one on a swipe.
+                lock(&self.core).focus_pane(pane_id);
+                self.draft_blurred = self.toolbar_visible && self.page == ToolbarPage::TextInput;
+            }
         }
         self.sync_route();
         cx.notify();

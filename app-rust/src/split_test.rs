@@ -344,6 +344,47 @@ fn split_touch_survives_redraw_and_cancel() {
                     assert!(lock(&core).route == Route::Terminal);
                     r.handle(UiCommand::FocusTextInput, cx);
                     assert!(lock(&core).route == Route::TextInput);
+                    lock(&core).ime_event(ImeEvent::Draft("черновик".into()));
+                });
+                w.draw(cx).clear(cx);
+                let tap = |x: f32, y: f32, w: &mut Window, cx: &mut App| {
+                    for phase in [Started, Ended] {
+                        w.dispatch_event(
+                            PlatformInput::Touch(TouchEvent {
+                                id: TouchId(18),
+                                force: None,
+                                phase,
+                                position: point(px(x), px(y)),
+                                predicted_position: None,
+                            }),
+                            cx,
+                        );
+                        w.draw(cx).clear(cx);
+                    }
+                };
+                // A single tap on the other pane should route input to its PTY.
+                tap(b.right() - 45., y, w, cx);
+                {
+                    let mut c = lock(&core);
+                    assert_eq!(c.sessions.active().unwrap().id, right);
+                    assert!(c.route == Route::Terminal);
+                    c.ime_event(ImeEvent::Draft("late".into()));
+                    c.ime_event(ImeEvent::Direct("r".into()));
+                    assert_eq!(c.text_buf, "черновик");
+                    assert_eq!(right_rx.try_recv().unwrap(), b"r");
+                    assert!(left_rx.try_recv().is_err());
+                }
+                root.update(cx, |r, cx| {
+                    r.handle(UiCommand::FocusTextInput, cx);
+                    assert!(lock(&core).route == Route::TextInput);
+                    assert_eq!(r.props().text_input_buffer, "черновик");
+                    r.handle(UiCommand::ClearTextInput, cx);
+                });
+                w.draw(cx).clear(cx);
+                tap(b.x + 45., y, w, cx);
+                assert_eq!(lock(&core).sessions.active().unwrap().id, left);
+                assert!(lock(&core).route == Route::Terminal);
+                root.update(cx, |r, cx| {
                     r.handle(UiCommand::SetToolbarPage(ToolbarPage::ExtraKeys), cx);
                 });
                 w.draw(cx).clear(cx);
@@ -438,21 +479,6 @@ fn split_touch_survives_redraw_and_cancel() {
                     .feed(b"saved output");
                 // Open the original edge handle and tap the actual bottom placement
                 // button. Find the button in the rendered drawer, including safe insets.
-                let tap = |x: f32, y: f32, w: &mut Window, cx: &mut App| {
-                    for phase in [Started, Ended] {
-                        w.dispatch_event(
-                            PlatformInput::Touch(TouchEvent {
-                                id: TouchId(18),
-                                force: None,
-                                phase,
-                                position: point(px(x), px(y)),
-                                predicted_position: None,
-                            }),
-                            cx,
-                        );
-                        w.draw(cx).clear(cx);
-                    }
-                };
                 let mid = w.viewport_size().height.as_f32() * 0.5;
                 tap(9., mid, w, cx);
                 assert!(root.read(cx).drawer_open);
