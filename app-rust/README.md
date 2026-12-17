@@ -34,6 +34,16 @@ cd ~/god-termux/termux-app/app-rust
 | `god/tests/render/gpui/target/release/libterminal_demo.so` | Библиотека, которую берёт `package.sh` |
 | `app-rust/target/GPUI-Terminal-Demo.apk` | Подписанный APK, копия попадает в Download |
 
+### Закреплённые версии
+
+| Библиотека | Версия | Где задана |
+|---|---|---|
+| `gpui-pre`, `gpui-pre-wgpu` | 0.3.12 | `Cargo.toml` (`=0.3.12`), суммы в `Cargo.lock` |
+| `gpui-mobile` | коммит `391d8b5bf980` | `prepare.sh`, поверх накладывается `gpui-mobile.patch` |
+| остальные крейты | по `Cargo.lock` | сборка и тесты идут с `--locked` |
+
+Проверено на rustc и cargo 1.100.0 из Termux; версия компилятора не закреплена. При смене любой из версий заново получите патчи и пересоберите с нуля.
+
 ## Проверка без установки
 
 После первой сборки запустите из `app-rust/` тесты с тем же рендерером, что использует `build-native.sh`.
