@@ -10,15 +10,17 @@ import subprocess
 import tempfile
 import zipfile
 
+from bootstrap import source as native
+
 ROOT = Path(__file__).resolve().parent.parent
 GOD = ROOT / "god"
 # app/build.gradle, downloadBootstraps, apt-android-7
 VERSION = "2026.02.12-r1%2Bapt.android-7"
 SHA256 = "ea2aeba8819e517db711f8c32369e89e7c52cee73e07930ff91185e1ab93f4f3"
 ORIGINAL = "com.termux"
-PACKAGE = "dev.godtty"
+PACKAGE = native.PACKAGE
 PREFIX = f"/data/data/{ORIGINAL}/files/usr"
-PRIVATE = f"/data/data/{PACKAGE}/files/usr"
+PRIVATE = native.PREFIX
 
 
 def relocate(data):
@@ -28,7 +30,13 @@ def relocate(data):
     return data.replace(ORIGINAL.encode(), PACKAGE.encode())
 
 
-def bootstrap_files(z):
+def bootstrap_files(z, from_source=False):
+    if from_source:
+        # Preserve the compiler output and dpkg records byte for byte.
+        for entry in z.infolist():
+            if not entry.is_dir() and entry.filename != "SYMLINKS.txt":
+                yield entry.filename, z.read(entry)
+        return
     # Keep dpkg's verification metadata consistent with the relocated files.
     sums = {}
     metadata = []
@@ -107,7 +115,7 @@ def runtime(temp):
     return files
 
 
-def pack(out, source, runtime_files):
+def pack(out, source, runtime_files, from_source=False):
     # The APK provides compression. Rust streams file contents in manifest order,
     # creates symlinks last and never needs a ZIP parser or a network connection.
     out.mkdir(parents=True, exist_ok=True)
@@ -120,7 +128,7 @@ def pack(out, source, runtime_files):
 
     with zipfile.ZipFile(source) as z, (out / "bootstrap.bin").open("wb") as stream:
         directories = [e.filename.rstrip("/") for e in z.infolist() if e.is_dir()]
-        for name, data in bootstrap_files(z):
+        for name, data in bootstrap_files(z, from_source):
             append(stream, entries, name, data,
                    name.startswith(("bin/", "libexec/", "lib/apt/apt-helper", "lib/apt/methods/")))
         for line in z.read("SYMLINKS.txt").decode().splitlines():
@@ -128,14 +136,15 @@ def pack(out, source, runtime_files):
             dest = dest.removeprefix("./")
             if dest in links or not dest or PurePosixPath(dest).is_absolute():
                 raise ValueError(f"Bad link: {dest}")
-            if target.startswith(PREFIX + "/"):
-                target = posixpath.relpath(target, posixpath.dirname(PREFIX + "/" + dest))
-            links[dest] = target.replace(ORIGINAL, PACKAGE)
+            prefix = PRIVATE if from_source else PREFIX
+            if target.startswith(prefix + "/"):
+                target = posixpath.relpath(target, posixpath.dirname(prefix + "/" + dest))
+            links[dest] = target if from_source else target.replace(ORIGINAL, PACKAGE)
 
     with (out / "runtime.bin").open("wb") as stream:
         for name, data in runtime_files.items():
             append(stream, managed, name, data, not name.endswith(("SHA256SUMS", "99godtty")))
-    info = dict(version=2, package=PACKAGE, files=entries, directories=directories, links=links, runtime=managed)
+    info = dict(version=2, package=PACKAGE, origin="source" if from_source else "upstream", files=entries, directories=directories, links=links, runtime=managed)
     (out / "manifest.json").write_text(json.dumps(info, separators=(",", ":")))
     print(f"Verified {source.name}, {len(entries)} files, {len(links)} links, {len(managed)} runtime files")
 
@@ -143,12 +152,26 @@ def pack(out, source, runtime_files):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--offline", action="store_true", help="Never download a missing bootstrap")
-    parser.add_argument("--archive", type=Path, default=os.environ.get("TERMUX_BOOTSTRAP"))
+    archives = parser.add_mutually_exclusive_group()
+    archives.add_argument("--archive", type=Path, help="Original pinned Termux ZIP")
+    archives.add_argument("--source-archive", type=Path, help="dev.godtty ZIP with adjacent .sha256")
     parser.add_argument("--out", type=Path, default=Path(__file__).parent / "target/standalone/assets/termux")
     args = parser.parse_args()
-    source = archive(args.archive, Path(__file__).parent / "target" / f"bootstrap-{VERSION}.zip", args.offline)
+    upstream = args.archive or os.environ.get("TERMUX_BOOTSTRAP")
+    local = args.source_archive or os.environ.get("GODTTY_BOOTSTRAP")
+    if not local and not upstream and native.ARCHIVE.exists():
+        local = native.ARCHIVE
+    if local and upstream:
+        raise SystemExit("Choose either GODTTY_BOOTSTRAP or TERMUX_BOOTSTRAP")
+    if local:
+        source = Path(local)
+        native.verify(source)
+        print(f"Using source build for {PACKAGE}: {source}")
+    else:
+        source = archive(Path(upstream) if upstream else None, Path(__file__).parent / "target" / f"bootstrap-{VERSION}.zip", args.offline)
+        print("Using the pinned upstream bootstrap with path relocation")
     with tempfile.TemporaryDirectory() as temp:
-        pack(args.out, source, runtime(Path(temp)))
+        pack(args.out, source, runtime(Path(temp)), from_source=bool(local))
 
 
 if __name__ == "__main__":

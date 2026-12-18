@@ -9,7 +9,7 @@ import tempfile
 
 repo = Path(__file__).resolve().parents[3]
 prefix = Path(os.environ['PREFIX'])
-installed = prefix / 'lib/libtermux-exec-ld-preload.so'
+installed = Path(os.environ.get('GODTTY_TEST_TERMUX_EXEC', prefix / 'lib/libtermux-exec-ld-preload.so'))
 failures = []
 
 with tempfile.TemporaryDirectory(prefix='fhs-exec-', dir=prefix.parent.parent / 'cache') as tmp:
