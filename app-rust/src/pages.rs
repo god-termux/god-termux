@@ -260,11 +260,7 @@ fn termux_command(argv: &[String]) -> Command {
         .env("PATH", termux_file("bin"))
         .env("LANG", "C.UTF-8")
         .env_remove("LD_LIBRARY_PATH");
-    if let Some(shim) = crate::pty::resolve_god_fhs_shim() {
-        c.env("LD_PRELOAD", shim);
-    } else {
-        c.env_remove("LD_PRELOAD");
-    }
+    crate::pty::configure_preload(&mut c);
     c
 }
 

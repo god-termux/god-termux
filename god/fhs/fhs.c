@@ -25,12 +25,20 @@ extern char** environ;
 #define FHS_TLS __thread     // fhs_create is set around single lookups by adapters that run on any thread
 #define FHS_BIONIC_FAST      // fhsmap.h: path probes use the fast path too (both builds, despite the name)
 #include "fhs-fast.h"
-__attribute__((constructor)) static void fhs_shim_init(void) { fhs_fast_init(); }
+// Bionic's next execve is termux-exec when installed, otherwise libc.
+// Resolve before any fork. Never send the glibc loader through Android hooks.
+static int (*next_execve)(const char*, char* const[], char* const[]);
+__attribute__((constructor)) static void fhs_shim_init(void) {
+  fhs_fast_init();
+#ifndef GLIBC_BUILD
+  next_execve = dlsym(RTLD_NEXT, "execve");
+#endif
+}
 #include "fhsmap.h"
 // ------------------------------------------------------------------ exec logic
 // At most four shebang expansions (four allocations each), then argv/env.
 // Borrow caller strings; release only buffers owned by this preparation.
-struct prep_mem { void* owned[24]; unsigned count; char path[PATH_MAX]; };
+struct prep_mem { void* owned[24]; unsigned count; int chain; char path[PATH_MAX]; };
 static void* prep_alloc(struct prep_mem* m, size_t size) {
   if (m->count == sizeof m->owned / sizeof m->owned[0]) { errno = ENOMEM; return NULL; }
   void* p = malloc(size); if (p) m->owned[m->count++] = p;
@@ -42,29 +50,68 @@ static char* prep_dup(struct prep_mem* m, const char* s) {
 static void prep_free(struct prep_mem* m) {
   int e = errno; while (m->count) free(m->owned[--m->count]); errno = e;
 }
+static int preload_is(const char* token, size_t n, const char* name) {
+  size_t len = strlen(name);
+  return n >= len && (n == len || token[n-len-1] == '/') && !memcmp(token+n-len, name, len);
+}
+#define TRE_LIB PFX "/lib/libtermux-exec-ld-preload.so"
+#define TRE_LEGACY PFX "/lib/libtermux-exec.so"
+#define TRE_MARKER "FHS_TERMUX_EXEC="
 static char** envcopy(struct prep_mem* m, char* const* envp, const char* shim, int drop_ldlp, int keep_others) {
   size_t n = 0; const char* oldpre = NULL;
-  if (envp) while (envp[n]) { if (!strncmp(envp[n], "LD_PRELOAD=", 11)) oldpre = envp[n] + 11; n++; }
-  size_t extra = shim && *shim ? 12 + strlen(shim) + (keep_others && oldpre ? strlen(oldpre) + 1 : 0) : 0;
-  char** r = prep_alloc(m, sizeof(char*) * (n + 2) + extra); if (!r) return NULL;
+  int restore = 0, to_glibc = !strcmp(shim, SHIM_G);
+  if (envp) while (envp[n]) {
+    if (!strncmp(envp[n], "LD_PRELOAD=", 11)) oldpre = envp[n] + 11;
+    if (!strcmp(envp[n], TRE_MARKER "1")) restore = 1;
+    n++;
+  }
+  // Never preload Bionic code in glibc. Carry only a flag across the boundary,
+  // and resolve the library from this build's prefix on the return trip.
+  const char* tre_path = NULL;
+  if (restore && keep_others && (!oldpre || *oldpre)) {
+    if (rexists(TRE_LIB)) tre_path = TRE_LIB;
+    else if (rexists(TRE_LEGACY)) tre_path = TRE_LEGACY;
+  }
+  size_t extra = 12 + strlen(shim) + (keep_others && oldpre ? strlen(oldpre) + 1 : 0)
+                 + (tre_path ? strlen(tre_path) + 1 : 0);
+  char** r = prep_alloc(m, sizeof(char*) * (n + 3) + extra); if (!r) return NULL;
   size_t k = 0;
   for (size_t i = 0; i < n; i++) {
-    if (!strncmp(envp[i], "LD_PRELOAD=", 11)) continue;
+    if (!strncmp(envp[i], "LD_PRELOAD=", 11) || !strncmp(envp[i], "FHS_EXE=", 8) ||
+        !strncmp(envp[i], TRE_MARKER, sizeof(TRE_MARKER)-1)) continue;
     if (drop_ldlp && !strncmp(envp[i], "LD_LIBRARY_PATH=", 16)) continue;
     r[k++] = envp[i];
   }
-  if (extra) {
-    char* v = (char*)(r + n + 2); char* w = stpcpy(stpcpy(v, "LD_PRELOAD="), shim);
-    if (keep_others && oldpre) for (const char* t = oldpre; *t;) {
-      t += strspn(t, ": "); size_t len = strcspn(t, ": ");
-      if (len && !memmem(t, len, "libfhs-", 7)) { *w++ = ':'; memcpy(w, t, len); w += len; }
-      t += len;
+  char* v = (char*)(r + n + 3); char* start = stpcpy(v, "LD_PRELOAD=");
+  char* w = stpcpy(start, shim);
+  int have_tre = 0;
+  if ((keep_others || to_glibc) && oldpre) for (const char* t = oldpre; *t;) {
+    t += strspn(t, ": "); size_t len = strcspn(t, ": ");
+    int fhs = preload_is(t, len, "libfhs-bionic.so") || preload_is(t, len, "libfhs-glibc.so");
+    int tre = preload_is(t, len, "libtermux-exec-ld-preload.so") ||
+              preload_is(t, len, "libtermux-exec-direct-ld-preload.so") ||
+              preload_is(t, len, "libtermux-exec-linker-ld-preload.so") ||
+              preload_is(t, len, "libtermux-exec.so");
+    if (keep_others && len && !fhs && !(tre && have_tre)) {
+      if (w != start) *w++ = ':';
+      memcpy(w, t, len); w += len;
     }
-    *w = 0; r[k++] = v;
+    if (tre) have_tre = 1;
+    t += len;
   }
+  if (to_glibc && (have_tre || restore)) r[k++] = TRE_MARKER "1";
+  if (tre_path && !have_tre) {
+    if (w != start) *w++ = ':';
+    w = stpcpy(w, tre_path);
+  }
+  if (w != start) { *w = 0; r[k++] = v; }
   r[k] = NULL; return r;
 }
 
+static int envexact(char* const* e, const char* kv) {
+  if (e) for (; *e; e++) if (!strcmp(*e, kv)) return 1;
+  return 0;
+}
 static int envhas(char* const* e, const char* k) { if (e) for (; *e; e++) if (!strncmp(*e, k, strlen(k))) return 1; return 0; }
 
 // ---- shared ELF classification cache (mmap'd file, shared between all processes, validated by file fingerprint) ----
@@ -118,20 +165,36 @@ static char** envexe(struct prep_mem* m, char** e, const char* real) {
 }
 // returns 0 ok (outputs filled) or -1/errno
 static int prepare(struct prep_mem* mem, const char* path, char* const argv[], char* const envp[], const char** op, char*** oa, char*** oe) {
+  mem->chain = 0;
+  if (envexact(envp, "FHS_OFF=1")) {
+    *op = path; *oa = (char**)argv;
+    int system = pre(path, "/system") || pre(path, "/apex") || pre(path, "/vendor");
+    mem->chain = !system;
+    *oe = envcopy(mem, envp, "", system, !system);
+    return *oe ? 0 : -1;
+  }
   char* buf = mem->path;
   char** av = (char**)argv; int depth = 0;
   { const char* fe = path && !strcmp(path, "/proc/self/exe") ? getenv("FHS_EXE") : 0; if (fe && fe[0]) path = fe; }
   for (;;) {
     const char* real = fmap(path, buf);
-    struct stat st; int haveSt = FHS_SYS5(SYS_newfstatat, AT_FDCWD, real, &st, 0, 0) == 0 && S_ISREG(st.st_mode);
+    struct stat st; int haveSt = FHS_SYS5(SYS_newfstatat, AT_FDCWD, real, &st, 0, 0) == 0;
+    // Do not block reading FIFOs or turn directories into interpreter arguments.
+    if (haveSt && !S_ISREG(st.st_mode)) { errno = EACCES; return -1; }
     int kind = haveSt ? fc_get(&st) : 0;
     if (kind) goto act;
     int fd = FHS_SYS5(SYS_openat, AT_FDCWD, real, O_RDONLY | O_CLOEXEC, 0, 0);
     unsigned char h[4096]; ssize_t n = 0;
     if (fd >= 0) { n = read(fd, h, sizeof h); close(fd); }
     if (fd < 0 || n < 4) { *op = real; *oa = av; *oe = (char**)envp; return 0; }
-    if (h[0] == '#' && h[1] == '!' && depth++ < 4) {
+    if (h[0] == '#' && h[1] == '!') {
+      if (depth++ >= 4) { errno = ELOOP; return -1; }
+      // Passing a script as data to its interpreter would skip the kernel's X_OK check.
+      if (FHS_SYS5(SYS_faccessat, AT_FDCWD, real, X_OK, 0, 0)) return -1;
       char line[512]; size_t m = n < 511 ? n : 511; memcpy(line, h, m); line[m] = 0; char* nl = strchr(line, '\n'); if (nl) *nl = 0;
+      size_t end = strlen(line);
+      while (end > 2 && strchr(" \t\r", line[end-1])) line[--end] = 0;
+      if (end == 2) { errno = ENOEXEC; return -1; }
       char* ip = line + 2; while (*ip == ' ' || *ip == '\t') ip++;
       char* sp = ip; while (*sp && *sp != ' ' && *sp != '\t') sp++;
       char* arg = 0; if (*sp) { *sp++ = 0; while (*sp == ' ' || *sp == '\t') sp++; if (*sp) arg = sp; }
@@ -160,6 +223,7 @@ static int prepare(struct prep_mem* mem, const char* path, char* const argv[], c
       int ac = 0; while (av[ac]) ac++;
       if (kind == K_STD || kind == K_CUSTOM) {
         if (kind == K_STD) {
+          if (FHS_SYS5(SYS_faccessat, AT_FDCWD, real, X_OK, 0, 0)) return -1;
           char** nv = prep_alloc(mem, sizeof(char*) * (ac + 7)); if (!nv) return -1; int k = 0;
           nv[k++] = (char*)LDSO; nv[k++] = "--library-path"; nv[k++] = GLIB "/god-lib:" GLIB "/lib:" DEB "/usr/lib/aarch64-linux-gnu:" DEB "/lib/aarch64-linux-gnu:" DEB "/usr/lib:" DEB "/lib";
           nv[k++] = "--argv0"; nv[k++] = ac ? av[0] : (char*)real; nv[k++] = (char*)real;
@@ -176,9 +240,11 @@ static int prepare(struct prep_mem* mem, const char* path, char* const argv[], c
       // bionic (or unsupervised static) target: make sure no glibc shim is inherited
       // Also do NOT inject libfhs into Android /system or /apex binaries
       if (!strncmp(real, "/system/", 8) || !strncmp(real, "/apex/", 6) || !strncmp(real, "/vendor/", 8)) {
-        *op = real; *oa = av; *oe = envcopy(mem, envp, "", 0, 0); return *oe ? 0 : -1;
+        *op = real; *oa = av; *oe = envcopy(mem, envp, "", 1, 0); return *oe ? 0 : -1;
       }
-      *op = real; *oa = av; *oe = envcopy(mem, envp, SHIM_B, 0, 1); return *oe ? 0 : -1;
+      mem->chain = kind == K_BIONIC;
+      const char* shim = envexact(envp, "LD_PRELOAD=") ? "" : SHIM_B;
+      *op = real; *oa = av; *oe = envcopy(mem, envp, shim, 0, 1); return *oe ? 0 : -1;
     }
   }
 }
@@ -186,22 +252,69 @@ static int prepare(struct prep_mem* mem, const char* path, char* const argv[], c
 int execve(const char* path, char* const argv[], char* const envp[]) {
   struct prep_mem mem; mem.count = 0; const char* p; char **a, **e;
   int r = prepare(&mem, path, argv, envp, &p, &a, &e);
-  if (!r) r = syscall(SYS_execve, p, a, e);
+  if (!r) r = mem.chain && next_execve ? next_execve(p, a, e) : syscall(SYS_execve, p, a, e);
   prep_free(&mem); return r;
 }
 int execv(const char* path, char* const argv[]) { return execve(path, argv, environ); }
+// Both PATH variants must look up virtual directories through the same mapping.
+// Empty PATH components mean the working directory.
+static int search_path(pid_t* pid, const char* file, const posix_spawn_file_actions_t* fa,
+                       const posix_spawnattr_t* at, char* const argv[], char* const envp[], int spawn) {
+  if (strchr(file, '/')) return spawn ? posix_spawn(pid, file, fa, at, argv, envp) : execve(file, argv, envp);
+  const char* dir = getenv("PATH"); if (!dir) dir = "/usr/bin:/bin";
+  int error = ENOENT;
+  while (*file) {
+    size_t len = strcspn(dir, ":");
+    char candidate[PATH_MAX];
+    if (len + 1 + strlen(file) < sizeof candidate) {
+      if (len) { memcpy(candidate, dir, len); candidate[len] = '/'; }
+      strcpy(candidate + (len ? len + 1 : 0), file);
+      int rc;
+      if (spawn) {
+        char mapped[PATH_MAX];
+        const char* target = envexact(envp, "FHS_OFF=1") ? candidate : fmap(candidate, mapped);
+        if (FHS_SYS5(SYS_faccessat, AT_FDCWD, target, X_OK, 0, 0)) rc = errno;
+        else rc = posix_spawn(pid, candidate, fa, at, argv, envp);
+        if (!rc) return 0;
+      } else {
+        execve(candidate, argv, envp); rc = errno;
+      }
+      if (rc == EACCES) error = rc;
+      else if (rc != ENOENT && rc != ENOTDIR) { error = rc; break; }
+    }
+    if (!dir[len]) break;
+    dir += len + 1;
+  }
+  if (spawn) return error;
+  errno = error; return -1;
+}
 int execvpe(const char* file, char* const argv[], char* const envp[]) {
-  if (strchr(file, '/')) return execve(file, argv, envp);
-  const char* pa = getenv("PATH"); if (!pa) pa = "/usr/bin:/bin"; char* t = strdup(pa); if (!t) return -1; char* save; int err = ENOENT;
-  for (char* d = strtok_r(t, ":", &save); d; d = strtok_r(NULL, ":", &save)) { char f[PATH_MAX]; snprintf(f, sizeof f, "%s/%s", d, file);
-    execve(f, argv, envp); if (errno == EACCES) err = EACCES; else if (errno != ENOENT && errno != ENOTDIR) { err = errno; break; } }
-  free(t); errno = err; return -1;
+  return search_path(NULL, file, NULL, NULL, argv, envp, 0);
 }
 int execvp(const char* file, char* const argv[]) { return execvpe(file, argv, environ); }
-int execl(const char* path, const char* arg, ...) { va_list ap; int n = 1; va_start(ap, arg); while (va_arg(ap, char*)) n++; va_end(ap);
-  char** av = malloc(sizeof(char*) * (n + 1)); if (!av) return -1; va_start(ap, arg); av[0] = (char*)arg; for (int i = 1; i <= n; i++) av[i] = va_arg(ap, char*); va_end(ap); int r = execv(path, av); int e = errno; free(av); errno = e; return r; }
-int execlp(const char* file, const char* arg, ...) { va_list ap; int n = 1; va_start(ap, arg); while (va_arg(ap, char*)) n++; va_end(ap);
-  char** av = malloc(sizeof(char*) * (n + 1)); if (!av) return -1; va_start(ap, arg); av[0] = (char*)arg; for (int i = 1; i <= n; i++) av[i] = va_arg(ap, char*); va_end(ap); int r = execvp(file, av); int e = errno; free(av); errno = e; return r; }
+static int exec_args(const char* path, const char* arg, va_list ap, int search, int with_env) {
+  va_list count; va_copy(count, ap);
+  size_t n = 0;
+  if (arg) { n = 1; while (va_arg(count, const char*)) n++; }
+  va_end(count);
+  char** av = malloc((n + 1) * sizeof(char*)); if (!av) return -1;
+  if (arg) {
+    av[0] = (char*)arg;
+    for (size_t i = 1; i <= n; i++) av[i] = va_arg(ap, char*);
+  } else av[0] = NULL;
+  char* const* env = with_env ? va_arg(ap, char* const*) : environ;
+  int rc = search ? execvpe(path, av, env) : execve(path, av, env);
+  int saved = errno; free(av); errno = saved; return rc;
+}
+int execl(const char* path, const char* arg, ...) {
+  va_list ap; va_start(ap, arg); int rc = exec_args(path, arg, ap, 0, 0); va_end(ap); return rc;
+}
+int execle(const char* path, const char* arg, ...) {
+  va_list ap; va_start(ap, arg); int rc = exec_args(path, arg, ap, 0, 1); va_end(ap); return rc;
+}
+int execlp(const char* path, const char* arg, ...) {
+  va_list ap; va_start(ap, arg); int rc = exec_args(path, arg, ap, 1, 0); va_end(ap); return rc;
+}
 
 static int (*real_spawn)(pid_t*, const char*, const posix_spawn_file_actions_t*, const posix_spawnattr_t*, char* const[], char* const[]);
 int posix_spawn(pid_t* pid, const char* path, const posix_spawn_file_actions_t* fa, const posix_spawnattr_t* at, char* const argv[], char* const envp[]) {
@@ -212,16 +325,13 @@ int posix_spawn(pid_t* pid, const char* path, const posix_spawn_file_actions_t* 
   prep_free(&mem); return r;
 }
 int posix_spawnp(pid_t* pid, const char* file, const posix_spawn_file_actions_t* fa, const posix_spawnattr_t* at, char* const argv[], char* const envp[]) {
-  if (strchr(file, '/')) return posix_spawn(pid, file, fa, at, argv, envp);
-  const char* pa = getenv("PATH"); if (!pa) pa = "/usr/bin:/bin"; char* t = strdup(pa); if (!t) return ENOMEM; char* save; int r = ENOENT;
-  for (char* d = strtok_r(t, ":", &save); d; d = strtok_r(NULL, ":", &save)) { char f[PATH_MAX]; snprintf(f, sizeof f, "%s/%s", d, file);
-    if (access(f, X_OK) == 0) { r = posix_spawn(pid, f, fa, at, argv, envp); break; } }
-  free(t); return r;
+  return search_path(pid, file, fa, at, argv, envp, 1);
 }
 int system(const char* cmd) {
   if (!cmd) return 1; pid_t pid; char* av[] = {"sh", "-c", (char*)cmd, 0};
-  int r = posix_spawn(&pid, "/bin/sh", 0, 0, av, environ); if (r) return -1;
-  int st; while (waitpid(pid, &st, 0) < 0 && errno == EINTR); return st;
+  int r = posix_spawn(&pid, "/bin/sh", 0, 0, av, environ); if (r) { errno = r; return -1; }
+  int st; while (waitpid(pid, &st, 0) < 0) { if (errno != EINTR) return -1; }
+  return st;
 }
 
 #ifdef GLIBC_BUILD

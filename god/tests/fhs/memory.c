@@ -63,12 +63,12 @@ int main(int argc, char** argv) {
     assert(posix_spawn(NULL, argv[2], NULL, NULL, av, env) == EAGAIN); assert(alive == 0);
   }
   // A preload larger than the old 16 KiB limit, including filtered shim entries.
-  char* old = malloc(40000); strcpy(old, "LD_PRELOAD=libfhs-old.so:");
-  memset(old + strlen(old), 'x', 32768); old[23 + 32768] = 0;
+  char* old = malloc(40000); strcpy(old, "LD_PRELOAD=libfhs-glibc.so:");
+  memset(old + strlen(old), 'x', 32768); old[strlen("LD_PRELOAD=libfhs-glibc.so:") + 32768] = 0;
   char* longenv[] = {old, "LD_LIBRARY_PATH=/keep", "FHS_EXE=/old", NULL};
   struct prep_mem m = {0};
   char** e = envcopy(&m, longenv, SHIM_B, 0, 1); assert(e);
-  assert(strstr(e[2], "LD_PRELOAD=" SHIM_B ":")); assert(!strstr(e[2], "libfhs-old"));
+  assert(strstr(e[1], "LD_PRELOAD=" SHIM_B ":")); assert(!strstr(e[1], "libfhs-glibc"));
   e = envexe(&m, e, "/new"); assert(e); assert(!strcmp(e[2], "FHS_EXE=/new"));
   prep_free(&m); assert(alive == 0); free(old);
   puts("PASS: 20000 spawn preparations, guarded allocations, allocation failures, failed exec, glibc argv, long preload");

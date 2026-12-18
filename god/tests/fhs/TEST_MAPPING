@@ -1,8 +1,11 @@
 {
   "module": "fhs",
-  "paths": ["god/fhs/", "god/tests/fhs/", "god/runtime/nolink.c"],
+  "paths": ["god/fhs/", "god/tests/fhs/", "god/runtime/nolink.c", "god/runtime/glibc-fhs.sh"],
   "depends_on": [],
   "tests": [
+    {"name": "fhs.exec", "group": "integration", "platform": "termux",
+     "command": ["python3", "god/tests/fhs/exec.py"],
+     "requires": ["clang", "$PREFIX/lib/libtermux-exec-ld-preload.so"], "timeout": 180},
     {"name": "fhs.memory", "group": "integration", "platform": "termux",
      "command": ["python3", "god/tests/fhs/run.py"], "requires": ["clang"], "timeout": 120},
     {"name": "fhs.paths", "group": "integration", "platform": "termux",

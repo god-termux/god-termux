@@ -57,23 +57,48 @@ fn detect_termux_shell_name() -> String {
         }
     }
     for candidate in ["bash", "zsh", "fish", "sh"] {
-        if Path::new(paths().prefix).join("bin").join(candidate).exists() {
+        if Path::new(paths().prefix)
+            .join("bin")
+            .join(candidate)
+            .exists()
+        {
             return candidate.to_string();
         }
     }
     "login".to_string()
 }
 
-/// Проверяет условие активации glibc/FHS-шима `GodEnvironment`.
-pub(crate) fn resolve_god_fhs_shim() -> Option<String> {
-    let shim_so = Path::new(paths().prefix).join("glibc/shim/libfhs-bionic.so");
-    let shim_ok = Path::new(paths().prefix).join("glibc/shim/.ok");
-    let shim_off = Path::new(paths().home).join(".termux/fhs.off");
-    if shim_so.exists() && shim_ok.exists() && !shim_off.exists() {
-        Some(shim_so.to_string_lossy().into_owned())
-    } else {
-        None
+/// FHS resolves virtual paths first, then termux-exec handles Android executables.
+fn shell_preload(prefix: &Path, home: &Path, fhs_off: bool) -> Option<String> {
+    let mut libraries = Vec::with_capacity(2);
+    let shim = prefix.join("glibc/shim/libfhs-bionic.so");
+    if !fhs_off
+        && !home.join(".termux/fhs.off").exists()
+        && shim.with_file_name(".ok").is_file()
+        && shim.is_file()
+    {
+        libraries.push(shim);
     }
+    for name in ["lib/libtermux-exec-ld-preload.so", "lib/libtermux-exec.so"] {
+        let lib = prefix.join(name);
+        if lib.is_file() {
+            libraries.push(lib);
+            break;
+        }
+    }
+    if libraries.is_empty() {
+        None
+    } else {
+        std::env::join_paths(libraries).ok()?.into_string().ok()
+    }
+}
+
+pub(crate) fn configure_preload(command: &mut Command) {
+    let off = std::env::var("FHS_OFF").as_deref() == Ok("1");
+    match shell_preload(Path::new(paths().prefix), Path::new(paths().home), off) {
+        Some(value) => command.env("LD_PRELOAD", value),
+        None => command.env_remove("LD_PRELOAD"),
+    };
 }
 
 /// Открывает новую псевдотерминальную пару и запускает login-оболочку Termux (или `/system/bin/sh`).
@@ -149,11 +174,7 @@ pub fn spawn_session(
             .env("SHELL_CMD__PACKAGE_NAME", paths().package)
             .env("SHELL_CMD__SHELL_ID", session_id.to_string());
 
-        if let Some(shim) = resolve_god_fhs_shim() {
-            c.env("LD_PRELOAD", shim);
-        } else {
-            c.env_remove("LD_PRELOAD");
-        }
+        configure_preload(&mut c);
         (c, name)
     } else {
         let mut c = Command::new("/system/bin/sh");
@@ -241,4 +262,40 @@ pub fn spawn_session(
         shell_name,
         writer_tx,
     })
+}
+
+#[cfg(test)]
+mod preload_tests {
+    use super::*;
+
+    #[test]
+    fn checked_shim_before_one_termux_exec_and_independent_opt_out() {
+        let tmp = std::env::temp_dir().join(crate::macros::new_id());
+        let prefix = tmp.join("usr");
+        let home = tmp.join("home");
+        let shim = prefix.join("glibc/shim/libfhs-bionic.so");
+        let modern = prefix.join("lib/libtermux-exec-ld-preload.so");
+        let legacy = prefix.join("lib/libtermux-exec.so");
+        let preload = || shell_preload(&prefix, &home, false);
+        fs::create_dir_all(shim.parent().unwrap()).unwrap();
+        fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        fs::create_dir_all(home.join(".termux")).unwrap();
+        File::create(&shim).unwrap();
+        assert_eq!(preload(), None);
+        File::create(&legacy).unwrap();
+        assert_eq!(preload().as_deref(), legacy.to_str());
+        File::create(&modern).unwrap();
+        File::create(shim.with_file_name(".ok")).unwrap();
+        assert_eq!(
+            preload().unwrap(),
+            format!("{}:{}", shim.display(), modern.display())
+        );
+        assert_eq!(
+            shell_preload(&prefix, &home, true).as_deref(),
+            modern.to_str()
+        );
+        File::create(home.join(".termux/fhs.off")).unwrap();
+        assert_eq!(preload().as_deref(), modern.to_str());
+        fs::remove_dir_all(tmp).unwrap();
+    }
 }
