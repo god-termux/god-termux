@@ -53,6 +53,22 @@ def prepare(work):
     props = root / "scripts/properties.sh"
     replace_once(props, 'TERMUX_APP__PACKAGE_NAME="com.termux"',
                  f'TERMUX_APP__PACKAGE_NAME="{PACKAGE}"')
+    # These original URLs now return HTML, a 404 or a repacked archive.
+    # Keep every recipe's pinned SHA-256, including foot's terminfo for ncurses.
+    replace_once(root / "packages/dos2unix/build.sh", "https://waterlan.home.xs4all.nl/dos2unix/",
+                 "https://downloads.sourceforge.net/project/dos2unix/dos2unix/${TERMUX_PKG_VERSION}/")
+    replace_once(root / "packages/nano/build.sh", "nano-editor.org/dist/latest/", "nano-editor.org/dist/v8/")
+    replace_once(root / "x11-packages/foot/build.sh", "https://codeberg.org/dnkl/foot/archive/",
+                 "https://distfiles.alpinelinux.org/distfiles/v3.23/foot-")
+    replace_once(root / "packages/attr/build.sh", "http://download.savannah.gnu.org/",
+                 "https://download.savannah.gnu.org/")
+    # Use the same reachable GNU mirror for releases and incremental patches.
+    replace_once(root / "scripts/build/termux_download.sh", 'local URL="$1"',
+                 '''local URL="$1"
+    case "$URL" in
+        http://mirrors.kernel.org/gnu/*|https://mirrors.kernel.org/gnu/*)
+            URL="https://ftp.fau.de/gnu/${URL#*/gnu/}" ;;
+    esac''')
     script = root / "scripts/build-bootstraps.sh"
     # The pinned upstream version passes an unset architecture and package manager.
     replace_once(script, 'add_termux_bootstrap_second_stage_files "$package_arch"',
