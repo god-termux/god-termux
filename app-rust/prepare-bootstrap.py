@@ -15,7 +15,39 @@ GOD = ROOT / "god"
 # app/build.gradle, downloadBootstraps, apt-android-7
 VERSION = "2026.02.12-r1%2Bapt.android-7"
 SHA256 = "ea2aeba8819e517db711f8c32369e89e7c52cee73e07930ff91185e1ab93f4f3"
-PREFIX = "/data/data/com.termux/files/usr"
+ORIGINAL = "com.termux"
+PACKAGE = "dev.godtty"
+PREFIX = f"/data/data/{ORIGINAL}/files/usr"
+PRIVATE = f"/data/data/{PACKAGE}/files/usr"
+
+
+def relocate(data):
+    # Preserve offsets in ELF string tables, including DT_RUNPATH.
+    if len(ORIGINAL.encode()) != len(PACKAGE.encode()):
+        raise ValueError("The package IDs must have identical byte lengths")
+    return data.replace(ORIGINAL.encode(), PACKAGE.encode())
+
+
+def bootstrap_files(z):
+    # Keep dpkg's verification metadata consistent with the relocated files.
+    sums = {}
+    metadata = []
+    for entry in z.infolist():
+        name = entry.filename
+        if entry.is_dir() or name == "SYMLINKS.txt":
+            continue
+        if name.startswith("var/lib/dpkg/info/") and name.endswith(".md5sums"):
+            metadata.append(entry)
+            continue
+        data = relocate(z.read(entry))
+        sums[f"{PRIVATE[1:]}/{name}".encode()] = hashlib.md5(data).hexdigest().encode()
+        yield name, data
+    for entry in metadata:
+        lines = []
+        for line in relocate(z.read(entry)).splitlines():
+            old, path = line.split(b"  ", 1)
+            lines.append(sums.get(path, old) + b"  " + path + b"\n")
+        yield entry.filename, b"".join(lines)
 
 
 def archive(source, cache, offline):
@@ -57,19 +89,21 @@ def runtime(temp):
         env = os.environ.copy()
         if glibc:
             env["PATH"] = str(gcc.parent) + ":" + env["PATH"]
-        subprocess.run([str(gcc) if glibc else "clang", "-O2", str(source), *flags, "-o", str(out)],
+        subprocess.run([str(gcc) if glibc else "clang", "-O2", f'-DPFX="{PRIVATE}"', str(source), *flags, "-o", str(out)],
                        env=env, check=True)
-        files["glibc/shim/" + name] = out.read_bytes()
+        files["glibc/shim/" + name] = relocate(out.read_bytes())
     files["glibc/shim/SHA256SUMS"] = "".join(
         f"{hashlib.sha256(data).hexdigest()}  {Path(name).name}\n" for name, data in files.items()
     ).encode()
     for name in ("dapt", "gsh", "dsu", "dsu-tx-server.py", "wlrun", "wlbench", "xfce-wl"):
-        files["bin/" + name] = (scripts / name).read_bytes()
+        files["bin/" + name] = relocate((scripts / name).read_bytes())
     files["etc/profile.d/glibc-fhs.sh"] = (scripts / "glibc-fhs.sh").read_bytes()
+    files["libexec/god-dpkg"] = Path(__file__).with_name("god-dpkg").read_bytes()
+    files["etc/apt/apt.conf.d/99godtty"] = f'Dir::Bin::dpkg "{PRIVATE}/libexec/god-dpkg";\n'.encode()
     libs = Path(os.environ.get("GOD_LIBS", Path.home() / "god-libs"))
     for lib in sorted(libs.glob("lib*.so*")):
         if lib.is_file():
-            files["glibc/god-lib/" + lib.name] = lib.read_bytes()
+            files["glibc/god-lib/" + lib.name] = relocate(lib.read_bytes())
     return files
 
 
@@ -77,7 +111,7 @@ def pack(out, source, runtime_files):
     # The APK provides compression. Rust streams file contents in manifest order,
     # creates symlinks last and never needs a ZIP parser or a network connection.
     out.mkdir(parents=True, exist_ok=True)
-    entries, directories, links, managed = [], [], {}, []
+    entries, links, managed = [], {}, []
 
     def append(stream, manifest, name, data, executable):
         stream.write(data)
@@ -85,15 +119,10 @@ def pack(out, source, runtime_files):
                              executable=executable))
 
     with zipfile.ZipFile(source) as z, (out / "bootstrap.bin").open("wb") as stream:
-        for entry in z.infolist():
-            name = entry.filename.rstrip("/")
-            if name == "SYMLINKS.txt":
-                continue
-            if entry.is_dir():
-                directories.append(name)
-            else:
-                append(stream, entries, name, z.read(entry),
-                       name.startswith(("bin/", "libexec/", "lib/apt/apt-helper", "lib/apt/methods/")))
+        directories = [e.filename.rstrip("/") for e in z.infolist() if e.is_dir()]
+        for name, data in bootstrap_files(z):
+            append(stream, entries, name, data,
+                   name.startswith(("bin/", "libexec/", "lib/apt/apt-helper", "lib/apt/methods/")))
         for line in z.read("SYMLINKS.txt").decode().splitlines():
             target, dest = line.split("←")
             dest = dest.removeprefix("./")
@@ -101,12 +130,12 @@ def pack(out, source, runtime_files):
                 raise ValueError(f"Bad link: {dest}")
             if target.startswith(PREFIX + "/"):
                 target = posixpath.relpath(target, posixpath.dirname(PREFIX + "/" + dest))
-            links[dest] = target
+            links[dest] = target.replace(ORIGINAL, PACKAGE)
 
     with (out / "runtime.bin").open("wb") as stream:
         for name, data in runtime_files.items():
-            append(stream, managed, name, data, not name.endswith("SHA256SUMS"))
-    info = dict(version=1, files=entries, directories=directories, links=links, runtime=managed)
+            append(stream, managed, name, data, not name.endswith(("SHA256SUMS", "99godtty")))
+    info = dict(version=2, package=PACKAGE, files=entries, directories=directories, links=links, runtime=managed)
     (out / "manifest.json").write_text(json.dumps(info, separators=(",", ":")))
     print(f"Verified {source.name}, {len(entries)} files, {len(links)} links, {len(managed)} runtime files")
 

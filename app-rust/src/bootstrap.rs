@@ -1,4 +1,4 @@
-//! Standalone com.termux only. Build a complete prefix beside usr before publishing it.
+//! Standalone dev.godtty only. Build a complete prefix beside usr before publishing it.
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -23,6 +23,7 @@ const SHIM_FILES: [&str; 4] = [
 #[derive(Deserialize)]
 struct Manifest {
     version: u32,
+    package: String,
     directories: Vec<String>,
     files: Vec<Entry>,
     links: BTreeMap<String, String>,
@@ -211,8 +212,8 @@ fn install<R: Read>(files: &Path, mut open: impl FnMut(&str) -> io::Result<R>) -
         }
     };
     let manifest: Manifest = serde_json::from_reader(BufReader::new(open("manifest.json")?))?;
-    if manifest.version != 1 {
-        return Err(invalid("Неизвестная версия bootstrap"));
+    if manifest.version != 2 || manifest.package != crate::paths::STANDALONE.package {
+        return Err(invalid("Несовместимая версия или пакет bootstrap"));
     }
     directory(files, &files.join("home"))?;
     if !fresh {
@@ -254,7 +255,7 @@ pub fn setup(app: &android_activity::AndroidApp) -> io::Result<()> {
         .ok_or_else(|| invalid("Нет доступа к данным приложения"))?;
     if !matches!(
         files.to_str(),
-        Some("/data/user/0/com.termux/files" | "/data/data/com.termux/files")
+        Some("/data/user/0/dev.godtty/files" | "/data/data/dev.godtty/files")
     ) {
         return Err(invalid(
             "Для bootstrap нужен основной профиль Android и внутренняя память",
@@ -399,7 +400,7 @@ mod tests {
     #[test]
     fn failed_extraction_never_publishes_partial_prefix() {
         let tmp = Sandbox::new();
-        let manifest = serde_json::json!({"version":1,"directories":[],"links":{},"runtime":[],
+        let manifest = serde_json::json!({"version":2,"package":"dev.godtty","directories":[],"links":{},"runtime":[],
             "files":[{"path":"bin/login","size":3,"executable":true,"sha256":digest(b"abc")}]});
         for contents in [b"x".as_slice(), b"bad", b"abc"] {
             let result = install(&tmp.0, |name| {
@@ -452,6 +453,27 @@ mod tests {
             );
         }
         let manifest: Manifest = serde_json::from_reader(open("manifest.json").unwrap()).unwrap();
+        let package = crate::paths::STANDALONE.package;
+        assert_eq!(manifest.package, package);
+        assert!(fs::read_to_string(root.join("bin/login"))
+            .unwrap()
+            .starts_with(&format!("#!/data/data/{package}/files/usr/bin/sh\n")));
+        assert!(fs::read_to_string(root.join("var/lib/dpkg/info/bash.list"))
+            .unwrap()
+            .contains(&format!("/data/data/{package}/files/usr/bin/bash")));
+        assert!(fs::read_to_string(root.join("etc/apt/apt.conf.d/99godtty"))
+            .unwrap()
+            .contains(&format!("/data/data/{package}/files/usr/libexec/god-dpkg")));
+        for file in [
+            "bin/bash",
+            "bin/dpkg",
+            "glibc/shim/libfhs-bionic.so",
+            "libexec/god-dpkg",
+        ] {
+            let data = fs::read(root.join(file)).unwrap();
+            let path = crate::paths::STANDALONE.prefix.as_bytes();
+            assert!(data.windows(path.len()).any(|w| w == path), "{file}");
+        }
         for (n, target) in manifest.links {
             assert_eq!(fs::read_link(root.join(n)).unwrap(), Path::new(&target));
         }
@@ -467,7 +489,9 @@ mod tests {
         install(files, refresh).unwrap();
         assert_eq!(
             fs::read(root.join("bin/dsu")).unwrap(),
-            include_bytes!("../../god/runtime/dsu").as_slice()
+            include_str!("../../god/runtime/dsu")
+                .replace("com.termux", "dev.godtty")
+                .as_bytes()
         );
         assert_eq!(fs::read(root.join("etc/profile")).unwrap(), b"custom");
         assert_eq!(fs::read(files.join("home/.bashrc")).unwrap(), b"personal");

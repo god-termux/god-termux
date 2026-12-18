@@ -9,10 +9,10 @@ manifest=AndroidManifest.xml
 if [[ ${1:-} == --standalone ]]; then
     shift
     manifest="$out/AndroidManifest.xml"
-    sed -e 's/package="dev.godtermux.rust"/package="com.termux" android:installLocation="internalOnly"/' \
-        -e '/android:sharedUserId=/d' -e 's/GPUI Terminal Demo/God Termux/' \
+    sed -e 's/package="dev.godtermux.rust"/package="dev.godtty" android:installLocation="internalOnly"/' \
+        -e '/android:sharedUserId=/d' -e 's/GPUI Terminal Demo/God Terminal/' \
         AndroidManifest.xml >"$manifest"
-    grep -q 'package="com.termux"' "$manifest"
+    grep -q 'package="dev.godtty"' "$manifest"
     if grep -q 'sharedUserId' "$manifest"; then exit 1; fi
 fi
 aapt2 compile --dir res -o "$out"/res/res.zip

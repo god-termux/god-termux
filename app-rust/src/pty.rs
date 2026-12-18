@@ -13,8 +13,7 @@ use std::{
     thread,
 };
 
-pub const TERMUX_PREFIX: &str = "/data/data/com.termux/files/usr";
-pub const TERMUX_HOME: &str = "/data/data/com.termux/files/home";
+use crate::paths::paths;
 
 /// Дескрипторы и канал записи запущенного PTY-сеанса.
 pub struct PtySpawned {
@@ -49,7 +48,7 @@ pub fn resize(fd: i32, rows: u16, cols: u16) {
 
 /// Определяет отображаемое имя оболочки пользователя (`~/.termux/shell`, `bash`, `zsh` или `login`).
 fn detect_termux_shell_name() -> String {
-    let user_shell = Path::new(TERMUX_HOME).join(".termux/shell");
+    let user_shell = Path::new(paths().home).join(".termux/shell");
     if let Ok(target) = fs::read_link(&user_shell) {
         if let Some(name) = target.file_name().and_then(|s| s.to_str()) {
             if !name.is_empty() {
@@ -58,7 +57,7 @@ fn detect_termux_shell_name() -> String {
         }
     }
     for candidate in ["bash", "zsh", "fish", "sh"] {
-        if Path::new(TERMUX_PREFIX).join("bin").join(candidate).exists() {
+        if Path::new(paths().prefix).join("bin").join(candidate).exists() {
             return candidate.to_string();
         }
     }
@@ -67,9 +66,9 @@ fn detect_termux_shell_name() -> String {
 
 /// Проверяет условие активации glibc/FHS-шима `GodEnvironment`.
 pub(crate) fn resolve_god_fhs_shim() -> Option<String> {
-    let shim_so = Path::new(TERMUX_PREFIX).join("glibc/shim/libfhs-bionic.so");
-    let shim_ok = Path::new(TERMUX_PREFIX).join("glibc/shim/.ok");
-    let shim_off = Path::new(TERMUX_HOME).join(".termux/fhs.off");
+    let shim_so = Path::new(paths().prefix).join("glibc/shim/libfhs-bionic.so");
+    let shim_ok = Path::new(paths().prefix).join("glibc/shim/.ok");
+    let shim_off = Path::new(paths().home).join(".termux/fhs.off");
     if shim_so.exists() && shim_ok.exists() && !shim_off.exists() {
         Some(shim_so.to_string_lossy().into_owned())
     } else {
@@ -117,14 +116,14 @@ pub fn spawn_session(
 
     resize(master_fd, rows.max(2), cols.max(2));
 
-    let login = Path::new(TERMUX_PREFIX).join("bin/login");
-    let has_termux = login.exists() && Path::new(TERMUX_HOME).is_dir();
+    let login = Path::new(paths().prefix).join("bin/login");
+    let has_termux = login.exists() && Path::new(paths().home).is_dir();
 
     let (mut cmd, shell_name) = if has_termux {
         let name = detect_termux_shell_name();
         let mut c = Command::new(&login);
         c.arg0("-login")
-            .current_dir(TERMUX_HOME)
+            .current_dir(paths().home)
             .env_remove("LD_LIBRARY_PATH");
 
         for (k, v) in std::env::vars() {
@@ -136,18 +135,18 @@ pub fn spawn_session(
             c.env(k, v);
         }
 
-        let tmp_dir = format!("{TERMUX_PREFIX}/tmp");
+        let tmp_dir = format!("{}/tmp", paths().prefix);
         let _ = fs::create_dir_all(&tmp_dir);
 
-        c.env("HOME", TERMUX_HOME)
-            .env("PREFIX", TERMUX_PREFIX)
-            .env("PATH", format!("{TERMUX_PREFIX}/bin"))
+        c.env("HOME", paths().home)
+            .env("PREFIX", paths().prefix)
+            .env("PATH", format!("{}/bin", paths().prefix))
             .env("TMPDIR", tmp_dir)
             .env("LANG", "en_US.UTF-8")
             .env("COLORTERM", "truecolor")
             .env("TERM", "xterm-256color")
             .env("SHELL_CMD__RUNNER_NAME", "terminal-session")
-            .env("SHELL_CMD__PACKAGE_NAME", "com.termux")
+            .env("SHELL_CMD__PACKAGE_NAME", paths().package)
             .env("SHELL_CMD__SHELL_ID", session_id.to_string());
 
         if let Some(shim) = resolve_god_fhs_shim() {

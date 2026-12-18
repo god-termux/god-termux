@@ -10,7 +10,7 @@ case "${1:-}" in
         out=target/standalone
         variant=(--standalone)
         native=${GPUI_NATIVE_LIB:-$native}
-        if ! LC_ALL=C grep -aqF '.gpui-bootstrap-v1' "$native"; then
+        if ! LC_ALL=C grep -aqF '/data/data/dev.godtty/files/usr' "$native"; then
             echo "Сначала соберите библиотеку с bootstrap через ./build-native.sh" >&2
             exit 1
         fi
@@ -45,8 +45,8 @@ if [[ ${1:-} == --standalone ]]; then
     apksigner sign --ks "$keys/signing.p12" --ks-key-alias gpui --ks-pass "file:$keys/pass" \
         --out "$apk" unsigned.apk
     apksigner verify --verbose "$apk"
-    aapt2 dump badging "$apk" | grep "^package: name='com.termux'"
-    echo "Готово: $PWD/$apk. Для чистой установки, не обновляйте работающий Termux."
+    aapt2 dump badging "$apk" | grep "^package: name='dev.godtty'"
+    echo "Готово: $PWD/$apk. Отдельный пакет dev.godtty."
     exit 0
 fi
 # Reuse the project's existing public test-key configuration.

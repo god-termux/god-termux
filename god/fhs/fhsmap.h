@@ -6,7 +6,9 @@
 #include <fcntl.h>
 #include <sys/syscall.h>
 #include <time.h>
+#ifndef PFX
 #define PFX  "/data/data/com.termux/files/usr"
+#endif
 #define GLIB PFX "/glibc"
 #define DEB  PFX "/debian"
 static int rexists(const char* p) {

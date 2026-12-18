@@ -450,8 +450,9 @@ public final class TerminalActivity extends GpuiInputActivity {
         PackageManager pm = act.getPackageManager();
         if (pm == null) return "";
 
+        String pkg = "dev.godtty".equals(act.getPackageName()) ? act.getPackageName() : "com.termux";
         try {
-            PackageInfo pi = pm.getPackageInfo("com.termux", 0);
+            PackageInfo pi = pm.getPackageInfo(pkg, 0);
             ApplicationInfo ai = pi.applicationInfo;
             if (pi.versionName != null) {
                 appendEnv(sb, "TERMUX_VERSION", pi.versionName);
@@ -459,9 +460,9 @@ public final class TerminalActivity extends GpuiInputActivity {
             }
             long code = Build.VERSION.SDK_INT >= 28 ? pi.getLongVersionCode() : pi.versionCode;
             appendEnv(sb, "TERMUX_APP__VERSION_CODE", String.valueOf(code));
-            appendEnv(sb, "TERMUX_APP__PACKAGE_NAME", "com.termux");
+            appendEnv(sb, "TERMUX_APP__PACKAGE_NAME", pkg);
 
-            String pid = findProcessPid(act, "com.termux");
+            String pid = findProcessPid(act, pkg);
             if (pid != null) {
                 appendEnv(sb, "TERMUX_APP__PID", pid);
             }
@@ -478,9 +479,9 @@ public final class TerminalActivity extends GpuiInputActivity {
                         String.valueOf((ai.flags & ApplicationInfo.FLAG_EXTERNAL_STORAGE) != 0));
             }
 
-            String filesDir = "/data/data/com.termux/files";
+            String filesDir = "/data/data/" + pkg + "/files";
             try {
-                Context termuxCtx = act.createPackageContext("com.termux", 0);
+                Context termuxCtx = act.createPackageContext(pkg, 0);
                 if (termuxCtx != null && termuxCtx.getFilesDir() != null) {
                     filesDir = termuxCtx.getFilesDir().getAbsolutePath();
                 }
@@ -492,6 +493,7 @@ public final class TerminalActivity extends GpuiInputActivity {
         } catch (PackageManager.NameNotFoundException ignored) {
         }
 
+        if (!"com.termux".equals(pkg)) return sb.toString();
         try {
             PackageInfo apiPi = pm.getPackageInfo("com.termux.api", 0);
             if (apiPi.applicationInfo != null && apiPi.applicationInfo.enabled && apiPi.versionName != null) {

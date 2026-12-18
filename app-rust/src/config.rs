@@ -4,7 +4,6 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
-pub const TERMUX_CONFIG_DIR: &str = "/data/data/com.termux/files/home/.termux";
 const DEFAULT_EXTRA_KEYS_JSON: &str = "[['ESC','/',{key: '-', popup: '|'},'HOME','UP','END','PGUP'],['TAB','CTRL','ALT','LEFT','DOWN','RIGHT','PGDN']]";
 
 /// Описание одной кнопки на панели дополнительных клавиш.
@@ -162,9 +161,9 @@ impl Default for TermuxConfig {
 }
 
 impl TermuxConfig {
-    /// Загружает конфигурацию из `/data/data/com.termux/files/home/.termux/`.
+    /// Загружает конфигурацию из `~/.termux/`.
     pub fn load() -> Self {
-        Self::load_from_dir(Path::new(TERMUX_CONFIG_DIR))
+        Self::load_from_dir(Path::new(crate::paths::paths().config))
     }
 
     /// Загружает конфигурацию из указанного каталога (при отсутствии файлов использует дефолты).

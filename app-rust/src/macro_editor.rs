@@ -1,6 +1,5 @@
 //! GPUI editor. All changes stay in a private copy until explicit save.
 use crate::{
-    config::TERMUX_CONFIG_DIR,
     jni_bridge, lock,
     macro_player::{self, Trigger},
     macros::{self, Book, Button, Snippet},
@@ -378,7 +377,7 @@ impl Root {
             lock(&self.core).player.stop();
             return;
         }
-        let path = Path::new(TERMUX_CONFIG_DIR).join("god-macros.json");
+        let path = Path::new(crate::paths::paths().config).join("god-macros.json");
         let previous = lock(&self.core).editor.take();
         let mut editor = if let Some(e) = previous {
             e

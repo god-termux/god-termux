@@ -1,0 +1,46 @@
+#!/data/data/dev.godtty/files/usr/bin/bash
+# apt has verified the upstream archives. Give dpkg private, relocated copies.
+set -euo pipefail
+prefix=/data/data/dev.godtty/files/usr
+export PATH="$prefix/bin"
+tmp=
+trap 'if [[ -n $tmp ]]; then rm -rf -- "$tmp"; fi' EXIT
+
+relocate() (
+    set -euo pipefail
+    export LC_ALL=C
+    local root="$1" output="$2" link target
+    cd "$root"
+    for dir in data data/data data/data/com.termux DEBIAN; do
+        [[ -d $dir && ! -L $dir ]] || { echo "Not a Termux archive: $dir" >&2; exit 1; }
+    done
+    [[ ! -e data/data/dev.godtty && ! -L data/data/dev.godtty ]] || exit 1
+    mv data/data/com.termux data/data/dev.godtty
+    # GNU sed preserves NULs. Both ids are ten bytes, keeping offsets in ELF files intact.
+    find data DEBIAN -type f -exec sed -i 's/com[.]termux/dev.godtty/g' {} +
+    find data -type l -print0 | while IFS= read -r -d '' link; do
+        target=$(readlink "$link")
+        if [[ $target == *com.termux* ]]; then
+            ln -sfn -- "${target//com.termux/dev.godtty}" "$link"
+        fi
+    done
+    find data -type f -exec md5sum {} + >DEBIAN/md5sums
+    dpkg-deb --root-owner-group -Znone -b . "$output" >/dev/null
+)
+
+args=()
+for arg in "$@"; do
+    if [[ $arg == *.deb && -f $arg ]]; then
+        if [[ -z $tmp ]]; then tmp=$(mktemp -d "$prefix/tmp/god-dpkg.XXXXXXXX"); fi
+        root="$tmp/tree"
+        output="$tmp/${#args[@]}.deb"
+        dpkg-deb -R "$arg" "$root"
+        relocate "$root" "$output"
+        rm -rf -- "$root"
+        args+=("$output")
+    else
+        args+=("$arg")
+    fi
+done
+if [[ -z $tmp ]]; then exec dpkg "$@"; fi
+dpkg "${args[@]}"

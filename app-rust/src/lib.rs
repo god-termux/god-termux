@@ -14,6 +14,7 @@ mod macro_editor;
 mod pages;
 mod platform_wrap;
 mod prof;
+mod paths;
 mod pty;
 mod radial;
 mod renderer;
@@ -1700,8 +1701,9 @@ fn android_main(app: android_activity::AndroidApp) {
     let (tx, rx) = async_channel::bounded(1);
     let home = app.internal_data_path();
     // Fail closed if a standalone build lacks assets or has an unsupported data path.
-    let standalone = home.as_ref().is_some_and(|p| p.ends_with("com.termux/files"))
+    let standalone = home.as_ref().is_some_and(|p| p.ends_with("dev.godtty/files"))
         || app.asset_manager().open(c"termux/manifest.json").is_some();
+    paths::init(standalone);
     let home = home.unwrap_or_else(|| "/data/data/dev.godtermux.rust/files".into());
     let config = TermuxConfig::load();
     let blink_ms = config.cursor_blink_ms;

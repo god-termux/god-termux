@@ -21,7 +21,7 @@ use crate::{
     config::{parse_relaxed_json, JsonValue},
     ui_chrome::UiCommand,
     jni_bridge, lock,
-    pty::{TERMUX_HOME, TERMUX_PREFIX},
+    paths::paths,
     theme::argb,
     Shared,
 };
@@ -128,11 +128,11 @@ pub type PageSink = Rc<dyn Fn(PageCmd, &mut Window, &mut App)>;
 // ---- данные и файлы ---------------------------------------------------------------------------
 
 fn termux_file(rel: &str) -> PathBuf {
-    Path::new(TERMUX_PREFIX).join(rel)
+    Path::new(paths().prefix).join(rel)
 }
 
 fn home_file(rel: &str) -> PathBuf {
-    Path::new(TERMUX_HOME).join(rel)
+    Path::new(paths().home).join(rel)
 }
 
 const BUILTINS: &[(&str, &str, &str, &str, bool, Option<PageKind>, Option<&str>)] = &[
@@ -253,9 +253,9 @@ fn termux_command(argv: &[String]) -> Command {
     };
     let mut c = Command::new(prog);
     c.args(&argv[1..])
-        .current_dir(TERMUX_HOME)
-        .env("HOME", TERMUX_HOME)
-        .env("PREFIX", TERMUX_PREFIX)
+        .current_dir(paths().home)
+        .env("HOME", paths().home)
+        .env("PREFIX", paths().prefix)
         .env("TMPDIR", termux_file("tmp"))
         .env("PATH", termux_file("bin"))
         .env("LANG", "C.UTF-8")
@@ -499,7 +499,7 @@ pub fn run_command(core: &Shared, title: String, argv: Vec<String>) {
             // Объединяем stderr со stdout через оболочку: `exec "$@" 2>&1`.
             let mut c = Command::new("/system/bin/sh");
             c.arg("-c").arg("exec \"$@\" 2>&1").arg("sh");
-            let prog = if argv[0].starts_with('/') { argv[0].clone() } else { format!("{TERMUX_PREFIX}/bin/{}", argv[0]) };
+            let prog = if argv[0].starts_with('/') { argv[0].clone() } else { format!("{}/bin/{}", paths().prefix, argv[0]) };
             c.arg(prog).args(&argv[1..]);
             for (k, v) in cmd.get_envs() {
                 match v {
@@ -511,7 +511,7 @@ pub fn run_command(core: &Shared, title: String, argv: Vec<String>) {
                     }
                 }
             }
-            c.current_dir(TERMUX_HOME);
+            c.current_dir(paths().home);
             c
         };
         cmd.stdin(Stdio::null()).stdout(Stdio::piped());
@@ -565,8 +565,8 @@ pub fn handle(core: &Shared, cmd: PageCmd) -> PageEffect {
         }
         PageCmd::OpenMod(kind) => open(core, kind),
         PageCmd::CopyModsPath => {
-            jni_bridge::set_clipboard(&format!("{TERMUX_HOME}/.termux/mods"));
-            lock(core).pages.output = format!("Путь скопирован: {TERMUX_HOME}/.termux/mods");
+            jni_bridge::set_clipboard(&format!("{}/mods", paths().config));
+            lock(core).pages.output = format!("Путь скопирован: {}/mods", paths().config);
         }
         PageCmd::AdbPair => {
             if field.len() != 6 || !field.chars().all(|c| c.is_ascii_digit()) {

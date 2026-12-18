@@ -48,7 +48,7 @@ pub struct Row {
 
 /// Диагностика: значение из `~/.termux/gpui-gfx.conf` (строки `ключ=значение`).
 pub fn conf(key: &str) -> Option<String> {
-    let text = std::fs::read_to_string("/data/data/com.termux/files/home/.termux/gpui-gfx.conf").ok()?;
+    let text = std::fs::read_to_string(std::path::Path::new(crate::paths::paths().config).join("gpui-gfx.conf")).ok()?;
     text.lines()
         .filter_map(|l| l.split_once('='))
         .find(|(k, _)| k.trim() == key)
