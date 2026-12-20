@@ -450,7 +450,7 @@ public final class TerminalActivity extends GpuiInputActivity {
         PackageManager pm = act.getPackageManager();
         if (pm == null) return "";
 
-        String pkg = "dev.godtty".equals(act.getPackageName()) ? act.getPackageName() : "com.termux";
+        String pkg = "dev.godtermux.rust".equals(act.getPackageName()) ? "com.termux" : act.getPackageName();
         try {
             PackageInfo pi = pm.getPackageInfo(pkg, 0);
             ApplicationInfo ai = pi.applicationInfo;

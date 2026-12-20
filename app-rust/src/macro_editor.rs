@@ -377,7 +377,7 @@ impl Root {
             lock(&self.core).player.stop();
             return;
         }
-        let path = Path::new(crate::paths::paths().config).join("god-macros.json");
+        let path = Path::new(crate::paths::paths().config.as_str()).join("god-macros.json");
         let previous = lock(&self.core).editor.take();
         let mut editor = if let Some(e) = previous {
             e

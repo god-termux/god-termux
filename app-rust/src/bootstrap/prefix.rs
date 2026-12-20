@@ -160,10 +160,7 @@ pub(super) fn start(files: &Path) -> io::Result<()> {
         return Err(invalid("Не найдено окружение приложения"));
     }
     super::check_login(&dir)?;
-    let base = crate::paths::STANDALONE
-        .prefix
-        .strip_suffix("/usr")
-        .unwrap();
+    let base = crate::paths::paths().prefix.strip_suffix("/usr").unwrap();
     let _ = STARTED.set((format!("{base}/{name}"), failure));
     Ok(())
 }

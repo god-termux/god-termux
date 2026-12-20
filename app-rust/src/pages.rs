@@ -135,7 +135,7 @@ fn termux_file(rel: &str) -> PathBuf {
 }
 
 fn home_file(rel: &str) -> PathBuf {
-    Path::new(paths().home).join(rel)
+    Path::new(paths().home.as_str()).join(rel)
 }
 
 const BUILTINS: &[(&str, &str, &str, &str, bool, Option<PageKind>, Option<&str>)] = &[
@@ -256,9 +256,10 @@ fn termux_command(argv: &[String]) -> Command {
     };
     let mut c = Command::new(prog);
     c.args(&argv[1..])
-        .current_dir(paths().home)
-        .env("HOME", paths().home)
+        .current_dir(paths().home.as_str())
+        .env("HOME", paths().home.as_str())
         .env("PREFIX", paths().prefix())
+        .env("TERMUX_APP__PACKAGE_NAME", &paths().package)
         .env("TMPDIR", termux_file("tmp"))
         .env("PATH", termux_file("bin"))
         .env("LANG", "C.UTF-8")
@@ -519,7 +520,7 @@ pub fn run_command(core: &Shared, title: String, argv: Vec<String>) {
                     }
                 }
             }
-            c.current_dir(paths().home);
+            c.current_dir(paths().home.as_str());
             c
         };
         cmd.stdin(Stdio::null()).stdout(Stdio::piped());
@@ -574,7 +575,7 @@ pub fn handle(core: &Shared, cmd: PageCmd) -> PageEffect {
         PageCmd::OpenMod(kind) => open(core, kind),
         PageCmd::SavePrefix | PageCmd::ResetPrefix => {
             let files = lock(core).home.clone();
-            if paths().package != crate::paths::STANDALONE.package {
+            if !paths().standalone() {
                 return PageEffect::None;
             }
             let name = if matches!(cmd, PageCmd::ResetPrefix) { "usr" } else { &field };
@@ -1001,7 +1002,7 @@ pub fn render_page(
                 .child(section(&p, "МОДЫ И ИНСТРУМЕНТЫ"))
                 .child(
                     card(&p)
-                        .when(paths().package == crate::paths::STANDALONE.package, |c| c.child(
+                        .when(paths().standalone(), |c| c.child(
                             nav_row(&p, "st-prefix", "Путь окружения", paths().prefix(),
                                 PageCmd::OpenMod(PageKind::Prefix), on.clone())))
                         .child(nav_row(&p, "st-mods", "Моды", "Встроенные модули и ваши плагины", PageCmd::OpenMod(PageKind::Mods), on.clone()))

@@ -48,7 +48,7 @@ pub fn resize(fd: i32, rows: u16, cols: u16) {
 
 /// Определяет отображаемое имя оболочки пользователя (`~/.termux/shell`, `bash`, `zsh` или `login`).
 fn detect_termux_shell_name() -> String {
-    let user_shell = Path::new(paths().home).join(".termux/shell");
+    let user_shell = Path::new(paths().home.as_str()).join(".termux/shell");
     if let Ok(target) = fs::read_link(&user_shell) {
         if let Some(name) = target.file_name().and_then(|s| s.to_str()) {
             if !name.is_empty() {
@@ -95,7 +95,7 @@ fn shell_preload(prefix: &Path, home: &Path, fhs_off: bool) -> Option<String> {
 
 pub(crate) fn configure_preload(command: &mut Command) {
     let off = std::env::var("FHS_OFF").as_deref() == Ok("1");
-    match shell_preload(Path::new(paths().prefix()), Path::new(paths().home), off) {
+    match shell_preload(Path::new(paths().prefix()), Path::new(paths().home.as_str()), off) {
         Some(value) => command.env("LD_PRELOAD", value),
         None => command.env_remove("LD_PRELOAD"),
     };
@@ -142,13 +142,13 @@ pub fn spawn_session(
     resize(master_fd, rows.max(2), cols.max(2));
 
     let login = Path::new(paths().prefix()).join("bin/login");
-    let has_termux = login.exists() && Path::new(paths().home).is_dir();
+    let has_termux = login.exists() && Path::new(paths().home.as_str()).is_dir();
 
     let (mut cmd, shell_name) = if has_termux {
         let name = detect_termux_shell_name();
         let mut c = Command::new(&login);
         c.arg0("-login")
-            .current_dir(paths().home)
+            .current_dir(paths().home.as_str())
             .env_remove("LD_LIBRARY_PATH");
 
         for (k, v) in std::env::vars() {
@@ -163,15 +163,16 @@ pub fn spawn_session(
         let tmp_dir = format!("{}/tmp", paths().prefix());
         let _ = fs::create_dir_all(&tmp_dir);
 
-        c.env("HOME", paths().home)
+        c.env("HOME", paths().home.as_str())
             .env("PREFIX", paths().prefix())
+            .env("TERMUX_APP__PACKAGE_NAME", &paths().package)
             .env("PATH", format!("{}/bin", paths().prefix()))
             .env("TMPDIR", tmp_dir)
             .env("LANG", "en_US.UTF-8")
             .env("COLORTERM", "truecolor")
             .env("TERM", "xterm-256color")
             .env("SHELL_CMD__RUNNER_NAME", "terminal-session")
-            .env("SHELL_CMD__PACKAGE_NAME", paths().package)
+            .env("SHELL_CMD__PACKAGE_NAME", paths().package.as_str())
             .env("SHELL_CMD__SHELL_ID", session_id.to_string());
 
         configure_preload(&mut c);

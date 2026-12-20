@@ -1,5 +1,7 @@
-//! Standalone dev.godtty only. Build a complete prefix beside usr before publishing it.
+//! Standalone variant only. Build a complete prefix beside usr before publishing it.
 pub(crate) mod prefix;
+mod relocate;
+use relocate::Relocation;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -36,6 +38,8 @@ struct Entry {
     size: usize,
     sha256: String,
     executable: bool,
+    #[serde(default)]
+    offsets: Vec<usize>,
 }
 
 fn invalid(message: impl Into<String>) -> io::Error {
@@ -98,7 +102,13 @@ fn digest(bytes: &[u8]) -> String {
     hash
 }
 
-fn unpack(root: &Path, entries: &[Entry], input: impl Read, refresh: bool) -> io::Result<()> {
+fn unpack(
+    root: &Path,
+    entries: &[Entry],
+    input: impl Read,
+    refresh: bool,
+    relocation: &mut Relocation,
+) -> io::Result<()> {
     let mut reader = BufReader::with_capacity(128 * 1024, input);
     let mut buf = Vec::new();
     for entry in entries {
@@ -111,11 +121,11 @@ fn unpack(root: &Path, entries: &[Entry], input: impl Read, refresh: bool) -> io
         if digest(&buf) != entry.sha256 {
             return Err(invalid(format!("Ошибка SHA-256 {}", entry.path)));
         }
+        relocation.adapt(entry, &mut buf, refresh)?;
         directory(root, dest.parent().unwrap())?;
         let mode = if entry.executable { 0o700 } else { 0o600 };
         if refresh
-            && fs::symlink_metadata(&dest)
-                .is_ok_and(|m| m.is_file() && m.len() == entry.size as u64)
+            && fs::symlink_metadata(&dest).is_ok_and(|m| m.is_file() && m.len() == buf.len() as u64)
             && fs::read(&dest)? == buf
         {
             if fs::metadata(&dest)?.permissions().mode() & 0o777 != mode {
@@ -156,7 +166,12 @@ fn unpack(root: &Path, entries: &[Entry], input: impl Read, refresh: bool) -> io
     Ok(())
 }
 
-fn runtime(root: &Path, manifest: &Manifest, data: impl Read) -> io::Result<()> {
+fn runtime(
+    root: &Path,
+    manifest: &Manifest,
+    data: impl Read,
+    relocation: &mut Relocation,
+) -> io::Result<()> {
     let shim = root.join(SHIM);
     directory(root, &shim)?;
     let ok = shim.join(".ok");
@@ -165,7 +180,7 @@ fn runtime(root: &Path, manifest: &Manifest, data: impl Read) -> io::Result<()> 
         Err(e) if e.kind() == io::ErrorKind::NotFound => (),
         Err(e) => return Err(e),
     }
-    unpack(root, &manifest.runtime, data, true)?;
+    unpack(root, &manifest.runtime, data, true, relocation)?;
     for name in ["bin/dapt-get", "bin/dapt-cache"] {
         link(root, name, "dapt")?;
     }
@@ -202,7 +217,11 @@ fn lock_tree(files: &Path) -> io::Result<File> {
     Ok(lock)
 }
 
-fn install<R: Read>(files: &Path, mut open: impl FnMut(&str) -> io::Result<R>) -> io::Result<()> {
+fn install_for<R: Read>(
+    files: &Path,
+    package: &str,
+    mut open: impl FnMut(&str) -> io::Result<R>,
+) -> io::Result<()> {
     let _lock = lock_tree(files)?;
     let root = files.join(prefix::current(files)?);
     let fresh = match fs::symlink_metadata(&root) {
@@ -218,13 +237,11 @@ fn install<R: Read>(files: &Path, mut open: impl FnMut(&str) -> io::Result<R>) -
         }
     };
     let manifest: Manifest = serde_json::from_reader(BufReader::new(open("manifest.json")?))?;
-    if manifest.version != 2 || manifest.package != crate::paths::STANDALONE.package {
-        return Err(invalid("Несовместимая версия или пакет bootstrap"));
-    }
+    let mut relocation = Relocation::new(manifest.version, &manifest.package, package)?;
     directory(files, &files.join("home"))?;
     if !fresh {
         check_login(&root)?;
-        return runtime(&root, &manifest, open("runtime.bin")?);
+        return runtime(&root, &manifest, open("runtime.bin")?, &mut relocation);
     }
 
     let stage = files.join(STAGING);
@@ -240,12 +257,18 @@ fn install<R: Read>(files: &Path, mut open: impl FnMut(&str) -> io::Result<R>) -
         for name in &manifest.directories {
             fs::create_dir_all(safe_path(&stage, name)?)?;
         }
-        unpack(&stage, &manifest.files, open("bootstrap.bin")?, false)?;
+        unpack(
+            &stage,
+            &manifest.files,
+            open("bootstrap.bin")?,
+            false,
+            &mut relocation,
+        )?;
         for (name, target) in &manifest.links {
-            link(&stage, name, target)?;
+            link(&stage, name, &relocation.link(target))?;
         }
         check_login(&stage)?;
-        runtime(&stage, &manifest, open("runtime.bin")?)?;
+        runtime(&stage, &manifest, open("runtime.bin")?, &mut relocation)?;
         File::create_new(stage.join(OWNER))?;
         fs::rename(&stage, &root)
     })();
@@ -259,16 +282,11 @@ pub fn setup(app: &android_activity::AndroidApp) -> io::Result<()> {
     let files = app
         .internal_data_path()
         .ok_or_else(|| invalid("Нет доступа к данным приложения"))?;
-    if !matches!(
-        files.to_str(),
-        Some("/data/user/0/dev.godtty/files" | "/data/data/dev.godtty/files")
-    ) {
-        return Err(invalid(
-            "Для bootstrap нужен основной профиль Android и внутренняя память",
-        ));
-    }
+    let package = crate::paths::package_from_files(&files).ok_or_else(|| {
+        invalid("Нужен основной профиль Android и допустимый ID приложения до 32 байт")
+    })?;
     let assets = app.asset_manager();
-    install(&files, |name| {
+    install_for(&files, package, |name| {
         let path = CString::new(format!("termux/{name}")).unwrap();
         assets
             .open(&path)
@@ -369,6 +387,10 @@ impl Root {
 mod tests {
     use super::*;
 
+    fn install<R: Read>(files: &Path, open: impl FnMut(&str) -> io::Result<R>) -> io::Result<()> {
+        install_for(files, crate::paths::DEFAULT_PACKAGE, open)
+    }
+
     struct Sandbox(PathBuf);
     impl Sandbox {
         fn new() -> Self {
@@ -426,13 +448,28 @@ mod tests {
     #[test]
     #[ignore = "run after ./prepare-bootstrap.py"]
     fn full_offline_install_and_refresh() {
+        let assets = Path::new("target/standalone/assets/termux");
+        let manifest: Manifest =
+            serde_json::from_reader(File::open(assets.join("manifest.json")).unwrap()).unwrap();
+        check_install(assets, &manifest, crate::paths::DEFAULT_PACKAGE);
+        if manifest.package == crate::paths::TEMPLATE {
+            for name in [
+                "a.b",
+                "org.example.terminal",
+                "org.example.abcdefghijklmnopqrst",
+            ] {
+                check_install(assets, &manifest, name);
+            }
+        }
+    }
+
+    fn check_install(assets: &Path, manifest: &Manifest, package: &str) {
         let tmp = Sandbox::new();
         let files = &tmp.0;
-        let assets = Path::new("target/standalone/assets/termux");
         let open = |name: &str| File::open(assets.join(name));
         fs::create_dir(files.join(STAGING)).unwrap();
         fs::write(files.join(STAGING).join("stale"), b"partial").unwrap();
-        install(files, open).unwrap();
+        install_for(files, package, open).unwrap();
         let root = files.join("usr");
         assert!(!root.join("stale").exists());
         for name in [
@@ -459,9 +496,10 @@ mod tests {
                 0
             );
         }
-        let manifest: Manifest = serde_json::from_reader(open("manifest.json").unwrap()).unwrap();
-        let package = crate::paths::STANDALONE.package;
-        assert_eq!(manifest.package, package);
+        assert!(matches!(
+            manifest.package.as_str(),
+            crate::paths::TEMPLATE | crate::paths::DEFAULT_PACKAGE
+        ));
         assert!(fs::read_to_string(root.join("bin/login"))
             .unwrap()
             .starts_with(&format!("#!/data/data/{package}/files/usr/bin/sh\n")));
@@ -478,11 +516,32 @@ mod tests {
             "libexec/god-dpkg",
         ] {
             let data = fs::read(root.join(file)).unwrap();
-            let path = crate::paths::STANDALONE.prefix.as_bytes();
+            let path = format!("/data/data/{package}");
+            let path = path.as_bytes();
             assert!(data.windows(path.len()).any(|w| w == path), "{file}");
         }
-        for (n, target) in manifest.links {
+        for (n, target) in &manifest.links {
+            let target = target.replace(&manifest.package, package);
             assert_eq!(fs::read_link(root.join(n)).unwrap(), Path::new(&target));
+        }
+        if manifest.package == crate::paths::TEMPLATE {
+            use md5::{Digest as _, Md5};
+            let base = format!("data/data/{package}/files/usr/");
+            let mut count = 0;
+            for entry in manifest
+                .files
+                .iter()
+                .filter(|e| e.path.ends_with(".md5sums"))
+            {
+                let sums = fs::read_to_string(root.join(&entry.path)).unwrap();
+                for line in sums.lines() {
+                    let (expected, path) = line.split_once("  ").unwrap();
+                    let data = fs::read(root.join(path.strip_prefix(&base).unwrap())).unwrap();
+                    assert_eq!(format!("{:x}", Md5::digest(data)), expected, "{path}");
+                    count += 1;
+                }
+            }
+            assert!(count > 0);
         }
         assert!(root.join("glibc/shim/.ok").is_file());
         prefix::request(files, "tools").unwrap();
@@ -497,11 +556,11 @@ mod tests {
             assert_ne!(name, "bootstrap.bin");
             open(name)
         };
-        install(files, refresh).unwrap();
+        install_for(files, package, refresh).unwrap();
         assert_eq!(
             fs::read(root.join("bin/dsu")).unwrap(),
             include_str!("../../god/runtime/dsu")
-                .replace("com.termux", "dev.godtty")
+                .replace("com.termux", package)
                 .as_bytes()
         );
         assert_eq!(fs::read(root.join("etc/profile")).unwrap(), b"custom");
@@ -514,9 +573,9 @@ mod tests {
                 open(name)
             }
         };
-        assert!(install(files, bad).is_err());
+        assert!(install_for(files, package, bad).is_err());
         assert!(!root.join("glibc/shim/.ok").exists());
-        install(files, refresh).unwrap();
+        install_for(files, package, refresh).unwrap();
         assert!(root.join("glibc/shim/.ok").is_file());
         prefix::request(files, "usr").unwrap();
         prefix::apply(files).unwrap();

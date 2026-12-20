@@ -1,6 +1,7 @@
-"""Build an arm64 dev.godtty bootstrap using upstream Termux sources."""
+"""Build a relocatable arm64 bootstrap using upstream Termux sources."""
 import argparse
 import hashlib
+import io
 import os
 from pathlib import Path
 import shutil
@@ -11,7 +12,9 @@ import zipfile
 
 HERE = Path(__file__).resolve().parent
 WORK = HERE.parent / "target/bootstrap-source"
-PACKAGE = "dev.godtty"
+# 32 bytes leave space for two package IDs in termux-am's Unix socket path.
+PACKAGE = "dev.godtty.bootstrap.placeholder"
+LEGACY_PACKAGE = "dev.godtty"
 PREFIX = f"/data/data/{PACKAGE}/files/usr"
 PACKAGES = frozenset((HERE / "packages.txt").read_text().split())
 # bootstrap-2026.02.12-r1+apt.android-7
@@ -45,6 +48,12 @@ def replace_once(file, old, new):
 
 
 def configure_runtime_recipes(root):
+    # Avoid baking the placeholder into classes.dex inside the am helper APK.
+    am = root / "packages/termux-am/build.sh"
+    fragment, = [line for line in am.read_text().splitlines() if "FakeContext.java" in line]
+    replace_once(am, fragment, r'''    sed -i -e 's|"@TERMUX_APP_PACKAGE@"|System.getenv("TERMUX_APP__PACKAGE_NAME")|' \
+        -e 's/return TERMUX_PACKAGES_BUILD_PACKAGE_NAME.startsWith/return TERMUX_PACKAGES_BUILD_PACKAGE_NAME == null || TERMUX_PACKAGES_BUILD_PACKAGE_NAME.startsWith/' \
+        "$TERMUX_PKG_SRCDIR/app/src/main/java/com/termux/termuxam/FakeContext.java"''')
     # configure.ac in termux-tools 1.45 falls back to com.termux unless
     # the shell exports these properties to the configure process.
     replace_once(root / "packages/termux-tools/build.sh", "termux_step_pre_configure() {",
@@ -141,28 +150,35 @@ termux_step_post_configure() {
     return root
 
 
-def check_stage(stage):
+def check_stage(stage, prefix=PREFIX):
     if b'TERMUX_PACKAGE_MANAGER="apt"' not in stage or b'TERMUX_PACKAGE_ARCH="aarch64"' not in stage:
         raise ValueError("Missing second-stage configuration")
-    if not stage.startswith(f"#!{PREFIX}/bin/bash\n".encode()):
+    if not stage.startswith(f"#!{prefix}/bin/bash\n".encode()):
         raise ValueError("Wrong second-stage interpreter")
 
 
-def validate(z):
+def validate(z, package=PACKAGE):
+    prefix = f"/data/data/{package}/files/usr"
     status = z.read("var/lib/dpkg/status").decode()
     packages = [line[9:] for line in status.splitlines() if line.startswith("Package: ")]
     if set(packages) != PACKAGES or len(packages) != len(PACKAGES):
         raise ValueError(f"Invalid package set, missing {PACKAGES-set(packages)}, extra {set(packages)-PACKAGES}")
-    check_stage(z.read(STAGE))
-    if not z.read("bin/login").startswith(f"#!{PREFIX}/bin/sh\n".encode()):
+    check_stage(z.read(STAGE), prefix)
+    if not z.read("bin/login").startswith(f"#!{prefix}/bin/sh\n".encode()):
         raise ValueError("Wrong login interpreter")
     for name in ["bin/bash", "bin/dash", "bin/dpkg", "bin/apt", "lib/libtermux-exec-ld-preload.so"]:
         data = z.read(name)
-        if data[:6] != b"\x7fELF\x02\x01" or data[18:20] != b"\xb7\0" or PREFIX.encode() not in data:
-            raise ValueError(f"Expected an arm64 ELF for {PACKAGE}: {name}")
+        if data[:6] != b"\x7fELF\x02\x01" or data[18:20] != b"\xb7\0" or prefix.encode() not in data:
+            raise ValueError(f"Expected an arm64 ELF for {package}: {name}")
     for entry in z.infolist():
-        if b"data/data/com.termux/" in z.read(entry):
+        data = z.read(entry)
+        if b"data/data/com.termux/" in data:
             raise ValueError(f"Original Termux path in {entry.filename}")
+        if package == PACKAGE and entry.filename == "libexec/termux-am/am.apk":
+            with zipfile.ZipFile(io.BytesIO(data)) as apk:
+                dex = apk.read("classes.dex")
+                if PACKAGE.encode() in dex or b"TERMUX_APP__PACKAGE_NAME" not in dex:
+                    raise ValueError("termux-am must read the application ID from the environment")
     if not z.read("SYMLINKS.txt"):
         raise ValueError("No symlinks in bootstrap")
 
@@ -172,13 +188,16 @@ def verify(path):
     if checksum.read_text().split() != [sha256(path), path.name]:
         raise ValueError(f"Incorrect SHA-256 or filename for {path}")
     with zipfile.ZipFile(path) as z:
-        validate(z)
+        package = LEGACY_PACKAGE if z.read("bin/login").startswith(
+            f"#!/data/data/{LEGACY_PACKAGE}/files/usr/".encode()) else PACKAGE
+        validate(z, package)
+        return package
 
 
 def build(root):
     if not shutil.which("docker"):
         raise SystemExit("Full cross-build requires Docker on Linux x86_64 or WSL.")
-    name = f"godtty-arm64-{REV[:12]}"
+    name = f"godtty-portable-arm64-{REV[:12]}"
     image = os.environ.get("GODTTY_BUILDER_IMAGE")
     if not image:
         image = name + ":ndk29"

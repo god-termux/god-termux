@@ -2,6 +2,7 @@
 # apt has verified the upstream archives. Give dpkg private, relocated copies.
 set -euo pipefail
 prefix=/data/data/dev.godtty/files/usr
+package=dev.godtty
 export PATH="$prefix/bin"
 tmp=
 trap 'if [[ -n $tmp ]]; then rm -rf -- "$tmp"; fi' EXIT
@@ -16,8 +17,26 @@ relocate() (
     done
     [[ ! -e data/data/dev.godtty && ! -L data/data/dev.godtty ]] || exit 1
     mv data/data/com.termux data/data/dev.godtty
-    # GNU sed preserves NULs. Both ids are ten bytes, keeping offsets in ELF files intact.
-    find data DEBIAN -type f -exec sed -i 's/com[.]termux/dev.godtty/g' {} +
+    # Upstream .debs have only ten bytes for the ID. Never grow a binary string.
+    local file status slot
+    slot=$package
+    while (( ${#slot} < 10 )); do slot+=/; done
+    { grep -rlaZF --devices=skip 'com.termux' data DEBIAN || [[ $? == 1 ]]; } |
+    while IFS= read -r -d '' file; do
+        if sed -n '/\x00/q42' -- "$file"; then
+            sed -i "s|com[.]termux|$package|g" -- "$file"
+        else
+            status=$?
+            [[ $status == 42 ]] || exit "$status"
+            if grep -aqF '/com.termux/' -- "$file"; then
+                if (( ${#slot} > 10 )); then
+                    echo "В $file нет места для ID $package. Нужен пакет, собранный под этот ID." >&2
+                    exit 1
+                fi
+                sed -i "s|/com[.]termux/|/$slot/|g" -- "$file"
+            fi
+        fi
+    done
     find data -type l -print0 | while IFS= read -r -d '' link; do
         target=$(readlink "$link")
         if [[ $target == *com.termux* ]]; then

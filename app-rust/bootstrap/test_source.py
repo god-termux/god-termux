@@ -5,11 +5,12 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from xml.etree import ElementTree
 import zipfile
 
 app = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(app))
-from bootstrap import source
+from bootstrap import source, standalone
 
 spec = importlib.util.spec_from_file_location("prepare_bootstrap", app / "prepare-bootstrap.py")
 prepare = importlib.util.module_from_spec(spec)
@@ -23,7 +24,7 @@ class BootstrapSourceTest(unittest.TestCase):
         self.root = Path(tmp.name)
         self.path = self.root / "bootstrap-aarch64.zip"
         # Synthetic headers exercise only the input contract, not the compiled programs.
-        elf = b"\x7fELF\x02\x01" + bytes(12) + b"\xb7\0" + source.PREFIX.encode()
+        elf = b"\x7fELF\x02\x01" + bytes(12) + b"\xb7\0" + source.PREFIX.encode() + b"\0"
         self.files = {name: elf for name in ["bin/bash", "bin/dash", "bin/dpkg", "bin/apt",
                                                "lib/libtermux-exec-ld-preload.so"]}
         self.files.update({
@@ -50,7 +51,41 @@ class BootstrapSourceTest(unittest.TestCase):
         self.assertEqual(info["links"], {"bin/sh": "dash"})
         with (self.root / "bootstrap.bin").open("rb") as data:
             for item in info["files"]:
-                self.assertEqual(data.read(item["size"]), self.files[item["path"]])
+                buf = data.read(item["size"])
+                self.assertEqual(buf, self.files[item["path"]])
+                marker = source.PACKAGE.encode()
+                offsets = item.get("offsets", [])
+                self.assertEqual(len(offsets), buf.count(marker))
+                for pos in offsets:
+                    self.assertTrue(buf.startswith(marker, pos))
+
+    def test_reuse_assets_for_another_app(self):
+        self.write()
+        prepare.pack(self.root, self.path, {"bin/tool": source.PREFIX.encode()}, from_source=True)
+        for name in ("a.b", "dev.godtty", "org.example.terminal", "org.example.abcdefghijklmnopqrst"):
+            prepare.reuse_assets(self.root, name)
+            manifest = ElementTree.fromstring(standalone.manifest(name))
+            self.assertEqual(manifest.get("package"), name)
+            self.assertFalse(any(key.endswith("sharedUserId") for key in manifest.attrib))
+        with (self.root / "runtime.bin").open("ab") as f:
+            f.write(b"extra")
+        with self.assertRaises(ValueError):
+            prepare.reuse_assets(self.root, "org.example.terminal")
+
+    def test_reject_invalid_ids_or_legacy_archive(self):
+        for name in ("a", "a..b", "a.2b", "a.b/c", "com.termux", "dev.godtermux.rust",
+                     "abc.я", source.PACKAGE, "org.example.abcdefghijklmnopqrstu"):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                standalone.manifest(name)
+        with self.assertRaises(ValueError):
+            prepare.compatible(source.LEGACY_PACKAGE, "org.example.terminal")
+
+    def test_reject_binary_without_a_path_slot(self):
+        for data in (b"\0" + source.PREFIX.encode(), b"\x7fELF\0" + source.PACKAGE.encode() + b"\0"):
+            self.files["bin/bad"] = data
+            self.write()
+            with self.assertRaisesRegex(ValueError, "binary package reference"):
+                prepare.pack(self.root, self.path, {}, from_source=True)
 
     def test_reject_wrong_hash(self):
         self.write()

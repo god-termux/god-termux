@@ -163,7 +163,7 @@ impl Default for TermuxConfig {
 impl TermuxConfig {
     /// Загружает конфигурацию из `~/.termux/`.
     pub fn load() -> Self {
-        Self::load_from_dir(Path::new(crate::paths::paths().config))
+        Self::load_from_dir(Path::new(crate::paths::paths().config.as_str()))
     }
 
     /// Загружает конфигурацию из указанного каталога (при отсутствии файлов использует дефолты).
