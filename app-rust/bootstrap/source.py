@@ -44,6 +44,25 @@ def replace_once(file, old, new):
     file.write_text(data.replace(old, new))
 
 
+def configure_runtime_recipes(root):
+    # configure.ac in termux-tools 1.45 falls back to com.termux unless
+    # the shell exports these properties to the configure process.
+    replace_once(root / "packages/termux-tools/build.sh", "termux_step_pre_configure() {",
+                 '''termux_step_pre_configure() {
+    export TERMUX_APP_PACKAGE TERMUX_BASE_DIR TERMUX_CACHE_DIR TERMUX_PREFIX TERMUX_ANDROID_HOME
+    sed -i "s|/data/data/com[.]termux/files/home|$TERMUX_ANDROID_HOME|g" "$TERMUX_PKG_SRCDIR/termux.properties"''')
+    # The preload helper includes an absolute example path in a diagnostic comment.
+    replace_once(root / "packages/termux-exec/build.sh", "termux_step_install_license() {",
+                 """termux_step_post_get_source() {
+    local header="$TERMUX_PKG_SRCDIR/lib/termux-exec_nos_c/tre/include/termux/termux_exec__nos__c/v1"
+    sed -i "s|/data/data/com[.]termux/files/usr/|$TERMUX_PREFIX/|g" "$header/termux/api/termux_exec/service/ld_preload/direct/exec/ExecIntercept.h"
+    local scripts="$TERMUX_PKG_SRCDIR/app/main/scripts/termux/api/termux_exec/service/ld_preload"
+    sed -i 's|/data/data/com[.]termux/files/usr/|@TERMUX__PREFIX@/|g' "$scripts/termux-exec-ld-preload-lib.in"
+}
+
+termux_step_install_license() {""")
+
+
 def prepare(work):
     recipes = WORK / "recipes.tar.gz"
     download(f"https://codeload.github.com/termux/termux-packages/tar.gz/{REV}", recipes, RECIPES_SHA)
@@ -53,6 +72,7 @@ def prepare(work):
     props = root / "scripts/properties.sh"
     replace_once(props, 'TERMUX_APP__PACKAGE_NAME="com.termux"',
                  f'TERMUX_APP__PACKAGE_NAME="{PACKAGE}"')
+    configure_runtime_recipes(root)
     # These original URLs now return HTML, a 404 or a repacked archive.
     # Keep every recipe's pinned SHA-256, including foot's terminfo for ncurses.
     replace_once(root / "packages/dos2unix/build.sh", "https://waterlan.home.xs4all.nl/dos2unix/",
@@ -65,6 +85,14 @@ def prepare(work):
     # Preserve the recipe's -DLIBXSLT_WITH_PYTHON=no when adding install paths.
     replace_once(root / "packages/libxslt/build.sh", 'TERMUX_PKG_EXTRA_CONFIGURE_ARGS="\n',
                  'TERMUX_PKG_EXTRA_CONFIGURE_ARGS+="\n')
+    # The host compiler in Ubuntu 26.04 defaults to C23, where bool is a keyword.
+    # Only change the host utilities that generate Bash's builtins.
+    with (root / "packages/bash/build.sh").open("a") as recipe:
+        recipe.write("""
+termux_step_post_configure() {
+    sed -i 's/^CC_FOR_BUILD = gcc$/CC_FOR_BUILD = gcc -std=gnu17/' Makefile builtins/Makefile
+}
+""")
     # Use the same reachable GNU mirror for releases and incremental patches.
     replace_once(root / "scripts/build/termux_download.sh", 'local URL="$1"',
                  '''local URL="$1"
@@ -133,9 +161,8 @@ def validate(z):
         if data[:6] != b"\x7fELF\x02\x01" or data[18:20] != b"\xb7\0" or PREFIX.encode() not in data:
             raise ValueError(f"Expected an arm64 ELF for {PACKAGE}: {name}")
     for entry in z.infolist():
-        if entry.filename.startswith(("bin/", "lib/", "libexec/", "etc/", "var/lib/dpkg/info/")) or entry.filename == "SYMLINKS.txt":
-            if b"data/data/com.termux/" in z.read(entry):
-                raise ValueError(f"Original Termux path in {entry.filename}")
+        if b"data/data/com.termux/" in z.read(entry):
+            raise ValueError(f"Original Termux path in {entry.filename}")
     if not z.read("SYMLINKS.txt"):
         raise ValueError("No symlinks in bootstrap")
 

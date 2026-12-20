@@ -63,6 +63,7 @@ class BootstrapSourceTest(unittest.TestCase):
         for name, data in [("bin/login", b"#!/data/data/com.termux/files/usr/bin/sh\n"),
                            ("var/lib/dpkg/status", b"Package: apt\n"),
                            ("bin/bash", b"not arm64"), (source.STAGE, b""),
+                           ("share/examples/termux/termux.properties", b"# /data/data/com.termux/files/home"),
                            ("etc/profile", b"export HOME=/data/data/com.termux/files/home")]:
             with self.subTest(name=name):
                 original = self.files.get(name)
@@ -70,7 +71,9 @@ class BootstrapSourceTest(unittest.TestCase):
                 self.write()
                 with self.assertRaises(ValueError):
                     source.verify(self.path)
-                if original is not None:
+                if original is None:
+                    del self.files[name]
+                else:
                     self.files[name] = original
 
 
