@@ -8,6 +8,15 @@ pub(crate) struct Paths {
     pub config: &'static str,
 }
 
+impl Paths {
+    pub fn prefix(&self) -> &'static str {
+        if self.package == STANDALONE.package {
+            return crate::bootstrap::prefix::active().unwrap_or(self.prefix);
+        }
+        self.prefix
+    }
+}
+
 macro_rules! paths {
     ($package:literal) => {
         Paths {

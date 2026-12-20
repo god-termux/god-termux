@@ -29,6 +29,7 @@ use crate::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PageKind {
     Settings,
+    Prefix,
     Mods,
     Adb,
     Glibc,
@@ -101,6 +102,8 @@ pub enum PageCmd {
     ToggleMod { name: String, builtin: bool, on: bool },
     OpenMod(PageKind),
     CopyModsPath,
+    SavePrefix,
+    ResetPrefix,
     AdbPair,
     AdbConnect,
     AdbTest,
@@ -128,7 +131,7 @@ pub type PageSink = Rc<dyn Fn(PageCmd, &mut Window, &mut App)>;
 // ---- данные и файлы ---------------------------------------------------------------------------
 
 fn termux_file(rel: &str) -> PathBuf {
-    Path::new(paths().prefix).join(rel)
+    Path::new(paths().prefix()).join(rel)
 }
 
 fn home_file(rel: &str) -> PathBuf {
@@ -255,7 +258,7 @@ fn termux_command(argv: &[String]) -> Command {
     c.args(&argv[1..])
         .current_dir(paths().home)
         .env("HOME", paths().home)
-        .env("PREFIX", paths().prefix)
+        .env("PREFIX", paths().prefix())
         .env("TMPDIR", termux_file("tmp"))
         .env("PATH", termux_file("bin"))
         .env("LANG", "C.UTF-8")
@@ -412,6 +415,15 @@ pub fn open(core: &Shared, kind: PageKind) {
         c.pages.kind = Some(kind);
         c.pages.output.clear();
         c.pages.field.clear();
+        if kind == PageKind::Prefix {
+            let prefix = crate::bootstrap::prefix::pending(&c.home);
+            c.pages.field = prefix.ok().flatten()
+                .unwrap_or_else(|| paths().prefix().rsplit('/').next().unwrap_or("usr").into());
+            c.pages.output = crate::bootstrap::prefix::notice().unwrap_or_default().into();
+            if !paths().prefix().ends_with(&format!("/{}", c.pages.field)) && c.pages.output.is_empty() {
+                c.pages.output = format!("После перезапуска — files/{}", c.pages.field);
+            }
+        }
         c.pages.field_focused = false;
         c.pages.status.clear();
         c.repaint();
@@ -439,7 +451,7 @@ pub fn refresh(core: &Shared) {
     std::thread::spawn(move || {
         let _p = crate::prof::scope("page.load");
         match kind {
-            PageKind::Settings => {}
+            PageKind::Settings | PageKind::Prefix => {}
             PageKind::Mods => {
                 let mods = load_mods();
                 let mut c = lock(&core);
@@ -495,7 +507,7 @@ pub fn run_command(core: &Shared, title: String, argv: Vec<String>) {
             // Объединяем stderr со stdout через оболочку: `exec "$@" 2>&1`.
             let mut c = Command::new("/system/bin/sh");
             c.arg("-c").arg("exec \"$@\" 2>&1").arg("sh");
-            let prog = if argv[0].starts_with('/') { argv[0].clone() } else { format!("{}/bin/{}", paths().prefix, argv[0]) };
+            let prog = if argv[0].starts_with('/') { argv[0].clone() } else { format!("{}/bin/{}", paths().prefix(), argv[0]) };
             c.arg(prog).args(&argv[1..]);
             for (k, v) in cmd.get_envs() {
                 match v {
@@ -560,6 +572,17 @@ pub fn handle(core: &Shared, cmd: PageCmd) -> PageEffect {
             refresh(core);
         }
         PageCmd::OpenMod(kind) => open(core, kind),
+        PageCmd::SavePrefix | PageCmd::ResetPrefix => {
+            let files = lock(core).home.clone();
+            if paths().package != crate::paths::STANDALONE.package {
+                return PageEffect::None;
+            }
+            let name = if matches!(cmd, PageCmd::ResetPrefix) { "usr" } else { &field };
+            let result = crate::bootstrap::prefix::request(&files, name);
+            let mut c = lock(core);
+            c.pages.field = name.to_owned();
+            c.pages.output = result.unwrap_or_else(|e| e.to_string());
+        }
         PageCmd::CopyModsPath => {
             jni_bridge::set_clipboard(&format!("{}/mods", paths().config));
             lock(core).pages.output = format!("Путь скопирован: {}/mods", paths().config);
@@ -926,6 +949,7 @@ pub fn render_page(
     let _p = crate::prof::scope("ui.page");
     let p = pal(dark);
     let (title, subtitle) = match kind {
+        PageKind::Prefix => ("Путь окружения", "Программы и библиотеки терминала"),
         PageKind::Settings => ("Настройки", "Интерфейс, режимы работы, моды и инструменты"),
         PageKind::Mods => ("Моды", "Встроенные модули и ваши плагины"),
         PageKind::Adb => ("Привилегированный шелл", "Встроенный ADB вместо Shizuku · команда gsh"),
@@ -977,6 +1001,9 @@ pub fn render_page(
                 .child(section(&p, "МОДЫ И ИНСТРУМЕНТЫ"))
                 .child(
                     card(&p)
+                        .when(paths().package == crate::paths::STANDALONE.package, |c| c.child(
+                            nav_row(&p, "st-prefix", "Путь окружения", paths().prefix(),
+                                PageCmd::OpenMod(PageKind::Prefix), on.clone())))
                         .child(nav_row(&p, "st-mods", "Моды", "Встроенные модули и ваши плагины", PageCmd::OpenMod(PageKind::Mods), on.clone()))
                         .child(nav_row(&p, "st-adb", "Привилегированный шелл", "Встроенный ADB вместо Shizuku (dsu)", PageCmd::OpenMod(PageKind::Adb), on.clone()))
                         .child(nav_row(&p, "st-glibc", "glibc и Debian", "Шим, dapt, пакеты Debian", PageCmd::OpenMod(PageKind::Glibc), on.clone())),
@@ -993,6 +1020,18 @@ pub fn render_page(
                         .child(nav_row(&p, "st-help", "Справка", "Жесты и клавиши", ui(UiCommand::OpenHelp), on.clone())),
                 )
                 .child(button("st-quit", "Выйти из приложения", false, &p, ui(UiCommand::QuitApp), on.clone()).text_color(p.err).border_color(p.err.opacity(0.4)));
+        }
+        PageKind::Prefix => {
+            col = col.child(card(&p)
+                .child(label("Текущий $PREFIX", 14.0, p.sub, true))
+                .child(mono(&p, paths().prefix()))
+                .child(label("Имя папки внутри files", 15.0, p.text, true).pt(px(12.0)))
+                .child(field(&p, d, "Например, tools", on.clone()))
+                .child(label("Можно использовать латинские буквы, цифры, дефис, точку и подчёркивание. Папка должна быть свободна.", 13.0, p.sub, false).pt(px(8.0)))
+                .child(button("prefix-save", "Сохранить путь", true, &p, PageCmd::SavePrefix, on.clone()))
+                .child(button("prefix-reset", "Вернуть files/usr", false, &p, PageCmd::ResetPrefix, on.clone()))
+                .when(!d.output.is_empty(), |c| c.child(mono(&p, &d.output)))
+                .child(label("Перенос произойдёт после полного перезапуска приложения. Домашняя папка останется на месте. Старый адрес files/usr будет доступен для программ.", 13.0, p.sub, false).pt(px(12.0))));
         }
         PageKind::Mods => {
             col = col

@@ -1,4 +1,5 @@
 //! Standalone dev.godtty only. Build a complete prefix beside usr before publishing it.
+pub(crate) mod prefix;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -189,7 +190,7 @@ fn check_login(root: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn install<R: Read>(files: &Path, mut open: impl FnMut(&str) -> io::Result<R>) -> io::Result<()> {
+fn lock_tree(files: &Path) -> io::Result<File> {
     let lock = OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -198,7 +199,12 @@ fn install<R: Read>(files: &Path, mut open: impl FnMut(&str) -> io::Result<R>) -
         .custom_flags(libc::O_NOFOLLOW)
         .open(files.join(".gpui-bootstrap.lock"))?;
     lock.lock()?;
-    let root = files.join("usr");
+    Ok(lock)
+}
+
+fn install<R: Read>(files: &Path, mut open: impl FnMut(&str) -> io::Result<R>) -> io::Result<()> {
+    let _lock = lock_tree(files)?;
+    let root = files.join(prefix::current(files)?);
     let fresh = match fs::symlink_metadata(&root) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => true,
         Err(e) => return Err(e),
@@ -267,7 +273,8 @@ pub fn setup(app: &android_activity::AndroidApp) -> io::Result<()> {
         assets
             .open(&path)
             .ok_or_else(|| invalid(format!("В APK отсутствует {name}")))
-    })
+    })?;
+    prefix::start(&files)
 }
 
 // Android must keep pumping lifecycle events while the prefix is unpacked.
@@ -478,6 +485,10 @@ mod tests {
             assert_eq!(fs::read_link(root.join(n)).unwrap(), Path::new(&target));
         }
         assert!(root.join("glibc/shim/.ok").is_file());
+        prefix::request(files, "tools").unwrap();
+        prefix::apply(files).unwrap();
+        assert_eq!(fs::read_link(&root).unwrap(), Path::new("tools"));
+        check_login(&files.join("tools")).unwrap();
         fs::write(root.join("bin/dsu"), "broken").unwrap();
         fs::write(root.join("bin/.gpui-dsu.tmp"), "incomplete").unwrap();
         fs::write(root.join("etc/profile"), "custom").unwrap();
@@ -507,5 +518,10 @@ mod tests {
         assert!(!root.join("glibc/shim/.ok").exists());
         install(files, refresh).unwrap();
         assert!(root.join("glibc/shim/.ok").is_file());
+        prefix::request(files, "usr").unwrap();
+        prefix::apply(files).unwrap();
+        assert!(fs::symlink_metadata(&root).unwrap().is_dir());
+        check_login(&root).unwrap();
+        assert_eq!(fs::read(root.join("etc/profile")).unwrap(), b"custom");
     }
 }

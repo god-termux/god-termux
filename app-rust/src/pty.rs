@@ -57,7 +57,7 @@ fn detect_termux_shell_name() -> String {
         }
     }
     for candidate in ["bash", "zsh", "fish", "sh"] {
-        if Path::new(paths().prefix)
+        if Path::new(paths().prefix())
             .join("bin")
             .join(candidate)
             .exists()
@@ -95,7 +95,7 @@ fn shell_preload(prefix: &Path, home: &Path, fhs_off: bool) -> Option<String> {
 
 pub(crate) fn configure_preload(command: &mut Command) {
     let off = std::env::var("FHS_OFF").as_deref() == Ok("1");
-    match shell_preload(Path::new(paths().prefix), Path::new(paths().home), off) {
+    match shell_preload(Path::new(paths().prefix()), Path::new(paths().home), off) {
         Some(value) => command.env("LD_PRELOAD", value),
         None => command.env_remove("LD_PRELOAD"),
     };
@@ -141,7 +141,7 @@ pub fn spawn_session(
 
     resize(master_fd, rows.max(2), cols.max(2));
 
-    let login = Path::new(paths().prefix).join("bin/login");
+    let login = Path::new(paths().prefix()).join("bin/login");
     let has_termux = login.exists() && Path::new(paths().home).is_dir();
 
     let (mut cmd, shell_name) = if has_termux {
@@ -160,12 +160,12 @@ pub fn spawn_session(
             c.env(k, v);
         }
 
-        let tmp_dir = format!("{}/tmp", paths().prefix);
+        let tmp_dir = format!("{}/tmp", paths().prefix());
         let _ = fs::create_dir_all(&tmp_dir);
 
         c.env("HOME", paths().home)
-            .env("PREFIX", paths().prefix)
-            .env("PATH", format!("{}/bin", paths().prefix))
+            .env("PREFIX", paths().prefix())
+            .env("PATH", format!("{}/bin", paths().prefix()))
             .env("TMPDIR", tmp_dir)
             .env("LANG", "en_US.UTF-8")
             .env("COLORTERM", "truecolor")
