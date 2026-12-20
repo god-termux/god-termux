@@ -1,0 +1,3 @@
+# Interactive Arch shell. Package management runs in the Android host process.
+PS1='[arch \W]\$ '
+pacman() { "$PREFIX/bin/garch" pacman "$@"; }

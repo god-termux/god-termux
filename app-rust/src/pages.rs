@@ -32,6 +32,7 @@ pub enum PageKind {
     Prefix,
     Mods,
     Adb,
+    Arch,
     Glibc,
 }
 
@@ -110,6 +111,13 @@ pub enum PageCmd {
     AdbOpenTerminal,
     AdbDevSettings,
     GlibcToggleShim,
+    ArchInit,
+    ArchShell,
+    ArchUpdate,
+    ArchList,
+    ArchSearch,
+    ArchInstall,
+    ArchRemove,
     DaptInit,
     DaptUpdate,
     DaptList,
@@ -302,6 +310,22 @@ fn row(key: &str, value: impl Into<String>, tone: Tone) -> StatusRow {
     StatusRow { key: key.to_string(), value: value.into(), tone }
 }
 
+fn arch_status() -> Vec<StatusRow> {
+    let root = termux_file("arch");
+    let ready = root.join(".garch-ready").is_file() && root.join("usr/bin/bash").is_file();
+    let deps = ["bin/gpg", "lib/libarchive.so", "lib/libgpgme.so", "lib/libandroid-glob.so", "lib/libnettle.so.8"]
+        .iter().all(|name| termux_file(name).is_file());
+    let count = fs::read_dir(root.join("var/lib/pacman/local")).map(|entries| {
+        entries.flatten().filter(|entry| entry.file_type().is_ok_and(|t| t.is_dir())).count()
+    }).unwrap_or(0);
+    vec![
+        row("Arch Linux ARM", if ready { format!("Установлено пакетов: {count}") }
+            else { "Требуется установка".into() }, if ready { Tone::Ok } else { Tone::Warn }),
+        row("Зависимости pacman", if deps { "Готовы" } else { "Устанавливаются через pkg" },
+            if deps { Tone::Ok } else { Tone::Warn }),
+    ]
+}
+
 fn glibc_status() -> (Vec<StatusRow>, bool) {
     let shim_dir = termux_file("glibc/shim");
     let sums = shim_dir.join("SHA256SUMS");
@@ -458,6 +482,10 @@ pub fn refresh(core: &Shared) {
                 let mut c = lock(&core);
                 c.pages.mods = mods;
             }
+            PageKind::Arch => {
+                let rows = arch_status();
+                lock(&core).pages.status = rows;
+            }
             PageKind::Glibc => {
                 let (rows, off) = glibc_status();
                 let mut c = lock(&core);
@@ -544,6 +572,23 @@ pub fn run_command(core: &Shared, title: String, argv: Vec<String>) {
     });
 }
 
+// These names can also be sent as a single shell argument to a new session.
+fn valid_arch_package(name: &str) -> bool {
+    name.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+        && name.bytes().all(|c| c.is_ascii_alphanumeric() || b"._+@-".contains(&c))
+}
+
+#[cfg(test)]
+#[test]
+fn arch_package_is_one_literal_argument() {
+    for name in ["jq", "gcc-libs", "python-zope.interface", "libc++", "foo_bar"] {
+        assert!(valid_arch_package(name));
+    }
+    for name in ["", "-Syu", "../x", "a b", "a;pwd", "a\necho", "$(id)", "x*"] {
+        assert!(!valid_arch_package(name));
+    }
+}
+
 fn valid_package(name: &str) -> bool {
     let mut chars = name.chars();
     chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
@@ -624,6 +669,21 @@ pub fn handle(core: &Shared, cmd: PageCmd) -> PageEffect {
             };
             lock(core).pages.output = msg.to_string();
             refresh(core);
+        }
+        PageCmd::ArchInit => return PageEffect::NewSessionWith(
+            "pkg install gpgme libarchive libandroid-glob && garch init".into()),
+        PageCmd::ArchShell => return PageEffect::NewSessionWith("garch shell".into()),
+        PageCmd::ArchUpdate => return PageEffect::NewSessionWith("garch update".into()),
+        PageCmd::ArchList => run_command(core, "garch list".into(), vec!["garch".into(), "list".into()]),
+        PageCmd::ArchSearch | PageCmd::ArchInstall | PageCmd::ArchRemove => {
+            if !valid_arch_package(&field) {
+                lock(core).pages.output = "Введите корректное имя пакета Arch".into();
+            } else if matches!(cmd, PageCmd::ArchSearch) {
+                run_command(core, format!("garch search {field}"), vec!["garch".into(), "search".into(), field]);
+            } else {
+                let action = if matches!(cmd, PageCmd::ArchInstall) { "install" } else { "remove" };
+                return PageEffect::NewSessionWith(format!("garch {action} {field}"));
+            }
         }
         PageCmd::DaptInit => run_command(core, "dapt init".into(), vec!["dapt".into(), "init".into()]),
         PageCmd::DaptUpdate => run_command(core, "dapt update".into(), vec!["dapt".into(), "update".into()]),
@@ -954,6 +1014,7 @@ pub fn render_page(
         PageKind::Settings => ("Настройки", "Интерфейс, режимы работы, моды и инструменты"),
         PageKind::Mods => ("Моды", "Встроенные модули и ваши плагины"),
         PageKind::Adb => ("Привилегированный шелл", "Встроенный ADB вместо Shizuku · команда gsh"),
+        PageKind::Arch => ("Arch Linux ARM", "Отдельное окружение в $PREFIX/arch"),
         PageKind::Glibc => ("glibc и Debian", "Запуск glibc-программ без runner'ов · apt для Debian (arm64)"),
     };
     let mut col = div().flex().flex_col().px(px(16.0)).pb(safe_bottom + px(32.0));
@@ -1007,6 +1068,8 @@ pub fn render_page(
                                 PageCmd::OpenMod(PageKind::Prefix), on.clone())))
                         .child(nav_row(&p, "st-mods", "Моды", "Встроенные модули и ваши плагины", PageCmd::OpenMod(PageKind::Mods), on.clone()))
                         .child(nav_row(&p, "st-adb", "Привилегированный шелл", "Встроенный ADB вместо Shizuku (dsu)", PageCmd::OpenMod(PageKind::Adb), on.clone()))
+                        .when(paths().standalone(), |c| c.child(
+                            nav_row(&p, "st-arch", "Arch Linux ARM", "Оболочка и пакеты pacman", PageCmd::OpenMod(PageKind::Arch), on.clone())))
                         .child(nav_row(&p, "st-glibc", "glibc и Debian", "Шим, dapt, пакеты Debian", PageCmd::OpenMod(PageKind::Glibc), on.clone())),
                 )
                 .child(section(&p, "ДИАГНОСТИКА"))
@@ -1100,6 +1163,26 @@ pub fn render_page(
                     .child(button("adb-dev", "Открыть «Для разработчиков»", false, &p, PageCmd::AdbDevSettings, on.clone()))
                     .when(!d.output.is_empty(), |c| c.child(mono(&p, &d.output))),
             );
+        }
+        PageKind::Arch => {
+            let mut status = card(&p);
+            for r in &d.status {
+                status = status.child(status_row(&p, r));
+            }
+            let ready = d.status.first().is_some_and(|r| matches!(r.tone, Tone::Ok));
+            col = col.child(status).child(card(&p)
+                .when(!ready, |c| c
+                    .child(label("Установит библиотеки через pkg и загрузит базовые пакеты Arch. Подтвердите установку в новой сессии.", 13.0, p.sub, false))
+                    .child(button("arch-init", "Установить Arch Linux ARM", true, &p, PageCmd::ArchInit, on.clone())))
+                .when(ready, |c| c
+                    .child(button("arch-shell", "Открыть сессию Arch", true, &p, PageCmd::ArchShell, on.clone()))
+                    .child(button("arch-update", "Обновить систему Arch", false, &p, PageCmd::ArchUpdate, on.clone()))
+                    .child(button("arch-list", "Установленные пакеты", false, &p, PageCmd::ArchList, on.clone()))
+                    .child(field(&p, d, "Имя пакета Arch", on.clone()))
+                    .child(button("arch-search", "Найти пакет", false, &p, PageCmd::ArchSearch, on.clone()))
+                    .child(button("arch-install", "Установить пакет", false, &p, PageCmd::ArchInstall, on.clone()))
+                    .child(button("arch-remove", "Удалить пакет", false, &p, PageCmd::ArchRemove, on.clone())))
+                .when(!d.output.is_empty(), |c| c.child(mono(&p, &d.output))));
         }
         PageKind::Glibc => {
             let mut status = card(&p).child(label("Состояние", 16.0, p.text, true));

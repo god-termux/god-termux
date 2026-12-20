@@ -2,7 +2,7 @@
   "module": "app-rust",
   "paths": ["app-rust/src/", "app-rust/Cargo.toml", "app-rust/Cargo.lock", "app-rust/vendor/",
             "app-rust/bootstrap/", "app-rust/prepare.sh", "app-rust/prepare-bootstrap.py", "app-rust/god-dpkg", "god/runtime/", "god/fhs/",
-            "tools/testing/rust_unit.py"],
+            "god/arch/", "tools/testing/rust_unit.py"],
   "depends_on": [],
   "tests": [
     {"name": "app-rust.bootstrap-source", "group": "unit", "platform": "any",

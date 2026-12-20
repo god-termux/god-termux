@@ -1,0 +1,135 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# Arch Linux ARM userland. Android/Bionic owns pacman; the guest owns its libc.
+set -euo pipefail
+P=${PREFIX:-/data/data/com.termux/files/usr}
+R=$P/arch
+S=$P/glibc/shim
+state=$P/var/lib/garch
+client=$P/libexec/garch-pacman
+export PATH="$P/bin:/system/bin"
+unset FHS_DEBIAN FHS_ARCH FHS_OFF FHS_EXE LD_LIBRARY_PATH
+die() { echo "garch: $*" >&2; exit 1; }
+usage() {
+    echo 'garch init | shell | run COMMAND [ARGS...] | update | list | check'
+    echo 'garch search TERM | install PACKAGE... | remove PACKAGE...'
+    echo 'garch pacman -Syu | -S | -R | -Q | -Qk | -Ss | -Si | -Qi [PACKAGE...]'
+}
+cmd=${1:-shell}
+shift || :
+case "$cmd" in
+    help|-h|--help) usage; exit 0 ;;
+    init|run|shell|update|install|remove|search|list|check|pacman) ;;
+    *) usage >&2; exit 2 ;;
+esac
+[[ $P == /* && $P != / && ! -L $R && ! -L $state ]] || die "Недопустимый корень Arch"
+[[ $(id -u) != 0 ]] || die "Запускайте от пользователя приложения"
+[[ -f $S/.ok ]] && (cd "$S" && sha256sum --quiet -c SHA256SUMS) || die "Проверьте установку FHS"
+if [[ $cmd != init ]]; then
+    [[ -f $R/.garch-ready && -f $state/owner ]] || die "Сначала выполните garch init"
+fi
+
+# Use a new Bionic process so that the shim sees Arch mode from its first lookup.
+# The standard path is a direct preload. Use the supervisor only when requested.
+if [[ $cmd == run || $cmd == shell ]]; then
+    if [[ $cmd == shell ]]; then
+        set -- /bin/bash --noprofile --rcfile "$P/share/garch/bashrc" -i
+    fi
+    (( $# )) || die "Укажите команду"
+    [[ -x $R/usr/lib/ld-linux-aarch64.so.1 && -x $R/usr/bin/bash ]] || die "Повторите garch init"
+    runner=()
+    if [[ ${GARCH_COMPAT:-0} == 1 ]]; then runner=("$S/fhs-run"); fi
+    exec /system/bin/env -i HOME="$HOME" TERM="${TERM:-xterm-256color}" LANG=C.UTF-8 \
+        PREFIX="$P" FHS_ARCH=1 PATH="$R/usr/bin" TMPDIR="$R/tmp" SHELL="$R/usr/bin/bash" \
+        LD_PRELOAD="$S/libfhs-bionic.so" "${runner[@]}" "$P/bin/sh" -c 'exec "$@"' sh "$@"
+fi
+
+[[ -x $client && -x $P/bin/gpg && -f $P/lib/libgpgme.so && -f $P/lib/libarchive.so &&
+   -f $P/lib/libandroid-glob.so && -f $P/lib/libnettle.so.8 ]] ||
+    die "Нужны клиент из APK и зависимости Termux. Выполните pkg install gpgme libarchive libandroid-glob"
+# Never share a config, keyring, db, cache, or hook directory with native pkg.
+setup() {
+    if [[ ! -f $state/owner ]]; then
+        [[ ! -e $R && ! -e $state ]] || die "Каталог Arch уже есть, чужие файлы сохранены"
+        mkdir -p "$P/var/lib"
+        mkdir -m700 "$state"
+        touch "$state/owner"
+    fi
+    mkdir -p "$state"/{pkg,hooks} "$R"/var/lib/pacman "$R/tmp"
+    if [[ ! -d $state/gnupg ]]; then
+        local tmp key=68B3537F39A313B3E574D06777193F152BDBE6A6
+        tmp=$(mktemp -d "$state/keys.XXXXXXXX")
+        # Export only the Arch Linux ARM build system key from the pinned keyring.
+        local -a gpg=( "$P/bin/gpg" --no-options --homedir "$tmp" --batch --no-autostart )
+        "${gpg[@]}" --dearmor <"$P/share/garch/archlinuxarm.gpg" >"$tmp/source.gpg"
+        "${gpg[@]}" --no-default-keyring --keyring "$tmp/source.gpg" \
+            --export "$key" >"$tmp/pubring.gpg"
+        [[ -s $tmp/pubring.gpg ]] || die "Нет ключа Arch Linux ARM"
+        echo "$key:6:" | "${gpg[@]}" --import-ownertrust
+        "${gpg[@]}" --check-trustdb
+        mv -T "$tmp" "$state/gnupg"
+    fi
+    local config
+    config=$(mktemp "$state/config.XXXXXXXX")
+    cat > "$config" <<'CONF'
+[options]
+Architecture = aarch64
+SigLevel = Required DatabaseOptional
+ParallelDownloads = 3
+[core]
+Server = https://de3.mirror.archlinuxarm.org/$arch/$repo
+Server = https://mirrors.dotsrc.org/archlinuxarm/$arch/$repo
+[extra]
+Server = https://de3.mirror.archlinuxarm.org/$arch/$repo
+Server = https://mirrors.dotsrc.org/archlinuxarm/$arch/$repo
+CONF
+    mv "$config" "$state/pacman.conf"
+}
+
+opts=()
+if [[ ${1:-} == --yes ]]; then opts+=(--noconfirm); shift; fi
+pc() {
+    # The stable usr path may be a symlink after moving the app prefix.
+    local root
+    root=$(cd "$R" && pwd -P)
+    /system/bin/env -i HOME="$HOME" PREFIX="$P" PATH="$PATH" TMPDIR="$P/tmp" LANG=C.UTF-8 \
+        GARCH_ROOT="$root" LD_PRELOAD="$S/libdapt-nolink.so:$S/libfhs-bionic.so" \
+        "$client" --root "$root" --config "$state/pacman.conf" --dbpath "$root/var/lib/pacman" \
+        --gpgdir "$state/gnupg" --cachedir "$state/pkg" --hookdir "$state/hooks" \
+        --logfile "$state/pacman.log" "${opts[@]}" "$@"
+}
+if [[ $cmd == pacman ]]; then
+    case "${1:-}" in
+        -Syu) cmd=update ;; -S) cmd=install ;; -R) cmd=remove ;; -Q) cmd=list ;;
+        -Qk) cmd=check ;; -Ss) cmd=search ;; -Si|-Qi) cmd=$1 ;;
+        *) usage >&2; exit 2 ;;
+    esac
+    shift
+fi
+for arg in "$@"; do
+    [[ $arg =~ ^[a-zA-Z0-9_+@][a-zA-Z0-9_+.@-]*$ ]] || die "Некорректное имя пакета: $arg"
+done
+case "$cmd" in
+    init)
+        (( $# == 0 )) || die "garch init [--yes]"
+        setup
+        base=(bash coreutils grep sed findutils tar gzip)
+        pc -Syu --needed "${base[@]}"
+        pc -Q "${base[@]}" >/dev/null
+        [[ -x $R/usr/bin/bash && -x $R/usr/lib/ld-linux-aarch64.so.1 ]] || die "Установка не завершена"
+        if [[ ! -e $R/etc/os-release && ! -L $R/etc/os-release ]]; then
+            ln -s ../usr/lib/os-release "$R/etc/os-release"
+        fi
+        touch "$R/.garch-ready"
+        echo 'Arch Linux ARM готов. Вход: garch shell' ;;
+    update) pc -Syu "$@" ;;
+    install|remove|search|-Si|-Qi)
+        (( $# )) || die "Укажите пакет"
+        case "$cmd" in
+            install) pc -Syu --needed "$@" ;;
+            remove) pc -R "$@" ;;
+            search) pc -Ss "$@" ;;
+            *) pc "$cmd" "$@" ;;
+        esac ;;
+    list) pc -Q "$@" ;;
+    check) pc -Qk "$@" ;;
+esac

@@ -480,6 +480,8 @@ mod tests {
             "bin/apt",
             "bin/dpkg",
             "bin/dapt",
+            "bin/garch",
+            "libexec/garch-pacman",
             "bin/dapt-get",
             "bin/dapt-cache",
             "bin/dsu",
@@ -544,6 +546,11 @@ mod tests {
             assert!(count > 0);
         }
         assert!(root.join("glibc/shim/.ok").is_file());
+        assert!(root.join("share/garch/archlinuxarm.gpg").is_file());
+        assert!(root.join("share/garch/bashrc").is_file());
+        assert!(!root.join("arch").exists());
+        fs::create_dir(root.join("arch")).unwrap();
+        fs::write(root.join("arch/keep"), "installed").unwrap();
         prefix::request(files, "tools").unwrap();
         prefix::apply(files).unwrap();
         assert_eq!(fs::read_link(&root).unwrap(), Path::new("tools"));
@@ -564,6 +571,7 @@ mod tests {
                 .as_bytes()
         );
         assert_eq!(fs::read(root.join("etc/profile")).unwrap(), b"custom");
+        assert_eq!(fs::read(root.join("arch/keep")).unwrap(), b"installed");
         assert_eq!(fs::read(files.join("home/.bashrc")).unwrap(), b"personal");
         assert!(root.join("glibc/shim/.ok").is_file());
         let bad = |name: &str| {

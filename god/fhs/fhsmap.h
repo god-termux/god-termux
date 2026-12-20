@@ -2,6 +2,7 @@
 #include <limits.h>
 #include <string.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <unistd.h>
 #include <fcntl.h>
 #include <sys/syscall.h>
@@ -11,6 +12,22 @@
 #endif
 #define GLIB PFX "/glibc"
 #define DEB  PFX "/debian"
+#define ARCH_ROOT PFX "/arch"
+// Select a single tree for Arch commands. A missing path must stay missing:
+// searching Termux or Debian here could also redirect writes into their files.
+static int fhs_arch_env(void) {
+  const char* mode = getenv("FHS_ARCH");
+  return mode && mode[0] == '1' && !mode[1];
+}
+// Only libalpm switches trees after fork, before exec of a package script.
+// All other processes select their tree once, outside the path lookup loop.
+static int fhs_arch;
+__attribute__((constructor)) static void fhs_arch_init(void) {
+  fhs_arch = getenv("GARCH_ROOT") ? -1 : fhs_arch_env();
+}
+static int fhs_arch_mode(void) {
+  return fhs_arch < 0 ? fhs_arch_env() : fhs_arch;
+}
 static int rexists(const char* p) {
 #ifdef FHS_BIONIC_FAST
   if (fhs_fast_active()) return FHS_TAGGED(SYS_faccessat, AT_FDCWD, p, F_OK, 0, 0) == 0;
@@ -77,7 +94,15 @@ static const char* fmap(const char* in, char* out) {
 }
 static const char* fmap_i(const char* in, char* out) {
   if (!in || in[0] != '/') return in;
-  if (!fhs_scope(in)) return in;
+  int scoped = fhs_scope(in);
+  if (fhs_arch_mode()) {
+    if (!scoped && in[1] && !pre(in, "/run") && !pre(in, "/srv")) return in;
+    size_t len = strlen(in);
+    if (len > PATH_MAX - sizeof(ARCH_ROOT)) { out[0] = 0; return out; }
+    fhs_join(out, ARCH_ROOT, sizeof(ARCH_ROOT) - 1, in, len);
+    return out;
+  }
+  if (!scoped) return in;
   if (!fhs_create && fhs_last && fhs_last->gen == fhs_gen && !strcmp(fhs_last->in, in)
       && fhs_ms() - fhs_last->t < FHS_TTL_MS) {
     memcpy(out, fhs_last->out, fhs_last->out_len + 1); return out;

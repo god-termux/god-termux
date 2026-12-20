@@ -1,0 +1,67 @@
+--- a/meson.build
++++ b/meson.build
+@@ -372,2 +372,3 @@
+-  link_with : [libalpm, libcommon],
+-  dependencies : [libarchive],
++  link_with : [libalpm_a, libcommon],
++  link_args : ['-landroid-glob', '-Wl,-rpath,$ORIGIN/../lib'],
++  dependencies : alpm_deps,
+--- a/src/pacman/pacman.c
++++ b/src/pacman/pacman.c
+@@ -1224,2 +1224,7 @@
+-	if(myuid > 0 && needs_root()) {
+-		pm_printf(ALPM_LOG_ERROR, _("you cannot perform this operation unless you are root.\n"));
++	/* Only operate on the private root selected by garch, never as root. */
++	char expected_root[PATH_MAX];
++	if(myuid == 0 || !config->rootdir || !getenv("GARCH_ROOT")
++			|| config->rootdir[0] != '/' || !config->rootdir[1]
++			|| !realpath(getenv("GARCH_ROOT"), expected_root)
++			|| strcmp(config->rootdir, expected_root) != 0) {
++		pm_printf(ALPM_LOG_ERROR, _("use garch with a private Arch root.\n"));
+--- a/lib/libalpm/add.c
++++ b/lib/libalpm/add.c
+@@ -125,0 +126,19 @@
++	/* The kernel follows symlinks without passing through the FHS shim.
++	 * Relativize absolute guest links once, while extracting each entry. */
++	const char *target = archive_entry_symlink(entry);
++	if(target && target[0] == '/' && strncmp(target, "/proc/", 6)
++			&& strncmp(target, "/sys/", 5) && strncmp(target, "/dev/", 5)) {
++		size_t depth = 0;
++		const char *p = filename + strlen(handle->root);
++		for(; *p; ++p) {
++			if(*p == '/') ++depth;
++		}
++		char relative[PATH_MAX];
++		if(depth * 3 + strlen(target) >= sizeof(relative)) {
++			_alpm_log(handle, ALPM_LOG_ERROR, "symlink too long: %s\n", filename);
++			return 1;
++		}
++		for(size_t i = 0; i < depth; i++) memcpy(relative + i*3, "../", 3);
++		strcpy(relative + depth*3, target[1] ? target + 1 : ".");
++		archive_entry_set_symlink(entry, relative);
++	}
+@@ -134,0 +154,4 @@
++	/* Files in app-private storage belong to the Android application. */
++	archive_entry_set_uid(entry, getuid());
++	archive_entry_set_gid(entry, getgid());
++	archive_entry_set_perm(entry, archive_entry_perm(entry) & ~(S_ISUID | S_ISGID));
+--- a/lib/libalpm/util.c
++++ b/lib/libalpm/util.c
+@@ -677,7 +677,4 @@
+-		/* don't chroot() to "/": this allows running with less caps when the
+-		 * caller puts us in the right root */
+-		if(strcmp(handle->root, "/") != 0 && chroot(handle->root) != 0) {
+-			fprintf(stderr, _("could not change the root directory (%s)\n"), strerror(errno));
+-			exit(1);
+-		}
+-		if(chdir("/") != 0) {
++		/* Android has no chroot here. Enter the guest in this child only.
++		 * The FHS shim resolves both the command and its absolute paths. */
++		if(chdir(handle->root) != 0 || setenv("FHS_ARCH", "1", 1) != 0
++				|| setenv("PATH", "/usr/bin:/bin", 1) != 0) {
+@@ -706 +703 @@
+-		char ibuf[LINE_MAX];
++		char ibuf[PATH_MAX];
+@@ -1480 +1477 @@
+-#ifdef AT_SYMLINK_NOFOLLOW
++#if defined(AT_SYMLINK_NOFOLLOW) && !defined(__ANDROID__)

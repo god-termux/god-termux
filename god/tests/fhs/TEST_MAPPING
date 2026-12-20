@@ -1,8 +1,10 @@
 {
   "module": "fhs",
-  "paths": ["god/fhs/", "god/tests/fhs/", "god/runtime/nolink.c", "god/runtime/glibc-fhs.sh"],
+  "paths": ["god/fhs/", "god/tests/fhs/", "god/runtime/nolink.c", "god/runtime/glibc-fhs.sh", "god/runtime/garch", "god/arch/"],
   "depends_on": [],
   "tests": [
+    {"name": "fhs.arch", "group": "integration", "platform": "termux",
+     "command": ["python3", "god/tests/fhs/arch.py"], "requires": ["clang"], "timeout": 90},
     {"name": "fhs.exec", "group": "integration", "platform": "termux",
      "command": ["python3", "god/tests/fhs/exec.py"],
      "requires": ["clang", "$PREFIX/lib/libtermux-exec-ld-preload.so"], "timeout": 180},

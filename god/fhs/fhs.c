@@ -225,10 +225,14 @@ static int prepare(struct prep_mem* mem, const char* path, char* const argv[], c
         if (kind == K_STD) {
           if (FHS_SYS5(SYS_faccessat, AT_FDCWD, real, X_OK, 0, 0)) return -1;
           char** nv = prep_alloc(mem, sizeof(char*) * (ac + 7)); if (!nv) return -1; int k = 0;
-          nv[k++] = (char*)LDSO; nv[k++] = "--library-path"; nv[k++] = GLIB "/god-lib:" GLIB "/lib:" DEB "/usr/lib/aarch64-linux-gnu:" DEB "/lib/aarch64-linux-gnu:" DEB "/usr/lib:" DEB "/lib";
+          int arch = fhs_arch_mode();
+          nv[k++] = arch ? ARCH_ROOT "/usr/lib/ld-linux-aarch64.so.1" : LDSO;
+          nv[k++] = "--library-path";
+          nv[k++] = arch ? ARCH_ROOT "/usr/lib" :
+              GLIB "/god-lib:" GLIB "/lib:" DEB "/usr/lib/aarch64-linux-gnu:" DEB "/lib/aarch64-linux-gnu:" DEB "/usr/lib:" DEB "/lib";
           nv[k++] = "--argv0"; nv[k++] = ac ? av[0] : (char*)real; nv[k++] = (char*)real;
           for (int i = 1; i < ac; i++) nv[k++] = av[i]; nv[k] = 0;
-          *op = LDSO; *oa = nv;
+          *op = nv[0]; *oa = nv;
         } else { *op = real; *oa = av; }
         *oe = envexe(mem, envcopy(mem, envp, SHIM_G, envhas(envp, "FHS_KEEP_LDLP=") ? 0 : 1, 0), kind == K_STD ? real : 0); return *oe ? 0 : -1;   // FHS_KEEP_LDLP=1: the program needs its own LD_LIBRARY_PATH (e.g. chromen)
       }
@@ -449,7 +453,7 @@ sighandler_t signal(int sig, sighandler_t h) {
 int chdir(const char* p) {
   static int (*r)(const char*);
   if (!r) r = dlsym(RTLD_NEXT, "chdir");
-  if (p && p[0] == '/' && getenv("FHS_DEBIAN")) { char b[PATH_MAX]; const char* m = fmap(p, b); return r(m); }
+  if (p && p[0] == '/' && (getenv("FHS_DEBIAN") || fhs_arch_mode())) { char b[PATH_MAX]; const char* m = fmap(p, b); return r(m); }
   return r(p);
 }
 #endif

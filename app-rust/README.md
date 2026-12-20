@@ -90,6 +90,33 @@ CARGO_TARGET_DIR="$PWD/target/cargo-test" cargo test -j3 --locked --offline --re
 
 Из корня репозитория эту проверку запускает `./test app-rust --group integration`. Без локального архива она пропускается.
 
+#### Arch Linux ARM
+
+В автономной сборке откройте «Настройки → Arch Linux ARM». При первой установке подтвердите загрузку зависимостей Termux и базовых пакетов Arch в новом сеансе. Arch устанавливается по запросу в `$PREFIX/arch`. Debian и его база пакетов остаются в `$PREFIX/debian`. Для загрузки зависимостей через `pkg` действует ограничение на длину ID приложения, описанное выше.
+
+Те же действия из терминала выполняются так:
+
+```bash
+pkg install gpgme libarchive libandroid-glob
+garch init
+garch shell
+pacman -Ss tree
+pacman -S tree
+tree --version
+pacman -Qk tree
+pacman -R tree
+pacman -Syu
+exit
+```
+
+Внутри интерактивного Bash функция `pacman` вызывает клиент Android. Поддерживаются `-Syu`, `-S`, `-R`, `-Q`, `-Qk`, `-Ss`, `-Si` и `-Qi`. Установка через `-S` одновременно обновляет систему, чтобы избежать частичного обновления. Для отдельных команд из Termux используйте `garch run bash --version`, `garch list` и `garch check`. Повторный `garch init` продолжает прерванную установку в собственном каталоге.
+
+Клиент хранит конфигурацию, ключи и кэш в `$PREFIX/var/lib/garch`. Подпись каждого пакета обязательна, подпись базы репозитория проверяется при наличии. Доверие ограничено ключом сборочной системы Arch Linux ARM. При смене ключа потребуется обновить отпечаток в `god/runtime/garch` и SHA-256 набора ключей в `god/arch/build.py`.
+
+Программы используют загрузчик и glibc из Arch. Для программ с прямыми системными вызовами попробуйте `GARCH_COMPAT=1 garch shell`. Оба режима используют UID приложения и общую домашнюю папку. FHS перенаправляет пути, но не изолирует недоверенный код. Пакеты, требующие root, systemd или доступа к устройствам, могут не работать.
+
+Для сборки клиента на arm64 в Termux нужны Meson, Ninja, clang, llvm-strip, patch, patchelf, pkg-config и библиотеки gpgme, libarchive, libcurl, libnettle и libandroid-glob. При подготовке автономного APK `god/arch/build.py` проверяет SHA-256 исходников pacman и набора ключей, применяет патч Android и сохраняет результат в `app-rust/target/arch`. Запустите `python3 god/arch/build.py` из корня репозитория один раз с сетью перед офлайн-сборкой.
+
 ### Закреплённые версии
 
 | Библиотека | Версия | Где задана |

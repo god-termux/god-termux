@@ -109,8 +109,12 @@ def runtime(temp, package=PACKAGE):
     files["glibc/shim/SHA256SUMS"] = "".join(
         f"{hashlib.sha256(data).hexdigest()}  {Path(name).name}\n" for name, data in files.items()
     ).encode()
-    for name in ("dapt", "gsh", "dsu", "dsu-tx-server.py", "wlrun", "wlbench", "xfce-wl"):
+    for name in ("garch", "dapt", "gsh", "dsu", "dsu-tx-server.py", "wlrun", "wlbench", "xfce-wl"):
         files["bin/" + name] = (scripts / name).read_bytes().replace(ORIGINAL.encode(), package.encode())
+    arch = ROOT / "app-rust/target/arch"
+    files["libexec/garch-pacman"] = (arch / "garch-pacman").read_bytes()
+    files["share/garch/archlinuxarm.gpg"] = (arch / "archlinuxarm.gpg").read_bytes()
+    files["share/garch/bashrc"] = (GOD / "arch/bashrc").read_bytes()
     files["etc/profile.d/glibc-fhs.sh"] = (scripts / "glibc-fhs.sh").read_bytes()
     files["libexec/god-dpkg"] = Path(__file__).with_name("god-dpkg").read_bytes().replace(
         PACKAGE.encode(), package.encode())
@@ -173,7 +177,7 @@ def pack(out, source, runtime_files, from_source=False, package=None):
 
     with (out / "runtime.bin").open("wb") as stream:
         for name, data in sorted(runtime_files.items(), key=lambda item: item[0].endswith("/SHA256SUMS")):
-            append(stream, managed, name, data, not name.endswith(("SHA256SUMS", "99godtty")))
+            append(stream, managed, name, data, not name.endswith(("SHA256SUMS", "99godtty", ".gpg", "bashrc")))
     info = dict(version=3, package=package, origin="source" if from_source else "upstream", files=entries, directories=directories, links=links, runtime=managed)
     (out / "manifest.json").write_text(json.dumps(info, separators=(",", ":")))
     print(f"Verified {source.name}, {len(entries)} files, {len(links)} links, {len(managed)} runtime files")
@@ -229,6 +233,9 @@ def main():
         source = archive(Path(upstream) if upstream else None, Path(__file__).parent / "target" / f"bootstrap-{VERSION}.zip", args.offline)
         print("Using the pinned upstream bootstrap with path relocation")
     compatible(package, args.app_id)
+    build = subprocess.run(["python3", GOD / "arch/build.py", *(["--offline"] if args.offline else [])])
+    if build.returncode:
+        raise SystemExit(build.returncode)
     with tempfile.TemporaryDirectory() as temp:
         pack(args.out, source, runtime(Path(temp), package), from_source=bool(local), package=package)
 
