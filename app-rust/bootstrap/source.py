@@ -62,6 +62,9 @@ def prepare(work):
                  "https://distfiles.alpinelinux.org/distfiles/v3.23/foot-")
     replace_once(root / "packages/attr/build.sh", "http://download.savannah.gnu.org/",
                  "https://download.savannah.gnu.org/")
+    # Preserve the recipe's -DLIBXSLT_WITH_PYTHON=no when adding install paths.
+    replace_once(root / "packages/libxslt/build.sh", 'TERMUX_PKG_EXTRA_CONFIGURE_ARGS="\n',
+                 'TERMUX_PKG_EXTRA_CONFIGURE_ARGS+="\n')
     # Use the same reachable GNU mirror for releases and incremental patches.
     replace_once(root / "scripts/build/termux_download.sh", 'local URL="$1"',
                  '''local URL="$1"
