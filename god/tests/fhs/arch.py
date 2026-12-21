@@ -91,7 +91,11 @@ with tempfile.TemporaryDirectory(prefix="fhs-arch-", dir=host.parents[1] / "cach
     assert "HOST" in offline.stdout and not (root / ".garch-ready").exists(), offline
     assert events.read_text().splitlines() == ["stage", "offline"]
 
-    stub(bindir / "pkg", 'echo "$@" >>"$PREFIX/events"; ln -s "$PREFIX/bin/id" "$PREFIX/bin/gpg"')
+    stub(bindir / "pkg", '''
+[[ $DEBIAN_FRONTEND == noninteractive && /proc/self/fd/0 -ef /dev/null ]]
+echo "$@" >>"$PREFIX/events"
+ln -s "$PREFIX/bin/id" "$PREFIX/bin/gpg"
+''')
     (prefix / "libexec/garch-pacman").unlink()
     stub(prefix / "libexec/garch-pacman", '''
 echo "$*" >>"$PREFIX/events"
@@ -104,7 +108,7 @@ touch "$PREFIX/arch/usr/lib/libc.so.6"
     first = start()
     assert "GUEST 1" in first.stdout and (root / ".garch-ready").is_file(), first
     history = events.read_text()
-    assert "install -y gnupg gpgme libarchive libandroid-glob" in history
+    assert "install -y -o Dpkg::Options::=--force-confold gnupg gpgme libarchive libandroid-glob" in history
     assert "--noconfirm -Syu --needed glibc bash" in history
     again = start()
     assert "GUEST 1" in again.stdout and events.read_text() == history, again

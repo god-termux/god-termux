@@ -37,9 +37,13 @@ first_start() (
     fi
     echo 'Первая сессия Arch Linux ARM. Загружаю базовые пакеты…'
     if ! dependencies_ready; then
-        "$P/bin/pkg" install -y gnupg gpgme libarchive libandroid-glob
+        # apt -y does not answer dpkg's conffile prompts. Keep local settings
+        # during bootstrap only, without changing interactive pkg defaults.
+        DEBIAN_FRONTEND=noninteractive "$P/bin/pkg" install -y \
+            -o Dpkg::Options::=--force-confold \
+            gnupg gpgme libarchive libandroid-glob </dev/null
     fi
-    "$P/bin/bash" "$P/bin/garch" init --yes
+    "$P/bin/bash" "$P/bin/garch" init --yes </dev/null
 ) 9>"$P/tmp/garch-start.lock"
 usage() {
     echo 'garch start | init | shell | run COMMAND [ARGS...] | update | list | check'
