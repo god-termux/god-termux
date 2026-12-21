@@ -49,7 +49,7 @@ public class GlibcScreen implements ModScreen {
 
         LinearLayout packages = ui.card(col);
         packages.addView(ui.label("Пакеты Arch", 16, ui.text, true));
-        packages.addView(ui.label("Перед установкой выполните в терминале pkg install gpgme libarchive libandroid-glob. Для входа используйте garch shell.", 13, ui.sub, false));
+        packages.addView(ui.label("Перед установкой выполните в терминале pkg install gnupg libgcrypt gpgme libarchive libandroid-glob. Для входа используйте garch shell.", 13, ui.sub, false));
         packages.addView(ui.button("Установить Arch", true, () -> confirm("init", null)), ui.gap(10));
         packages.addView(ui.button("Обновить Arch", false, () -> confirm("update", null)), ui.gap(8));
         packages.addView(ui.button("Установленные пакеты", false, () -> exec("list", "garch list", "garch", "list")), ui.gap(8));

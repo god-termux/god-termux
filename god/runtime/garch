@@ -19,6 +19,11 @@ dependencies_ready() {
     [[ -x $P/bin/gpg && -f $P/lib/libgpgme.so && -f $P/lib/libarchive.so &&
        -f $P/lib/libandroid-glob.so && -f $P/lib/libnettle.so.8 ]]
 }
+check_gpg() {
+    # GnuPG checks its runtime libgcrypt ABI even for --version. The package
+    # metadata may accept an older bootstrap library that GnuPG rejects.
+    "$P/bin/gpg" --no-options --batch --no-autostart --version >/dev/null
+}
 termux_fallback() {
     trap - EXIT
     echo 'Arch не запустился. Открываю Termux. Для повтора выполните garch start.' >&2
@@ -46,12 +51,12 @@ first_start() (
         break
     done
     echo 'Первая сессия Arch Linux ARM. Загружаю базовые пакеты…'
-    if ! dependencies_ready; then
+    if ! dependencies_ready || ! check_gpg 2>/dev/null; then
         # apt -y does not answer dpkg's conffile prompts. Keep local settings
         # during bootstrap only, without changing interactive pkg defaults.
         DEBIAN_FRONTEND=noninteractive "$P/bin/pkg" install -y \
             -o Dpkg::Options::=--force-confold \
-            gnupg gpgme libarchive libandroid-glob </dev/null
+            gnupg libgcrypt gpgme libarchive libandroid-glob </dev/null
     fi
     "$P/bin/bash" "$P/bin/garch" init --yes </dev/null
 ) 9>"$P/tmp/garch-start.lock"
@@ -96,7 +101,7 @@ if [[ $cmd == run || $cmd == shell ]]; then
 fi
 
 [[ -x $client ]] && dependencies_ready ||
-    die "Нужны клиент из APK и зависимости Termux. Выполните pkg install gnupg gpgme libarchive libandroid-glob"
+    die "Нужны клиент из APK и зависимости Termux. Выполните pkg install gnupg libgcrypt gpgme libarchive libandroid-glob"
 # Never share a config, keyring, db, cache, or hook directory with native pkg.
 setup() {
     if [[ ! -f $state/owner ]]; then
@@ -162,6 +167,7 @@ done
 case "$cmd" in
     init)
         (( $# == 0 )) || die "garch init [--yes]"
+        check_gpg || die "Не удалось запустить GnuPG. Выполните pkg install gnupg libgcrypt"
         setup
         base=(glibc bash coreutils grep sed findutils tar gzip)
         pc -Syu --needed "${base[@]}"

@@ -26,8 +26,13 @@ with tempfile.TemporaryDirectory(prefix="fhs-arch-", dir=host.parents[1] / "cach
     shim.mkdir(parents=True)
     (shim / ".ok").touch()
     (shim / "SHA256SUMS").write_text("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  .ok\n")
-    for tool in ["id", "sha256sum", "gpg"]:
-        (prefix / "bin" / tool).symlink_to(host / "bin" / ("true" if tool == "gpg" else tool))
+    def stub(path, body):
+        path.write_text(f"#!{host}/bin/bash\nset -eu\n" + body + "\n")
+        path.chmod(0o700)
+
+    for tool in ["id", "sha256sum"]:
+        (prefix / "bin" / tool).symlink_to(host / "bin" / tool)
+    stub(prefix / "bin/gpg", '[[ $* == *--version ]]')
     (prefix / "lib").mkdir()
     for lib in ["libarchive.so", "libgpgme.so", "libandroid-glob.so", "libnettle.so.8"]:
         (prefix / "lib" / lib).touch()
@@ -71,10 +76,6 @@ with tempfile.TemporaryDirectory(prefix="fhs-arch-", dir=host.parents[1] / "cach
     profile.mkdir(parents=True)
     (profile / "01-termux-bootstrap-second-stage-fallback.sh").write_text('echo stage >>"$PREFIX/events"\n')
 
-    def stub(path, body):
-        path.write_text(f"#!{host}/bin/bash\nset -eu\n" + body + "\n")
-        path.chmod(0o700)
-
     def start():
         return subprocess.run([host / "bin/bash", bindir / "garch", "start"],
                               env={"PREFIX": tmp, "HOME": tmp}, capture_output=True,
@@ -106,10 +107,24 @@ with tempfile.TemporaryDirectory(prefix="fhs-arch-", dir=host.parents[1] / "cach
 [[ $DEBIAN_FRONTEND == noninteractive && /proc/self/fd/0 -ef /dev/null ]]
 echo "dpkg $*" >>"$PREFIX/events"
 ''')
+    # The previous attempt installed all files but left an incompatible
+    # bootstrap libgcrypt. Even a successful pkg exit must not skip the probe.
+    stub(bindir / "gpg", '''
+[[ "$*" == "--no-options --batch --no-autostart --version" ]]
+if [[ ! -e $PREFIX/lib/repaired ]]; then
+    echo "gpg: Fatal: libgcrypt is too old" >&2
+    exit 2
+fi
+''')
+    stub(bindir / "pkg", 'echo outdated >>"$PREFIX/events"')
+    outdated = start()
+    assert "HOST" in outdated.stdout and "libgcrypt is too old" in outdated.stderr, outdated
+    assert events.read_text().splitlines()[-1] == "outdated"
+    assert not (root / ".garch-ready").exists()
     stub(bindir / "pkg", '''
 [[ $DEBIAN_FRONTEND == noninteractive && /proc/self/fd/0 -ef /dev/null ]]
 echo "$@" >>"$PREFIX/events"
-ln -s "$PREFIX/bin/id" "$PREFIX/bin/gpg"
+touch "$PREFIX/lib/repaired"
 ''')
     (prefix / "libexec/garch-pacman").unlink()
     stub(prefix / "libexec/garch-pacman", '''
@@ -124,9 +139,9 @@ touch "$PREFIX/arch/usr/lib/libc.so.6"
     assert "GUEST 1" in first.stdout and (root / ".garch-ready").is_file(), first
     history = events.read_text()
     assert history.count("dpkg --force-confold --configure -a\ninstall -y") == 1
-    assert history.count("dpkg ") == 1
-    assert "install -y -o Dpkg::Options::=--force-confold gnupg gpgme libarchive libandroid-glob" in history
+    assert history.count("dpkg ") == 2  # One recovery per start with journal entries.
+    assert "install -y -o Dpkg::Options::=--force-confold gnupg libgcrypt gpgme libarchive libandroid-glob" in history
     assert "--noconfirm -Syu --needed glibc bash" in history
     again = start()
     assert "GUEST 1" in again.stdout and events.read_text() == history, again
-    print("PASS: concurrent setup, offline fallback, automatic retry and direct Arch sessions")
+    print("PASS: concurrent setup, offline fallback, dpkg recovery, GnuPG repair and direct Arch sessions")
