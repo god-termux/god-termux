@@ -8,17 +8,36 @@
 #include <unistd.h>
 extern char **environ;
 
+#ifdef __GLIBC__
+#include <pthread.h>
+static void *thread_main(void *arg) { return arg; }
+#endif
+
 int main(int argc, char **argv) {
     if (argc < 2 || !strcmp(argv[1], "child")) {
 #ifdef __GLIBC__
+        if (getenv("CHECK_ARCH_THREADS")) {
+            // glibc can register thread state while SIGSYS is blocked.
+            pid_t child = fork();
+            if (child < 0) return errno;
+            if (!child) _exit(0);
+            int status;
+            if (waitpid(child, &status, 0) != child || !WIFEXITED(status) || WEXITSTATUS(status)) return 102;
+            pthread_t thread;
+            void *value = NULL;
+            if (pthread_create(&thread, NULL, thread_main, argv) ||
+                pthread_join(thread, &value) || value != argv) return 103;
+            puts("fork and pthread OK");
+            return 0;
+        }
         if (getenv("SHOW_ARCH_LIBC")) {
             FILE *maps = fopen("/proc/self/maps", "r");
             if (!maps) return errno;
             char line[4096];
             int libc = 0, loader = 0;
             while (fgets(line, sizeof line, maps)) {
-                if (strstr(line, "/arch/usr/lib/libc.so.6")) libc = 1;
-                if (strstr(line, "/arch/usr/lib/ld-linux-aarch64.so.1")) loader = 1;
+                if (strstr(line, "/var/lib/garch/runtime/libc.so.6")) libc = 1;
+                if (strstr(line, "/var/lib/garch/runtime/ld-linux-aarch64.so.1")) loader = 1;
             }
             fclose(maps);
             printf("%d|%d|%s\n", loader, libc, getenv("FHS_ARCH") ?: "");

@@ -66,7 +66,8 @@ with tempfile.TemporaryDirectory(prefix='fhs-exec-', dir=prefix.parent.parent / 
     check('PATH preserves EACCES', 'execvp', 'blocked', code=errno.EACCES, PATH=f'{root}:/missing')
     check('empty PATH component', 'spawnp', 'probe', preload+'||', PATH=':/missing')
     sys_script = root / 'system-sh'
-    sys_script.write_text('#!/system/bin/sh\nprintf "%s|%s|%s" "$LD_PRELOAD" "$FHS_EXE" "$LD_LIBRARY_PATH"\n')
+    # Android sh may use an external printf, unavailable on the isolated PATH.
+    sys_script.write_text('#!/system/bin/sh\necho "$LD_PRELOAD|$FHS_EXE|$LD_LIBRARY_PATH"\n')
     sys_script.chmod(0o700)
     check('clean Android shell', 'exec', sys_script, '||', FHS_EXE='/old', LD_LIBRARY_PATH='/old')
     # login may replace LD_PRELOAD. Source the real profile twice to check ordering
@@ -99,13 +100,41 @@ with tempfile.TemporaryDirectory(prefix='fhs-exec-', dir=prefix.parent.parent / 
         # Offline tests use a copy of the compiler sysroot. A signed Arch
         # extraction can be supplied to verify the distribution's actual pair.
         source = Path(os.environ.get('GODTTY_TEST_ARCH_LIB', prefix / 'glibc/lib'))
+        runtime = root / 'var/lib/garch/runtime'
+        runtime.parent.mkdir(parents=True)
         for name in ('ld-linux-aarch64.so.1', 'libc.so.6'):
             shutil.copy(source / name, arch_lib / name)
+        runner = shim.parent / 'fhs-run'
+        subprocess.run(['clang', '-O2', f'-DPFX="{root}"', repo / 'god/fhs/fhs-run.c',
+                        '-o', runner], check=True)
+        prepare = [runner, '--prepare-arch-loader']
+        loader = runtime / 'ld-linux-aarch64.so.1'
+        if 'GODTTY_TEST_ARCH_LIB' in os.environ:
+            subprocess.run(prepare, check=True)
+            saved = {p: p.stat().st_ino for p in runtime.iterdir()}
+            subprocess.run(prepare, check=True)
+            assert saved == {p: p.stat().st_ino for p in runtime.iterdir()}
+            for original in arch_lib.iterdir():
+                data = original.read_bytes()
+                assert data == (source / original.name).read_bytes()
+                adapted = (runtime / original.name).read_bytes()
+                assert len(data) == len(adapted) and adapted != data
+            print('PASS private Arch runtime preserves original files and reuses unchanged copies')
+        else:
+            # Termux's compiler sysroot is already Android-compatible.
+            shutil.copytree(arch_lib, runtime)
+        old = loader.read_bytes()
+        original = arch_lib / loader.name
+        original.write_bytes(b'not an ELF')
+        assert subprocess.run(prepare, capture_output=True).returncode != 0
+        assert loader.read_bytes() == old
+        shutil.copy(source / loader.name, original)
+        print('PASS invalid runtime rejected without replacing the loader')
         lib = shim.parent / 'libfhs-glibc.so'
         gprobe = root / 'bin/glibc-probe'
         subprocess.run([gcc, '-O2', '-fuse-ld=bfd', '-DGLIBC_BUILD', '-shared', '-fPIC',
                         f'-DPFX="{root}"', repo / 'god/fhs/fhs.c', '-ldl', '-o', lib], env=genv, check=True)
-        subprocess.run([gcc, '-O2', '-fuse-ld=bfd', '-Wl,--dynamic-linker=/lib/ld-linux-aarch64.so.1',
+        subprocess.run([gcc, '-O2', '-pthread', '-fuse-ld=bfd', '-Wl,--dynamic-linker=/lib/ld-linux-aarch64.so.1',
                         repo / 'god/tests/fhs/exec.c', '-o', gprobe], env=genv, check=True)
         check('glibc gets only its own shim', 'exec', gprobe, f'{lib}|{gprobe}|')
         check('glibc back to Bionic', 'exec', gprobe, preload+'||', RETURN_TO=str(probe))
@@ -114,12 +143,13 @@ with tempfile.TemporaryDirectory(prefix='fhs-exec-', dir=prefix.parent.parent / 
         check('direct Linux ELF uses the Arch loader and libc', 'exec', gprobe, '1|1|1',
               SHOW_ARCH_LIBC='1', CHILD_LIBS=str(prefix / 'glibc/lib'))
         check('Arch spawn uses the same pair', 'spawn', gprobe, '1|1|1', FHS_ARCH='1', SHOW_ARCH_LIBC='1')
+        check('Arch child processes and threads', 'exec', gprobe, 'fork and pthread OK', CHECK_ARCH_THREADS='1')
         # Stale libraries from a previous installation must never take over.
         (root / 'glibc').mkdir()
         (root / 'glibc/lib').symlink_to(prefix / 'glibc/lib')
-        (arch_lib / 'ld-linux-aarch64.so.1').rename(arch_lib / 'loader.off')
+        loader.rename(runtime / 'loader.off')
         check('no fallback to old glibc', 'exec', gprobe, code=errno.ENOENT)
-        (arch_lib / 'loader.off').rename(arch_lib / 'ld-linux-aarch64.so.1')
+        (runtime / 'loader.off').rename(loader)
         gprobe.chmod(0o600)
         check('glibc executable permission', 'exec', gprobe, code=errno.EACCES)
     if failures:

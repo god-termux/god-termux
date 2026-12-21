@@ -34,6 +34,7 @@ with tempfile.TemporaryDirectory(prefix='fhs-sup-') as tmp:
         for f in ['fhs-run.c', 'fhsmap.h']:
             (d / f).write_text(source(f) if name == 'before' else (repo / 'god/fhs' / f).read_text())
         (d / 'fhs-fast.h').write_text((repo / 'god/fhs/fhs-fast.h').read_text())
+        (d / 'arch-loader.h').write_text((repo / 'god/fhs/arch-loader.h').read_text())
         subprocess.run(['clang', '-O2', '-w', str(d / 'fhs-run.c'), '-o', str(d / 'fhs-run')], check=True)
     (root / 'fallback').mkdir()
     subprocess.run(['clang', '-O2', '-w', '-DFHS_VM_DEFAULT=0', str(root / 'after/fhs-run.c'), '-o', str(root / 'fallback/fhs-run')], check=True)

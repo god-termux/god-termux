@@ -12,6 +12,8 @@
 #endif
 #define FHS_DIR PFX "/libexec/god-fhs"
 #define ARCH_ROOT PFX "/arch"
+#define ARCH_RUNTIME PFX "/var/lib/garch/runtime"
+#define ARCH_LDSO ARCH_RUNTIME "/ld-linux-aarch64.so.1"
 // garch and package hooks select their tree before exec. Reads and writes
 // in the resulting process keep the same root for its entire lifetime.
 static int fhs_arch;

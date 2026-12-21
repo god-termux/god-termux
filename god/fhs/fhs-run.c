@@ -15,6 +15,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "fhsmap.h"
+#include "arch-loader.h"
 #include "fhs-fast.h"
 extern char** environ;
 #ifndef __NR_faccessat2
@@ -190,6 +191,7 @@ static void supervisor(int sock) {
 }
 
 int main(int argc, char** argv) {
+  if (argc == 2 && !strcmp(argv[1], "--prepare-arch-loader")) return prepare_arch_loader();
   if (argc < 2) { fprintf(stderr, "usage: fhs-run PROG [ARGS]\n"); return 2; }
   int sp[2]; if (socketpair(AF_UNIX, SOCK_STREAM, 0, sp)) return 127;
   pid_t p = fork(); if (p == 0) { close(sp[0]); setsid(); supervisor(sp[1]); }

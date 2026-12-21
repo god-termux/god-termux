@@ -52,7 +52,11 @@ int main(int argc, char** argv) {
     struct prep_mem m = {0}; const char* path; char **args, **e;
     fail_after = f;
     int rc = prepare(&m, argv[2], av, env, &path, &args, &e);
-    if (!rc) { assert(!strcmp(path, LDSO)); assert(!strcmp(args[5], argv[2])); assert(!strcmp(args[6], "argument")); assert(args[7] == NULL); }
+    if (!rc) {
+      assert(!strcmp(path, LDSO) && !strcmp(args[1], "--inhibit-cache"));
+      assert(!strcmp(args[3], ARCH_RUNTIME ":" ARCH_ROOT "/usr/lib"));
+      assert(!strcmp(args[6], argv[2]) && !strcmp(args[7], "argument") && args[8] == NULL);
+    }
     else assert(errno == ENOMEM);
     prep_free(&m); assert(alive == 0);
   }

@@ -17,7 +17,7 @@
 #include <dirent.h>
 #include <signal.h>
 
-#define LDSO ARCH_ROOT "/usr/lib/ld-linux-aarch64.so.1"
+#define LDSO ARCH_LDSO
 #define SHIM_G FHS_DIR "/libfhs-glibc.so"
 #define SHIM_B FHS_DIR "/libfhs-bionic.so"
 extern char** environ;
@@ -228,10 +228,11 @@ static int prepare(struct prep_mem* mem, const char* path, char* const argv[], c
       int ac = 0; while (av[ac]) ac++;
       if (kind == K_STD || kind == K_CUSTOM) {
         // Both standard and prefix-specific Linux interpreters use the same
-        // pacman-managed loader/libc pair. Never load host libraries into it.
+        // Android copies of the matching Arch loader and libc.
         if (FHS_SYS5(SYS_faccessat, AT_FDCWD, real, X_OK, 0, 0)) return -1;
         char** nv = prep_alloc(mem, sizeof(char*) * (ac + 8)); if (!nv) return -1; int k = 0;
-        nv[k++] = LDSO; nv[k++] = "--library-path"; nv[k++] = ARCH_ROOT "/usr/lib";
+        nv[k++] = LDSO; nv[k++] = "--inhibit-cache";
+        nv[k++] = "--library-path"; nv[k++] = ARCH_RUNTIME ":" ARCH_ROOT "/usr/lib";
         nv[k++] = "--argv0"; nv[k++] = ac ? av[0] : (char*)real;
         nv[k++] = (char*)real;
         for (int i = 1; i < ac; i++) nv[k++] = av[i];

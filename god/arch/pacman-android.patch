@@ -70,7 +70,7 @@
 +	if(!guest) return 1;
 +	guest[0] = "sh";
 +	guest[1] = "-c";
-+	guest[2] = "exec \"$@\"";
++	guest[2] = "\"$PREFIX/libexec/god-fhs/fhs-run\" --prepare-arch-loader && exec \"$@\"";
 +	guest[3] = "sh";
 +	guest[4] = (char *)cmd;
 +	memcpy(guest + 5, argv + 1, (argc - 1) * sizeof(*guest));
@@ -108,6 +108,25 @@
 +		char ibuf[PATH_MAX];
 @@ -804,0 +809 @@
 +	free(guest);
-@@ -1480 +1485 @@
+@@ -822,15 +827,3 @@
+-	char line[PATH_MAX];
+-
+-	_alpm_log(handle, ALPM_LOG_DEBUG, "running ldconfig\n");
+-
+-	snprintf(line, PATH_MAX, "%setc/ld.so.conf", handle->root);
+-	if(access(line, F_OK) == 0) {
+-		snprintf(line, PATH_MAX, "%s%s", handle->root, LDCONFIG);
+-		if(access(line, X_OK) == 0) {
+-			char arg0[32];
+-			char *argv[] = { arg0, NULL };
+-			strcpy(arg0, "ldconfig");
+-			return _alpm_run_chroot(handle, LDCONFIG, argv, NULL, NULL);
+-		}
+-	}
+-
++	/* Android launches shared objects with --inhibit-cache and an explicit
++	 * library path. Static ldconfig cannot run under the app's syscall policy. */
++	(void)handle;
+@@ -1480 +1473 @@
 -#ifdef AT_SYMLINK_NOFOLLOW
 +#if defined(AT_SYMLINK_NOFOLLOW) && !defined(__ANDROID__)

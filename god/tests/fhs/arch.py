@@ -134,9 +134,17 @@ ln -sf "$PREFIX/bin/bash" "$PREFIX/arch/usr/bin/bash"
 ln -sf "$PREFIX/bin/bash" "$PREFIX/arch/usr/lib/ld-linux-aarch64.so.1"
 touch "$PREFIX/arch/usr/lib/libc.so.6"
 ''')
+    stub(shim / "fhs-run", '[[ $1 == --prepare-arch-loader ]]; mkdir -p "$PREFIX/var/lib/garch/runtime"')
+    stub(bindir / "sh", 'exit 159')
+    failed = start()
+    assert "HOST" in failed.stdout and "Arch Linux ARM готов" not in failed.stdout, failed
+    assert "coreutils" in failed.stderr and not (root / ".garch-ready").exists(), failed
+    (updates / "0000").unlink()
+    (updates / "0001").unlink()
     stub(bindir / "sh", 'echo "GUEST $FHS_ARCH $*"')
     first = start()
     assert "GUEST 1" in first.stdout and (root / ".garch-ready").is_file(), first
+    assert "/usr/bin/true" in first.stdout and "Arch Linux ARM готов" in first.stdout
     history = events.read_text()
     assert history.count("dpkg --force-confold --configure -a\ninstall -y") == 1
     assert history.count("dpkg ") == 2  # One recovery per start with journal entries.
@@ -144,4 +152,10 @@ touch "$PREFIX/arch/usr/lib/libc.so.6"
     assert "--noconfirm -Syu --needed glibc bash" in history
     again = start()
     assert "GUEST 1" in again.stdout and events.read_text() == history, again
+    assert "/usr/bin/true" not in again.stdout
+    # An old ready marker must not skip the probe after replacing the runtime.
+    os.utime(root / ".garch-ready", (1, 1))
+    stub(bindir / "sh", 'exit 159')
+    migrated = start()
+    assert "HOST" in migrated.stdout and events.read_text() == history, migrated
     print("PASS: concurrent setup, offline fallback, dpkg recovery, GnuPG repair and direct Arch sessions")

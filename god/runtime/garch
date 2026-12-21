@@ -85,19 +85,31 @@ if [[ $cmd != init ]]; then
     [[ -f $R/.garch-ready && -f $state/owner ]] || die "Сначала выполните garch init"
 fi
 
-# Use a new Bionic process so that the shim sees Arch mode from its first lookup.
-# The standard path is a direct preload. Use the supervisor only when requested.
+# Use the same Bionic entry point for the readiness probe and real sessions.
+guest() {
+    local -a runner=()
+    if [[ ${GARCH_COMPAT:-0} == 1 ]]; then runner=("$S/fhs-run"); fi
+    exec /system/bin/env -i HOME="$HOME" TERM="${TERM:-xterm-256color}" LANG=C.UTF-8 \
+        PREFIX="$P" FHS_ARCH=1 PATH="$R/usr/bin" TMPDIR="$R/tmp" SHELL="$R/usr/bin/bash" \
+        LD_PRELOAD="$S/libfhs-bionic.so" "${runner[@]}" "$P/bin/sh" -c 'exec "$@"' sh "$@"
+}
+prepare_guest() {
+    arch_ready || die "Не найдены glibc или Bash из Arch. Повторите garch init"
+    "$S/fhs-run" --prepare-arch-loader || die "Не удалось подготовить загрузчик Arch для Android"
+    # Older versions wrote the marker without ever executing Arch Bash.
+    if [[ $cmd == init || ! -f $R/.garch-ready || $state/runtime -nt $R/.garch-ready ]]; then
+        (guest /bin/bash --noprofile --norc -ec '[[ $FHS_ARCH == 1 ]] && /usr/bin/true && :') ||
+            die "Не удалось запустить Bash и coreutils из Arch"
+        touch "$R/.garch-ready"
+    fi
+}
 if [[ $cmd == run || $cmd == shell ]]; then
     if [[ $cmd == shell ]]; then
         set -- /bin/bash --noprofile --rcfile "$P/share/garch/bashrc" -i
     fi
     (( $# )) || die "Укажите команду"
-    arch_ready || die "Не найдены glibc или Bash из Arch. Повторите garch init"
-    runner=()
-    if [[ ${GARCH_COMPAT:-0} == 1 ]]; then runner=("$S/fhs-run"); fi
-    exec /system/bin/env -i HOME="$HOME" TERM="${TERM:-xterm-256color}" LANG=C.UTF-8 \
-        PREFIX="$P" FHS_ARCH=1 PATH="$R/usr/bin" TMPDIR="$R/tmp" SHELL="$R/usr/bin/bash" \
-        LD_PRELOAD="$S/libfhs-bionic.so" "${runner[@]}" "$P/bin/sh" -c 'exec "$@"' sh "$@"
+    prepare_guest
+    guest "$@"
 fi
 
 [[ -x $client ]] && dependencies_ready ||
@@ -176,13 +188,13 @@ case "$cmd" in
         if [[ ! -e $R/etc/os-release && ! -L $R/etc/os-release ]]; then
             ln -s ../usr/lib/os-release "$R/etc/os-release"
         fi
-        touch "$R/.garch-ready"
+        prepare_guest
         echo 'Arch Linux ARM готов. Вход: garch shell' ;;
-    update) pc -Syu "$@" ;;
+    update) pc -Syu "$@"; prepare_guest ;;
     install|remove|search|-Si|-Qi)
         (( $# )) || die "Укажите пакет"
         case "$cmd" in
-            install) pc -Syu --needed "$@" ;;
+            install) pc -Syu --needed "$@"; prepare_guest ;;
             remove) pc -R "$@" ;;
             search) pc -Ss "$@" ;;
             *) pc "$cmd" "$@" ;;
