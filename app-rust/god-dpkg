@@ -47,15 +47,43 @@ relocate() (
     dpkg-deb --root-owner-group -Znone -b . "$output" >/dev/null
 )
 
+stage_archive() {
+    local archive=$1 output=$2 tree="$tmp/tree"
+    dpkg-deb -R "$archive" "$tree"
+    relocate "$tree" "$output"
+    rm -rf -- "$tree"
+}
+
+# APT can switch to --recursive and supply a directory of numbered symlinks.
+# Keep the names and relative paths so dpkg sees the original unpack order.
+stage_directory() (
+    local dest=$2 file
+    mkdir "$dest"
+    cd -- "$1"
+    find . -name '*.deb' -print0 >"$tmp/archives"
+    [[ -s $tmp/archives ]] || { echo "No .deb archives in $1" >&2; exit 1; }
+    while IFS= read -r -d '' file; do
+        [[ -f $file ]] || { echo "Invalid archive: $file" >&2; exit 1; }
+        mkdir -p -- "$dest/${file%/*}"
+        stage_archive "$file" "$dest/$file"
+    done <"$tmp/archives"
+)
+
 args=()
+recursive=false
 for arg in "$@"; do
-    if [[ $arg == *.deb && -f $arg ]]; then
+    if [[ $arg == --recursive || $arg == -R ]]; then
+        recursive=true
+        args+=("$arg")
+    elif $recursive && [[ $arg != -* && -d $arg ]]; then
         if [[ -z $tmp ]]; then tmp=$(mktemp -d "$prefix/tmp/god-dpkg.XXXXXXXX"); fi
-        root="$tmp/tree"
+        output="$tmp/batch-${#args[@]}"
+        stage_directory "$arg" "$output"
+        args+=("$output")
+    elif [[ $arg == *.deb && -f $arg ]]; then
+        if [[ -z $tmp ]]; then tmp=$(mktemp -d "$prefix/tmp/god-dpkg.XXXXXXXX"); fi
         output="$tmp/${#args[@]}.deb"
-        dpkg-deb -R "$arg" "$root"
-        relocate "$root" "$output"
-        rm -rf -- "$root"
+        stage_archive "$arg" "$output"
         args+=("$output")
     else
         args+=("$arg")
