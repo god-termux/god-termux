@@ -82,6 +82,10 @@ with tempfile.TemporaryDirectory(prefix="fhs-arch-", dir=host.parents[1] / "cach
 
     stub(bindir / "login", 'echo HOST')
     stub(bindir / "pkg", 'echo offline >>"$PREFIX/events"; exit 1')
+    updates = prefix / "var/lib/dpkg/updates"
+    updates.mkdir(parents=True)
+    (updates / "tmp.i").touch()
+    stub(bindir / "dpkg", 'echo blocked >>"$PREFIX/events"; exit 2')
     events = prefix / "events"
     with (prefix / "tmp/garch-start.lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -91,6 +95,17 @@ with tempfile.TemporaryDirectory(prefix="fhs-arch-", dir=host.parents[1] / "cach
     assert "HOST" in offline.stdout and not (root / ".garch-ready").exists(), offline
     assert events.read_text().splitlines() == ["stage", "offline"]
 
+    # A failed recovery must stop before apt, keep the journal and allow a retry.
+    (updates / "0000").touch()
+    (updates / "0001").touch()
+    blocked = start()
+    assert "HOST" in blocked.stdout and "dpkg --audit" in blocked.stderr, blocked
+    assert events.read_text().splitlines()[-2:] == ["stage", "blocked"]
+    assert (updates / "0000").exists() and (updates / "0001").exists()
+    stub(bindir / "dpkg", '''
+[[ $DEBIAN_FRONTEND == noninteractive && /proc/self/fd/0 -ef /dev/null ]]
+echo "dpkg $*" >>"$PREFIX/events"
+''')
     stub(bindir / "pkg", '''
 [[ $DEBIAN_FRONTEND == noninteractive && /proc/self/fd/0 -ef /dev/null ]]
 echo "$@" >>"$PREFIX/events"
@@ -108,6 +123,8 @@ touch "$PREFIX/arch/usr/lib/libc.so.6"
     first = start()
     assert "GUEST 1" in first.stdout and (root / ".garch-ready").is_file(), first
     history = events.read_text()
+    assert history.count("dpkg --force-confold --configure -a\ninstall -y") == 1
+    assert history.count("dpkg ") == 1
     assert "install -y -o Dpkg::Options::=--force-confold gnupg gpgme libarchive libandroid-glob" in history
     assert "--noconfirm -Syu --needed glibc bash" in history
     again = start()

@@ -35,6 +35,16 @@ first_start() (
     if [[ -f $stage ]]; then
         "$P/bin/bash" -c 'source "$1"' bash "$stage"
     fi
+    # A killed dpkg can leave numbered journal entries. Let dpkg replay them
+    # under its own locks before apt checks the database. Never delete locks.
+    local update
+    for update in "$P"/var/lib/dpkg/updates/[0-9]*; do
+        [[ -f $update && ${update##*/} =~ ^[0-9]+$ ]] || continue
+        echo 'Завершаю прерванную настройку пакетов Termux…'
+        DEBIAN_FRONTEND=noninteractive "$P/bin/dpkg" --force-confold --configure -a </dev/null ||
+            die "Не удалось завершить настройку пакетов Termux. Проверьте dpkg --audit"
+        break
+    done
     echo 'Первая сессия Arch Linux ARM. Загружаю базовые пакеты…'
     if ! dependencies_ready; then
         # apt -y does not answer dpkg's conffile prompts. Keep local settings
