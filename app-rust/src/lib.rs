@@ -387,10 +387,10 @@ impl Core {
 
 /// Создаёт сеанс и запускает для него PTY.
 fn start_session(core: &Shared, rows: u16, cols: u16) -> bool {
-    spawn_session_inner(core, rows, cols, true).is_some()
+    spawn_session_inner(core, rows, cols, true, pty::SessionKind::Default).is_some()
 }
 
-fn spawn_session_inner(core: &Shared, rows: u16, cols: u16, activate: bool) -> Option<u64> {
+fn spawn_session_inner(core: &Shared, rows: u16, cols: u16, activate: bool, kind: pty::SessionKind) -> Option<u64> {
     let _p = prof::scope("pty.spawn");
     let (id, home) = {
         let mut c = lock(core);
@@ -442,7 +442,7 @@ fn spawn_session_inner(core: &Shared, rows: u16, cols: u16, activate: bool) -> O
             c.repaint();
         }),
     };
-    match pty::spawn_session(rows, cols, id, &home, &env, callbacks) {
+    match pty::spawn_session(rows, cols, id, &home, &env, kind, callbacks) {
         Ok(spawned) => {
             let mut c = lock(core);
             if let Some(s) = c.sessions.by_id_mut(id) {
@@ -836,7 +836,7 @@ impl Root {
             Some(sid) => sid,
             None => {
                 let (rows, cols) = self.grid_size();
-                let Some(sid) = spawn_session_inner(&self.core, rows, cols, false) else { return };
+                let Some(sid) = spawn_session_inner(&self.core, rows, cols, false, pty::SessionKind::Default) else { return };
                 sid
             }
         };
@@ -1256,11 +1256,13 @@ impl Root {
         match pages::handle(&self.core, cmd) {
             PageEffect::None => {}
             PageEffect::OpenDevSettings => jni_bridge::open_dev_settings(),
-            PageEffect::NewSessionWith(command) => {
+            PageEffect::NewSession(kind, command) => {
                 pages::close(&self.core);
                 let (rows, cols) = self.grid_size();
-                if start_session(&self.core, rows, cols) {
-                    lock(&self.core).send_input(format!("{command}\r").as_bytes());
+                if spawn_session_inner(&self.core, rows, cols, true, kind).is_some() {
+                    if let Some(command) = command {
+                        lock(&self.core).send_input(format!("{command}\r").as_bytes());
+                    }
                 }
             }
         }

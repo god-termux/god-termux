@@ -101,13 +101,27 @@ pub(crate) fn configure_preload(command: &mut Command) {
     };
 }
 
-/// Открывает новую псевдотерминальную пару и запускает login-оболочку Termux (или `/system/bin/sh`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionKind {
+    Default,
+    Arch,
+    Termux,
+}
+
+impl SessionKind {
+    fn use_arch(self, standalone: bool, fhs_off: bool) -> bool {
+        standalone && (self == Self::Arch || (self == Self::Default && !fhs_off))
+    }
+}
+
+/// Запускает Arch в автономной сборке или обычную оболочку для команд Android.
 pub fn spawn_session(
     rows: u16,
     cols: u16,
     session_id: u64,
     fallback_home: &Path,
     extra_env: &[(String, String)],
+    kind: SessionKind,
     mut callbacks: PtyCallbacks,
 ) -> io::Result<PtySpawned> {
     let _ = fs::create_dir_all(fallback_home);
@@ -145,10 +159,21 @@ pub fn spawn_session(
     let has_termux = login.exists() && Path::new(paths().home.as_str()).is_dir();
 
     let (mut cmd, shell_name) = if has_termux {
-        let name = detect_termux_shell_name();
-        let mut c = Command::new(&login);
-        c.arg0("-login")
-            .current_dir(paths().home.as_str())
+        let prefix = Path::new(paths().prefix());
+        let fhs_off = std::env::var("FHS_OFF").as_deref() == Ok("1")
+            || Path::new(&paths().config).join("fhs.off").exists();
+        let (mut c, name) = if kind.use_arch(paths().standalone(), fhs_off)
+            && prefix.join("bin/garch").is_file() && prefix.join("bin/bash").is_file()
+        {
+            let mut c = Command::new(prefix.join("bin/bash"));
+            c.arg(prefix.join("bin/garch")).arg("start");
+            (c, "Arch".to_string())
+        } else {
+            let mut c = Command::new(&login);
+            c.arg0("-login");
+            (c, detect_termux_shell_name())
+        };
+        c.current_dir(paths().home.as_str())
             .env_remove("LD_LIBRARY_PATH");
 
         for (k, v) in std::env::vars() {
@@ -268,6 +293,18 @@ pub fn spawn_session(
 #[cfg(test)]
 mod preload_tests {
     use super::*;
+
+    #[test]
+    fn standalone_defaults_to_arch_except_recovery_and_host_commands() {
+        use SessionKind::*;
+        assert!(Default.use_arch(true, false));
+        assert!(!Default.use_arch(true, true));
+        assert!(Arch.use_arch(true, true));
+        assert!(!Termux.use_arch(true, false));
+        for kind in [Default, Arch, Termux] {
+            assert!(!kind.use_arch(false, false));
+        }
+    }
 
     #[test]
     fn checked_shim_before_one_termux_exec_and_independent_opt_out() {

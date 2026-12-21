@@ -110,7 +110,7 @@ pub enum PageCmd {
     AdbOpenTerminal,
     AdbDevSettings,
     GlibcToggleShim,
-    ArchInit,
+    TermuxShell,
     ArchShell,
     ArchUpdate,
     ArchList,
@@ -123,7 +123,7 @@ pub enum PageCmd {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PageEffect {
     None,
-    NewSessionWith(String),
+    NewSession(crate::pty::SessionKind, Option<String>),
     OpenDevSettings,
 }
 
@@ -603,7 +603,7 @@ pub fn handle(core: &Shared, cmd: PageCmd) -> PageEffect {
             if !termux_file("bin/dsu").exists() {
                 lock(core).pages.output = "Команда dsu не найдена в $PREFIX/bin".to_string();
             } else {
-                return PageEffect::NewSessionWith("dsu".to_string());
+                return PageEffect::NewSession(crate::pty::SessionKind::Termux, Some("dsu".into()));
             }
         }
         PageCmd::AdbDevSettings => return PageEffect::OpenDevSettings,
@@ -620,10 +620,9 @@ pub fn handle(core: &Shared, cmd: PageCmd) -> PageEffect {
             lock(core).pages.output = msg.to_string();
             refresh(core);
         }
-        PageCmd::ArchInit => return PageEffect::NewSessionWith(
-            "pkg install gpgme libarchive libandroid-glob && garch init".into()),
-        PageCmd::ArchShell => return PageEffect::NewSessionWith("garch shell".into()),
-        PageCmd::ArchUpdate => return PageEffect::NewSessionWith("garch update".into()),
+        PageCmd::TermuxShell => return PageEffect::NewSession(crate::pty::SessionKind::Termux, None),
+        PageCmd::ArchShell => return PageEffect::NewSession(crate::pty::SessionKind::Arch, None),
+        PageCmd::ArchUpdate => return PageEffect::NewSession(crate::pty::SessionKind::Termux, Some("garch update".into())),
         PageCmd::ArchList => run_command(core, "garch list".into(), vec!["garch".into(), "list".into()]),
         PageCmd::ArchSearch | PageCmd::ArchInstall | PageCmd::ArchRemove => {
             if !valid_arch_package(&field) {
@@ -632,7 +631,7 @@ pub fn handle(core: &Shared, cmd: PageCmd) -> PageEffect {
                 run_command(core, format!("garch search {field}"), vec!["garch".into(), "search".into(), field]);
             } else {
                 let action = if matches!(cmd, PageCmd::ArchInstall) { "install" } else { "remove" };
-                return PageEffect::NewSessionWith(format!("garch {action} {field}"));
+                return PageEffect::NewSession(crate::pty::SessionKind::Termux, Some(format!("garch {action} {field}")));
             }
         }
     }
@@ -946,7 +945,7 @@ pub fn render_page(
         PageKind::Settings => ("Настройки", "Интерфейс, режимы работы, моды и инструменты"),
         PageKind::Mods => ("Моды", "Встроенные модули и ваши плагины"),
         PageKind::Adb => ("Привилегированный шелл", "Встроенный ADB вместо Shizuku · команда gsh"),
-        PageKind::Arch => ("Arch Linux ARM", "Отдельное окружение в $PREFIX/arch"),
+        PageKind::Arch => ("Arch Linux ARM", "Оболочка по умолчанию и пакеты"),
         PageKind::Glibc => ("Совместимость Linux", "glibc Arch Linux ARM и пути FHS"),
     };
     let mut col = div().flex().flex_col().px(px(16.0)).pb(safe_bottom + px(32.0));
@@ -1104,8 +1103,9 @@ pub fn render_page(
             let ready = d.status.first().is_some_and(|r| matches!(r.tone, Tone::Ok));
             col = col.child(status).child(card(&p)
                 .when(!ready, |c| c
-                    .child(label("Установит библиотеки через pkg и загрузит базовые пакеты Arch. Подтвердите установку в новой сессии.", 13.0, p.sub, false))
-                    .child(button("arch-init", "Установить Arch Linux ARM", true, &p, PageCmd::ArchInit, on.clone())))
+                    .child(label("Первая сессия автоматически скачает и установит Arch. Если загрузка прервалась, повторите её здесь.", 13.0, p.sub, false))
+                    .child(button("arch-init", "Установить и открыть Arch", true, &p, PageCmd::ArchShell, on.clone())))
+                .child(button("termux-shell", "Открыть сессию Termux", false, &p, PageCmd::TermuxShell, on.clone()))
                 .when(ready, |c| c
                     .child(button("arch-shell", "Открыть сессию Arch", true, &p, PageCmd::ArchShell, on.clone()))
                     .child(button("arch-update", "Обновить систему Arch", false, &p, PageCmd::ArchUpdate, on.clone()))

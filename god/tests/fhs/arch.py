@@ -1,4 +1,5 @@
 """Offline Arch regression tests. Uses a disposable prefix and no package downloads."""
+import fcntl
 import os
 from pathlib import Path
 import subprocess
@@ -52,3 +53,59 @@ with tempfile.TemporaryDirectory(prefix="fhs-arch-", dir=host.parents[1] / "cach
         reject("Некорректное имя", "pacman", "-S", name)
     reject("garch pacman", "pacman", "--config", "/tmp/unsafe")
     print("PASS: Arch path mapping, account lookups, existing trees and package arguments")
+
+    # Simulate the Android bootstrap and package tools. No call may use live pkg.
+    bindir = prefix / "bin"
+    for source, target in [("runtime/nolink.c", "libfhs-nolink.so"), ("fhs/fhs.c", "libfhs-bionic.so")]:
+        subprocess.run(["clang", "-shared", "-fPIC", f'-DPFX="{prefix}"', repo / "god" / source,
+                        "-ldl", "-o", shim / target], check=True)
+    for name in ["bash", "flock", "mkdir", "touch", "ln", "mv", "cat", "mktemp"]:
+        (bindir / name).symlink_to(host / "bin" / name)
+    (bindir / "garch").symlink_to(repo / "god/runtime/garch")
+    (prefix / "tmp").mkdir()
+    (prefix / "var/lib/garch/gnupg").mkdir()
+    (root / "etc").mkdir()
+    (root / ".garch-ready").unlink()
+    (bindir / "gpg").unlink()
+    profile = prefix / "etc/profile.d"
+    profile.mkdir(parents=True)
+    (profile / "01-termux-bootstrap-second-stage-fallback.sh").write_text('echo stage >>"$PREFIX/events"\n')
+
+    def stub(path, body):
+        path.write_text(f"#!{host}/bin/bash\nset -eu\n" + body + "\n")
+        path.chmod(0o700)
+
+    def start():
+        return subprocess.run([host / "bin/bash", bindir / "garch", "start"],
+                              env={"PREFIX": tmp, "HOME": tmp}, capture_output=True,
+                              text=True, timeout=15, check=True)
+
+    stub(bindir / "login", 'echo HOST')
+    stub(bindir / "pkg", 'echo offline >>"$PREFIX/events"; exit 1')
+    events = prefix / "events"
+    with (prefix / "tmp/garch-start.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        busy = start()
+        assert "HOST" in busy.stdout and not events.exists(), busy
+    offline = start()
+    assert "HOST" in offline.stdout and not (root / ".garch-ready").exists(), offline
+    assert events.read_text().splitlines() == ["stage", "offline"]
+
+    stub(bindir / "pkg", 'echo "$@" >>"$PREFIX/events"; ln -s "$PREFIX/bin/id" "$PREFIX/bin/gpg"')
+    (prefix / "libexec/garch-pacman").unlink()
+    stub(prefix / "libexec/garch-pacman", '''
+echo "$*" >>"$PREFIX/events"
+mkdir -p "$PREFIX/arch/usr/"{bin,lib}
+ln -sf "$PREFIX/bin/bash" "$PREFIX/arch/usr/bin/bash"
+ln -sf "$PREFIX/bin/bash" "$PREFIX/arch/usr/lib/ld-linux-aarch64.so.1"
+touch "$PREFIX/arch/usr/lib/libc.so.6"
+''')
+    stub(bindir / "sh", 'echo "GUEST $FHS_ARCH $*"')
+    first = start()
+    assert "GUEST 1" in first.stdout and (root / ".garch-ready").is_file(), first
+    history = events.read_text()
+    assert "install -y gnupg gpgme libarchive libandroid-glob" in history
+    assert "--noconfirm -Syu --needed glibc bash" in history
+    again = start()
+    assert "GUEST 1" in again.stdout and events.read_text() == history, again
+    print("PASS: concurrent setup, offline fallback, automatic retry and direct Arch sessions")

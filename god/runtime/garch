@@ -12,8 +12,37 @@ die() { echo "garch: $*" >&2; exit 1; }
 arch_ready() {
     [[ -x $R/usr/lib/ld-linux-aarch64.so.1 && -f $R/usr/lib/libc.so.6 && -x $R/usr/bin/bash ]]
 }
+installed() {
+    [[ -f $R/.garch-ready && -f $state/owner ]] && arch_ready
+}
+dependencies_ready() {
+    [[ -x $P/bin/gpg && -f $P/lib/libgpgme.so && -f $P/lib/libarchive.so &&
+       -f $P/lib/libandroid-glob.so && -f $P/lib/libnettle.so.8 ]]
+}
+termux_fallback() {
+    trap - EXIT
+    echo 'Arch не запустился. Открываю Termux. Для повтора выполните garch start.' >&2
+    export PATH="$P/bin"
+    exec "$P/bin/login"
+}
+first_start() (
+    # Serialize fresh installs across panes. Close the lock before entering Bash.
+    flock -n 9 || die "Установка Arch уже идёт в другой сессии"
+    if installed; then exit 0; fi
+    [[ -f $state/owner || ( ! -e $R && ! -e $state ) ]] || die "Каталог Arch уже есть, чужие файлы сохранены"
+    # The normal login profile runs this after unpacking a fresh Termux prefix.
+    local stage=$P/etc/profile.d/01-termux-bootstrap-second-stage-fallback.sh
+    if [[ -f $stage ]]; then
+        "$P/bin/bash" -c 'source "$1"' bash "$stage"
+    fi
+    echo 'Первая сессия Arch Linux ARM. Загружаю базовые пакеты…'
+    if ! dependencies_ready; then
+        "$P/bin/pkg" install -y gnupg gpgme libarchive libandroid-glob
+    fi
+    "$P/bin/bash" "$P/bin/garch" init --yes
+) 9>"$P/tmp/garch-start.lock"
 usage() {
-    echo 'garch init | shell | run COMMAND [ARGS...] | update | list | check'
+    echo 'garch start | init | shell | run COMMAND [ARGS...] | update | list | check'
     echo 'garch search TERM | install PACKAGE... | remove PACKAGE...'
     echo 'garch pacman -Syu | -S | -R | -Q | -Qk | -Ss | -Si | -Qi [PACKAGE...]'
 }
@@ -21,12 +50,18 @@ cmd=${1:-shell}
 shift || :
 case "$cmd" in
     help|-h|--help) usage; exit 0 ;;
+    start) (( $# == 0 )) || die "garch start"
+        trap termux_fallback EXIT ;;
     init|run|shell|update|install|remove|search|list|check|pacman) ;;
     *) usage >&2; exit 2 ;;
 esac
 [[ $P == /* && $P != / && ! -L $R && ! -L $state ]] || die "Недопустимый корень Arch"
 [[ $(id -u) != 0 ]] || die "Запускайте от пользователя приложения"
 [[ -f $S/.ok ]] && (cd "$S" && sha256sum --quiet -c SHA256SUMS) || die "Проверьте установку FHS"
+if [[ $cmd == start ]]; then
+    if ! installed; then first_start; fi
+    cmd=shell
+fi
 if [[ $cmd != init ]]; then
     [[ -f $R/.garch-ready && -f $state/owner ]] || die "Сначала выполните garch init"
 fi
@@ -46,9 +81,8 @@ if [[ $cmd == run || $cmd == shell ]]; then
         LD_PRELOAD="$S/libfhs-bionic.so" "${runner[@]}" "$P/bin/sh" -c 'exec "$@"' sh "$@"
 fi
 
-[[ -x $client && -x $P/bin/gpg && -f $P/lib/libgpgme.so && -f $P/lib/libarchive.so &&
-   -f $P/lib/libandroid-glob.so && -f $P/lib/libnettle.so.8 ]] ||
-    die "Нужны клиент из APK и зависимости Termux. Выполните pkg install gpgme libarchive libandroid-glob"
+[[ -x $client ]] && dependencies_ready ||
+    die "Нужны клиент из APK и зависимости Termux. Выполните pkg install gnupg gpgme libarchive libandroid-glob"
 # Never share a config, keyring, db, cache, or hook directory with native pkg.
 setup() {
     if [[ ! -f $state/owner ]]; then
