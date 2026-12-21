@@ -344,6 +344,55 @@ int system(const char* cmd) {
 }
 
 #ifdef GLIBC_BUILD
+#include <stddef.h>
+#include <sys/ioctl.h>
+#include <termios.h>
+
+// Android permits the original tty ioctls on app PTYs but can deny the
+// termios2 requests used by Arch glibc. Without tty mode changes Readline
+// receives an entire echoed line only after Enter. Linux arm64's old termios
+// is the first 36 bytes of glibc's struct (19 control characters, no speeds).
+_Static_assert(offsetof(struct termios, c_cc) == 17 && NCCS >= 19, "unexpected termios ABI");
+
+int isatty(int fd) {
+  struct termios t;
+  return ioctl(fd, TCGETS, &t) == 0;
+}
+
+int tcgetattr(int fd, struct termios *t) {
+  static int (*real)(int, struct termios *);
+  if (!real) real = dlsym(RTLD_NEXT, "tcgetattr");
+  int saved = errno;
+  int rc = real(fd, t);
+  if (rc == 0 || (errno != EACCES && errno != EPERM)) return rc;
+  struct termios tmp = {0};
+  if (ioctl(fd, TCGETS, &tmp) < 0) return -1;
+  tmp.c_ospeed = tmp.c_cflag & CBAUD;
+  tmp.c_ispeed = (tmp.c_cflag & CIBAUD) >> 16;
+  if (!tmp.c_ispeed) tmp.c_ispeed = tmp.c_ospeed;
+  *t = tmp;
+  errno = saved;
+  return 0;
+}
+
+int tcsetattr(int fd, int action, const struct termios *t) {
+  static int (*real)(int, int, const struct termios *);
+  if (!real) real = dlsym(RTLD_NEXT, "tcsetattr");
+  int saved = errno;
+  int rc = real(fd, action, t);
+  if (rc == 0 || (errno != EACCES && errno != EPERM)) return rc;
+  unsigned long request;
+  switch (action) {
+    case TCSANOW: request = TCSETS; break;
+    case TCSADRAIN: request = TCSETSW; break;
+    case TCSAFLUSH: request = TCSETSF; break;
+    default: errno = EINVAL; return -1;
+  }
+  if (ioctl(fd, request, t) < 0) return -1;
+  errno = saved;
+  return 0;
+}
+
 // ------------------------------------------------------------------ path hooks (glibc world only)
 #define REAL(ret, name, args) static ret (*r_##name) args; 
 #define LOAD(name) if (!r_##name) r_##name = dlsym(RTLD_NEXT, #name)

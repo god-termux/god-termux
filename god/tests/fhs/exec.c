@@ -10,12 +10,29 @@ extern char **environ;
 
 #ifdef __GLIBC__
 #include <pthread.h>
+#include <termios.h>
 static void *thread_main(void *arg) { return arg; }
 #endif
 
 int main(int argc, char **argv) {
     if (argc < 2 || !strcmp(argv[1], "child")) {
 #ifdef __GLIBC__
+        if (getenv("CHECK_ARCH_TTY")) {
+            struct termios before, editing, after;
+            if (!isatty(STDIN_FILENO) || isatty(STDOUT_FILENO) ||
+                tcgetattr(STDIN_FILENO, &before)) return 104;
+            editing = before;
+            editing.c_lflag &= ~(ICANON | ECHO);
+            editing.c_cc[VMIN] = 1;
+            editing.c_cc[VTIME] = 0;
+            if (tcsetattr(STDIN_FILENO, TCSADRAIN, &editing) ||
+                tcgetattr(STDIN_FILENO, &after) || (after.c_lflag & (ICANON | ECHO)) ||
+                after.c_cc[VMIN] != 1 || after.c_cc[VTIME] != 0) return 105;
+            if (tcsetattr(STDIN_FILENO, TCSANOW, &before) ||
+                tcgetattr(STDIN_FILENO, &after) || after.c_lflag != before.c_lflag) return 106;
+            puts("tty OK");
+            return 0;
+        }
         if (getenv("CHECK_ARCH_THREADS")) {
             // glibc can register thread state while SIGSYS is blocked.
             pid_t child = fork();

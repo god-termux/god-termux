@@ -36,13 +36,13 @@ with tempfile.TemporaryDirectory(prefix='fhs-exec-', dir=prefix.parent.parent / 
     loop.chmod(0o700)
     preload = f'{shim}:{tre}'
 
-    def check(label, op, target, expected='', code=0, intercept=False, **extra):
+    def check(label, op, target, expected='', code=0, intercept=False, stdin=None, **extra):
         # A system env starts without the calling shell's already installed FHS.
         env = dict(PATH='/usr/bin', LD_PRELOAD=preload, FHS_NOCACHE='1',
                    TERMUX_EXEC__LOG_LEVEL='2', PREFIX=str(prefix), HOME=tmp)
         env.update(extra)
         p = subprocess.run(['/system/bin/env', '-i', *(f'{k}={v}' for k, v in env.items()),
-                            probe, op, target], cwd=probe.parent, capture_output=True, text=True, timeout=10)
+                            probe, op, target], cwd=probe.parent, stdin=stdin, capture_output=True, text=True, timeout=10)
         calls = p.stderr.count('execve() intercepted')
         if p.returncode != code or p.stdout.strip() != expected or (intercept and calls != 1):
             print('FAIL', label, p.returncode, repr(p.stdout[:280]), p.stderr[:240])
@@ -144,6 +144,13 @@ with tempfile.TemporaryDirectory(prefix='fhs-exec-', dir=prefix.parent.parent / 
               SHOW_ARCH_LIBC='1', CHILD_LIBS=str(prefix / 'glibc/lib'))
         check('Arch spawn uses the same pair', 'spawn', gprobe, '1|1|1', FHS_ARCH='1', SHOW_ARCH_LIBC='1')
         check('Arch child processes and threads', 'exec', gprobe, 'fork and pthread OK', CHECK_ARCH_THREADS='1')
+        master, slave = os.openpty()
+        try:
+            check('Arch line editing on a real PTY', 'exec', gprobe, 'tty OK',
+                  stdin=slave, CHECK_ARCH_TTY='1')
+        finally:
+            os.close(slave)
+            os.close(master)
         # Stale libraries from a previous installation must never take over.
         (root / 'glibc').mkdir()
         (root / 'glibc/lib').symlink_to(prefix / 'glibc/lib')
