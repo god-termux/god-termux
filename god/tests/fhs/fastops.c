@@ -34,11 +34,13 @@ static void one(const char* p) {
   printf("  libc-internal: fopen %d opendir %d realpath %d [%s]\n", ef2, ed, erp, rp ? (strncmp(rp, "/data/", 6) ? rp : "<absolute host path>") : ""); free(rp);
 }
 int main(int argc, char** argv) {
-  static const char* fixed[] = {"/usr/bin/sh", "/bin/sh", "/usr/bin", "/usr/lib", "/lib", "/etc", "/etc/passwd", "/etc/fhs-missing", "/usr/share", "/usr/share/fhs-missing/x",
-    "/usr/bin/env", "/usr/sbin/fhs-missing", "/var", "/opt", "/tmp", "/data/data/com.termux/files/usr/bin/sh", "/system/bin/sh", "/proc/self/exe", "/dev/null", ".", "..",
-    "fhs-relative-missing", "", "/", NULL};
+  static const char* fixed[] = {"/usr/bin/sh", "/bin/sh", "/usr/bin", "/usr/lib", "/lib", "/etc", "/etc/fixture", "/etc/fhs-missing", "/usr/share", "/usr/share/fhs-missing/x",
+    "/usr/bin/env", "/usr/sbin/fhs-missing", "/var", "/opt", "/tmp", "/system/bin/sh", "/dev/null", "fhs-relative-missing", "", NULL};
+  static const char* host[] = {"/etc/passwd", "/data/data/com.termux/files/usr/bin/sh", "/proc/self/exe", ".", "..", "/", NULL};
+  int nested = getenv("FHS_TEST_NESTED") != NULL;
   statx_fn = dlsym(RTLD_DEFAULT, "statx"); if (!statx_fn) return 2;
   for (int i = 0; fixed[i]; i++) one(fixed[i]);
+  if (!nested) for (int i = 0; host[i]; i++) one(host[i]);
   char d[256], p[512], q[512]; snprintf(d, sizeof d, "%s", argv[1]);
   snprintf(p, sizeof p, "%s/file", d); snprintf(q, sizeof q, "%s/link", d);
   one(p);                                                                   // missing: the answer may be cached
@@ -47,7 +49,10 @@ int main(int argc, char** argv) {
   printf("symlink %d\n", symlink("file", q)); one(q);
   printf("chmod %d\n", chmod(p, 0600)); one(p);
   snprintf(q, sizeof q, "%s/moved", d); printf("rename %d\n", rename(p, q)); one(p); one(q);
-  printf("chdir %d\n", chdir("/data/data/com.termux/files/usr/tmp")); snprintf(p, sizeof p, "%s/moved", strrchr(d, '/') + 1); one(p);   // relative name
+  const char *root = getenv("FHS_TEST_ROOT");
+  if (!root) return 2;
+  char tmp[PATH_MAX]; snprintf(tmp, sizeof tmp, "%s/tmp", root);
+  printf("chdir %d\n", chdir(tmp)); snprintf(p, sizeof p, "%s/moved", strrchr(d, '/') + 1); if (!nested) one(p);   // relative name
   fd = open(d, O_RDONLY | O_DIRECTORY | O_CLOEXEC); struct stat st; printf("openat dirfd %d fstatat %d\n", fd >= 0, fstatat(fd, "moved", &st, 0)); 
   int f2 = openat(fd, "moved", O_RDONLY | O_CLOEXEC); char buf[8] = ""; printf("openat relative read %zd [%s]\n", read(f2, buf, 5), buf); close(f2); close(fd);
   printf("unlink %d\n", unlink(q)); one(q);
@@ -73,6 +78,7 @@ int main(int argc, char** argv) {
   fd = open(sub, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
   printf("renameat %d", E(renameat(fd, "a", AT_FDCWD, q))); printf(" back %d\n", E(rename(q, f))); one(f);
   printf("rmdir non-empty %d unlinkat %d %d rmdir %d\n", E(rmdir(sub)), E(unlinkat(fd, "a", 0)), E(unlinkat(fd, "b", 0)), E(rmdir(sub))); close(fd); one(sub);
+  if (nested) return 0;
   // bionic's own account lookup is never translated; an ordinary open of the same name is
   struct stat sys, got; int have = stat("/system/etc/group", &sys) == 0;
   fd = open("/etc/group", O_RDONLY | O_NOFOLLOW | O_CLOEXEC);

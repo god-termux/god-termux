@@ -15,12 +15,12 @@ use std::{
 
 const OWNER: &str = ".gpui-bootstrap-v1";
 const STAGING: &str = ".gpui-bootstrap-staging";
-const SHIM: &str = "glibc/shim";
+const SHIM: &str = "libexec/god-fhs";
 const SHIM_FILES: [&str; 4] = [
     "libfhs-bionic.so",
     "libfhs-glibc.so",
     "fhs-run",
-    "libdapt-nolink.so",
+    "libfhs-nolink.so",
 ];
 
 #[derive(Deserialize)]
@@ -181,9 +181,6 @@ fn runtime(
         Err(e) => return Err(e),
     }
     unpack(root, &manifest.runtime, data, true, relocation)?;
-    for name in ["bin/dapt-get", "bin/dapt-cache"] {
-        link(root, name, "dapt")?;
-    }
     let sums = fs::read_to_string(shim.join("SHA256SUMS"))?;
     for name in SHIM_FILES {
         let expected = format!("{}  {name}", digest(&fs::read(shim.join(name))?));
@@ -479,15 +476,12 @@ mod tests {
             "bin/pkg",
             "bin/apt",
             "bin/dpkg",
-            "bin/dapt",
             "bin/garch",
             "libexec/garch-pacman",
-            "bin/dapt-get",
-            "bin/dapt-cache",
             "bin/dsu",
             "bin/gsh",
             "lib/apt/methods/https",
-            "glibc/shim/fhs-run",
+            "libexec/god-fhs/fhs-run",
         ] {
             assert_ne!(
                 fs::metadata(root.join(name))
@@ -514,7 +508,7 @@ mod tests {
         for file in [
             "bin/bash",
             "bin/dpkg",
-            "glibc/shim/libfhs-bionic.so",
+            "libexec/god-fhs/libfhs-bionic.so",
             "libexec/god-dpkg",
         ] {
             let data = fs::read(root.join(file)).unwrap();
@@ -545,10 +539,15 @@ mod tests {
             }
             assert!(count > 0);
         }
-        assert!(root.join("glibc/shim/.ok").is_file());
+        assert!(root.join("libexec/god-fhs/.ok").is_file());
         assert!(root.join("share/garch/archlinuxarm.gpg").is_file());
         assert!(root.join("share/garch/bashrc").is_file());
-        assert!(!root.join("arch").exists());
+        let profile = fs::read_to_string(root.join("etc/profile.d/glibc-fhs.sh")).unwrap();
+        assert!(profile.contains(SHIM));
+        assert!(!profile.contains("/debian/"));
+        for path in ["arch", "debian", "glibc", "bin/dapt", "bin/dapt-get", "bin/dapt-cache"] {
+            assert!(root.join(path).symlink_metadata().is_err(), "{path}");
+        }
         fs::create_dir(root.join("arch")).unwrap();
         fs::write(root.join("arch/keep"), "installed").unwrap();
         prefix::request(files, "tools").unwrap();
@@ -573,7 +572,7 @@ mod tests {
         assert_eq!(fs::read(root.join("etc/profile")).unwrap(), b"custom");
         assert_eq!(fs::read(root.join("arch/keep")).unwrap(), b"installed");
         assert_eq!(fs::read(files.join("home/.bashrc")).unwrap(), b"personal");
-        assert!(root.join("glibc/shim/.ok").is_file());
+        assert!(root.join("libexec/god-fhs/.ok").is_file());
         let bad = |name: &str| {
             if name == "runtime.bin" {
                 File::open("/dev/null")
@@ -582,9 +581,9 @@ mod tests {
             }
         };
         assert!(install_for(files, package, bad).is_err());
-        assert!(!root.join("glibc/shim/.ok").exists());
+        assert!(!root.join("libexec/god-fhs/.ok").exists());
         install_for(files, package, refresh).unwrap();
-        assert!(root.join("glibc/shim/.ok").is_file());
+        assert!(root.join("libexec/god-fhs/.ok").is_file());
         prefix::request(files, "usr").unwrap();
         prefix::apply(files).unwrap();
         assert!(fs::symlink_metadata(&root).unwrap().is_dir());

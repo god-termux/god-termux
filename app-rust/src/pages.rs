@@ -1,4 +1,4 @@
-//! Страницы god-модов на GPUI: «Моды», «Привилегированный шелл», «glibc и Debian»
+//! Страницы god-модов на GPUI: «Моды», «Привилегированный шелл», «Совместимость Linux»
 //! (`modsmgr.ModsScreen`, `adbfind.AdbScreen`, `glibcrt.GlibcScreen` форка).
 //! Данные собираются в фоновых потоках, рисуется снимок `PageData`.
 
@@ -9,7 +9,6 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     rc::Rc,
-    time::{Duration, UNIX_EPOCH},
 };
 
 use gpui::{
@@ -118,12 +117,6 @@ pub enum PageCmd {
     ArchSearch,
     ArchInstall,
     ArchRemove,
-    DaptInit,
-    DaptUpdate,
-    DaptList,
-    DaptSearch,
-    DaptInstall,
-    DaptRemove,
 }
 
 /// Действие, которое страница просит выполнить корневой вид.
@@ -149,7 +142,7 @@ fn home_file(rel: &str) -> PathBuf {
 const BUILTINS: &[(&str, &str, &str, &str, bool, Option<PageKind>, Option<&str>)] = &[
     ("modsmgr", "М", "Моды", "Список модов, включение и выключение, папка с модами", false, Some(PageKind::Mods), None),
     ("adbfind", "A", "Привилегированный шелл", "Встроенный ADB вместо Shizuku (команда gsh)", true, Some(PageKind::Adb), None),
-    ("glibcrt", "G", "glibc и Debian", "Запуск glibc-программ, FHS-пути, apt для Debian (команда dapt)", true, Some(PageKind::Glibc), None),
+    ("glibcrt", "G", "Совместимость Linux", "Запуск Linux-программ с glibc Arch, пути FHS", true, Some(PageKind::Glibc), None),
     ("gldemo", "GL", "GL demo", "Окно с EGL-контекстом на GPU", true, None, Some("В версии на GPUI пока нет")),
     ("wlcomp", "W", "Wayland-композитор", "GTK-программы в окне на GPU без X11 и VNC (команда wlrun)", true, None, Some("В версии на GPUI пока нет")),
 ];
@@ -285,34 +278,31 @@ fn run_capture(argv: &[&str]) -> String {
         .unwrap_or_default()
 }
 
-const MONTHS: [&str; 12] = ["янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"];
-
-/// `d MMM yyyy, HH:mm` по местному времени.
-pub fn format_time(secs: i64) -> String {
-    // SAFETY: `tm` обнуляется и заполняется `localtime_r` из корректного `time_t`.
-    let tm = unsafe {
-        let t: libc::time_t = secs as libc::time_t;
-        let mut tm: libc::tm = std::mem::zeroed();
-        libc::localtime_r(&t, &mut tm);
-        tm
-    };
-    format!(
-        "{} {} {}, {:02}:{:02}",
-        tm.tm_mday,
-        MONTHS[(tm.tm_mon.clamp(0, 11)) as usize],
-        tm.tm_year + 1900,
-        tm.tm_hour,
-        tm.tm_min
-    )
-}
-
 fn row(key: &str, value: impl Into<String>, tone: Tone) -> StatusRow {
     StatusRow { key: key.to_string(), value: value.into(), tone }
 }
 
+#[cfg(test)]
+#[test]
+fn arch_glibc_requires_a_complete_pair() {
+    let root = std::env::temp_dir().join(crate::macros::new_id());
+    let lib = root.join("usr/lib");
+    fs::create_dir_all(&lib).unwrap();
+    fs::write(lib.join("libc.so.6"), []).unwrap();
+    assert!(!arch_glibc_ready(&root));
+    fs::write(lib.join("ld-linux-aarch64.so.1"), []).unwrap();
+    assert!(arch_glibc_ready(&root));
+    fs::remove_dir_all(root).unwrap();
+}
+
+fn arch_glibc_ready(root: &Path) -> bool {
+    root.join("usr/lib/ld-linux-aarch64.so.1").is_file() && root.join("usr/lib/libc.so.6").is_file()
+}
+
 fn arch_status() -> Vec<StatusRow> {
     let root = termux_file("arch");
-    let ready = root.join(".garch-ready").is_file() && root.join("usr/bin/bash").is_file();
+    let glibc = arch_glibc_ready(&root);
+    let ready = root.join(".garch-ready").is_file() && root.join("usr/bin/bash").is_file() && glibc;
     let deps = ["bin/gpg", "lib/libarchive.so", "lib/libgpgme.so", "lib/libandroid-glob.so", "lib/libnettle.so.8"]
         .iter().all(|name| termux_file(name).is_file());
     let count = fs::read_dir(root.join("var/lib/pacman/local")).map(|entries| {
@@ -321,13 +311,15 @@ fn arch_status() -> Vec<StatusRow> {
     vec![
         row("Arch Linux ARM", if ready { format!("Установлено пакетов: {count}") }
             else { "Требуется установка".into() }, if ready { Tone::Ok } else { Tone::Warn }),
+        row("glibc Arch", if glibc { "Установлена" } else { "Требуется установка" },
+            if glibc { Tone::Ok } else { Tone::Warn }),
         row("Зависимости pacman", if deps { "Готовы" } else { "Устанавливаются через pkg" },
             if deps { Tone::Ok } else { Tone::Warn }),
     ]
 }
 
 fn glibc_status() -> (Vec<StatusRow>, bool) {
-    let shim_dir = termux_file("glibc/shim");
+    let shim_dir = termux_file("libexec/god-fhs");
     let sums = shim_dir.join("SHA256SUMS");
     let shim = if !sums.exists() {
         row("Шим (запуск и пути)", "не установлен", Tone::Err)
@@ -347,34 +339,11 @@ fn glibc_status() -> (Vec<StatusRow>, bool) {
     };
     let off = home_file(".termux/fhs.off").exists();
     let profile = termux_file("etc/profile.d/glibc-fhs.sh").exists();
-    let glibc = termux_file("glibc/lib/libc.so.6").exists();
-    let debian = termux_file("debian");
-    let init = debian.join("etc/apt/apt.conf").exists();
-    let np = if init {
-        fs::read_to_string(debian.join("var/lib/dpkg/status"))
-            .map(|t| t.lines().filter(|l| l.starts_with("Package: ")).count())
-            .unwrap_or(0)
-    } else {
-        0
-    };
-    let age = if init {
-        fs::read_dir(debian.join("var/lib/apt/lists"))
-            .ok()
-            .and_then(|rd| {
-                rd.flatten()
-                    .filter(|e| e.file_name().to_string_lossy().contains("Packages"))
-                    .filter_map(|e| e.metadata().ok()?.modified().ok())
-                    .max()
-            })
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| format_time(d.as_secs() as i64))
-    } else {
-        None
-    };
+    let glibc = arch_glibc_ready(&termux_file("arch"));
     let rows = vec![
         row(
-            "glibc",
-            if glibc { "найден ($PREFIX/glibc/lib)" } else { "не найден: pkg install glibc-repo glibc" },
+            "glibc Arch",
+            if glibc { "$PREFIX/arch/usr/lib" } else { "Установите Arch Linux ARM" },
             if glibc { Tone::Ok } else { Tone::Err },
         ),
         shim,
@@ -382,19 +351,6 @@ fn glibc_status() -> (Vec<StatusRow>, bool) {
             "Автоподключение",
             if !profile { "нет profile.d-скрипта" } else if off { "выключено" } else { "включено для новых сессий" },
             if !profile { Tone::Err } else if off { Tone::Warn } else { Tone::Ok },
-        ),
-        row(
-            "Debian",
-            if init { format!("{np} пакетов (arm64)") } else { "не инициализирован".to_string() },
-            if init { Tone::Ok } else { Tone::Warn },
-        ),
-        row(
-            "Индексы Debian",
-            match &age {
-                Some(a) => format!("обновлены {a}"),
-                None => "нет — нажмите «Обновить индексы»".to_string(),
-            },
-            if age.is_some() { Tone::Ok } else { Tone::Warn },
         ),
     ];
     (rows, off)
@@ -589,12 +545,6 @@ fn arch_package_is_one_literal_argument() {
     }
 }
 
-fn valid_package(name: &str) -> bool {
-    let mut chars = name.chars();
-    chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
-        && name.chars().all(|c| c.is_ascii_alphanumeric() || ".+-:".contains(c))
-}
-
 /// Обрабатывает команду страницы. `Close` здесь не обрабатывается отдельно, он закрывает страницу.
 pub fn handle(core: &Shared, cmd: PageCmd) -> PageEffect {
     let field = lock(core).pages.field.trim().to_string();
@@ -683,24 +633,6 @@ pub fn handle(core: &Shared, cmd: PageCmd) -> PageEffect {
             } else {
                 let action = if matches!(cmd, PageCmd::ArchInstall) { "install" } else { "remove" };
                 return PageEffect::NewSessionWith(format!("garch {action} {field}"));
-            }
-        }
-        PageCmd::DaptInit => run_command(core, "dapt init".into(), vec!["dapt".into(), "init".into()]),
-        PageCmd::DaptUpdate => run_command(core, "dapt update".into(), vec!["dapt".into(), "update".into()]),
-        PageCmd::DaptList => run_command(core, "dapt list".into(), vec!["dapt".into(), "list".into(), "--installed".into()]),
-        PageCmd::DaptSearch | PageCmd::DaptInstall | PageCmd::DaptRemove => {
-            if !valid_package(&field) {
-                lock(core).pages.output = "Введите корректное имя пакета".to_string();
-            } else {
-                let (verb, extra): (&str, &[&str]) = match cmd {
-                    PageCmd::DaptSearch => ("search", &[]),
-                    PageCmd::DaptInstall => ("install", &["-y"]),
-                    _ => ("remove", &["-y"]),
-                };
-                let mut argv = vec!["dapt".to_string(), verb.to_string()];
-                argv.extend(extra.iter().map(|s| s.to_string()));
-                argv.push(field.clone());
-                run_command(core, format!("dapt {verb} {field}"), argv);
             }
         }
     }
@@ -1015,7 +947,7 @@ pub fn render_page(
         PageKind::Mods => ("Моды", "Встроенные модули и ваши плагины"),
         PageKind::Adb => ("Привилегированный шелл", "Встроенный ADB вместо Shizuku · команда gsh"),
         PageKind::Arch => ("Arch Linux ARM", "Отдельное окружение в $PREFIX/arch"),
-        PageKind::Glibc => ("glibc и Debian", "Запуск glibc-программ без runner'ов · apt для Debian (arm64)"),
+        PageKind::Glibc => ("Совместимость Linux", "glibc Arch Linux ARM и пути FHS"),
     };
     let mut col = div().flex().flex_col().px(px(16.0)).pb(safe_bottom + px(32.0));
     match kind {
@@ -1070,7 +1002,7 @@ pub fn render_page(
                         .child(nav_row(&p, "st-adb", "Привилегированный шелл", "Встроенный ADB вместо Shizuku (dsu)", PageCmd::OpenMod(PageKind::Adb), on.clone()))
                         .when(paths().standalone(), |c| c.child(
                             nav_row(&p, "st-arch", "Arch Linux ARM", "Оболочка и пакеты pacman", PageCmd::OpenMod(PageKind::Arch), on.clone())))
-                        .child(nav_row(&p, "st-glibc", "glibc и Debian", "Шим, dapt, пакеты Debian", PageCmd::OpenMod(PageKind::Glibc), on.clone())),
+                        .child(nav_row(&p, "st-glibc", "Совместимость Linux", "glibc Arch и пути FHS", PageCmd::OpenMod(PageKind::Glibc), on.clone())),
                 )
                 .child(section(&p, "ДИАГНОСТИКА"))
                 .child(
@@ -1208,28 +1140,9 @@ pub fn render_page(
                             PageCmd::GlibcToggleShim,
                             on.clone(),
                         )),
-                )
-                .child(
-                    card(&p)
-                        .child(label("Debian (apt)", 16.0, p.text, true))
-                        .child(label("Отдельное окружение $PREFIX/debian, не затрагивает пакеты Termux. Команда: dapt.", 13.0, p.sub, false))
-                        .child(button("dapt-init", "Инициализировать", true, &p, PageCmd::DaptInit, on.clone()))
-                        .child(button("dapt-update", "Обновить индексы", false, &p, PageCmd::DaptUpdate, on.clone()))
-                        .child(button("dapt-list", "Установленные пакеты", false, &p, PageCmd::DaptList, on.clone()))
-                        .child(field(&p, d, "Имя пакета (например jq)", on.clone()))
-                        .child(
-                            div()
-                                .flex()
-                                .gap(px(8.0))
-                                .child(div().flex_1().child(button("dapt-search", "Поиск", false, &p, PageCmd::DaptSearch, on.clone())))
-                                .child(div().flex_1().child(button("dapt-install", "Установить", true, &p, PageCmd::DaptInstall, on.clone())))
-                                .child(div().flex_1().child(button("dapt-remove", "Удалить", false, &p, PageCmd::DaptRemove, on.clone()))),
-                        )
-                        .when(!d.output.is_empty(), |c| c.child(mono(&p, &d.output))),
                 );
         }
     }
-    let _ = Duration::from_secs(0);
     Some(
         div()
             .absolute()
@@ -1276,23 +1189,5 @@ mod tests {
         let log = loaded_from_log("builtin adbfind ok\nbuiltin wlcomp FAILED: x\nexternal foo ok\nnoise\n");
         assert!(log.contains("builtin:adbfind") && log.contains("external:foo"));
         assert!(!log.contains("builtin:wlcomp"));
-    }
-
-    #[::core::prelude::v1::test]
-    fn package_names_are_validated() {
-        assert!(valid_package("jq"));
-        assert!(valid_package("libc6:arm64"));
-        assert!(valid_package("g++"));
-        assert!(!valid_package(""));
-        assert!(!valid_package("-rf"));
-        assert!(!valid_package("a b"));
-        assert!(!valid_package("a;b"));
-    }
-
-    #[::core::prelude::v1::test]
-    fn time_is_formatted_in_russian() {
-        let s = format_time(1_700_000_000);
-        assert!(s.contains("2023"), "{s}");
-        assert!(MONTHS.iter().any(|m| s.contains(m)), "{s}");
     }
 }

@@ -8,6 +8,10 @@ static void check(const char *path, const char *expected) {
 
 int main(int argc, char **argv) {
     assert(argc == 2);
+    assert(fhs_acct_open("/etc/passwd", O_RDONLY | O_NOFOLLOW));
+    assert(fhs_acct_open("/etc/group", O_RDONLY | O_NOFOLLOW));
+    assert(!fhs_acct_open("/etc/group", O_RDONLY));
+    assert(!fhs_acct_open("/etc/group", O_CREAT | O_NOFOLLOW));
     check("/system/bin/sh", "/system/bin/sh");
     check("/proc/self/exe", "/proc/self/exe");
     check("/usr2/bin", "/usr2/bin");
@@ -17,11 +21,9 @@ int main(int argc, char **argv) {
         assert(!fhs_arch_mode());
         check("/", "/");
         check("/run", "/run");
-        return 0;
-    }
-    if (!strcmp(argv[1], "scriptlet")) {
-        assert(!fhs_arch_mode());
         setenv("FHS_ARCH", "1", 1);
+        assert(!fhs_arch_mode());
+        return 0;
     }
     assert(fhs_arch_mode());
     check("/", ARCH_ROOT "/");
@@ -31,7 +33,6 @@ int main(int argc, char **argv) {
     check("/lib/ld-linux-aarch64.so.1", ARCH_ROOT "/lib/ld-linux-aarch64.so.1");
     check("/usr/bin/host-only", ARCH_ROOT "/usr/bin/host-only");
     check("/etc/os-release", ARCH_ROOT "/etc/os-release");
-    fhs_create = 1;
     check("/tmp/new", ARCH_ROOT "/tmp/new");
     check("/var/lib/pacman", ARCH_ROOT "/var/lib/pacman");
     char huge[PATH_MAX];

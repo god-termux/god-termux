@@ -15,11 +15,11 @@ god_fhs_set_preload() {
   done
   if [ -n "$libs" ]; then export LD_PRELOAD="$libs"; else unset LD_PRELOAD; fi
 }
-if [ "${FHS_OFF-}" = 1 ] || [ -f "$HOME/.termux/fhs.off" ] || [ ! -f "$PREFIX/glibc/shim/.ok" ]; then
+if [ "${FHS_OFF-}" = 1 ] || [ -f "$HOME/.termux/fhs.off" ] || [ ! -f "$PREFIX/libexec/god-fhs/.ok" ]; then
   god_fhs_set_preload ""
 else
-  if (cd "$PREFIX/glibc/shim" && sha256sum -c --quiet SHA256SUMS >/dev/null 2>&1); then
-    god_fhs_set_preload "$PREFIX/glibc/shim/libfhs-bionic.so"
+  if (cd "$PREFIX/libexec/god-fhs" && sha256sum -c --quiet SHA256SUMS >/dev/null 2>&1); then
+    god_fhs_set_preload "$PREFIX/libexec/god-fhs/libfhs-bionic.so"
     # the shell itself must carry the shim too: re-exec once (interactive login shells only)
     if [ -n "${BASH-}" ] && [ -z "${FHS_REEXEC-}" ] && [ -t 0 ] && case $- in *i*) true;; *) false;; esac \
        && case "$(< "/proc/$$/maps")" in *libfhs-bionic*) false;; *) true;; esac 2>/dev/null; then
@@ -32,6 +32,3 @@ else
   fi
 fi
 unset -f god_fhs_set_preload
-
-# Debian (arm64) tree installed with ddpkg
-case ":$PATH:" in *:"$PREFIX/debian/usr/bin":*) ;; *) export PATH="$PATH:$PREFIX/debian/usr/bin:$PREFIX/debian/usr/games:$PREFIX/debian/bin" ;; esac

@@ -91,10 +91,8 @@ static const char* absat(int pid, int dirfd, const char* rel, char* out) {
   ssize_t n = readlink(lp, base, sizeof base - 1); if (n <= 0) return NULL; base[n] = 0;
   snprintf(out, PATH_MAX, "%s/%s", base, rel); return out;
 }
-static int handle_write_i(int fd, struct seccomp_notif* rq);
-static int handle_write(int fd, struct seccomp_notif* rq) { fhs_create = 1; int r = handle_write_i(fd, rq); fhs_create = 0; return r; }
-static int handle_write_i(int fd, struct seccomp_notif* rq) {
-  int pid = rq->pid; int nr = rq->data.nr; const uint64_t* a = rq->data.args; char o1[PATH_MAX], m1[PATH_MAX], o2[PATH_MAX], m2[PATH_MAX]; long res = 0;
+static int handle_write(int fd, struct seccomp_notif* rq) {
+  int pid = rq->pid; int nr = rq->data.nr; const __u64* a = rq->data.args; char o1[PATH_MAX], m1[PATH_MAX], o2[PATH_MAX], m2[PATH_MAX]; long res = 0;
   if (nr == __NR_mkdirat || nr == __NR_unlinkat || nr == __NR_fchmodat || nr == __NR_fchownat || nr == __NR_utimensat) {
     const char* m = mapat(pid, a[1], o1, m1); if (!m) return 0;
     if (nr == __NR_mkdirat) res = syscall(__NR_mkdirat, AT_FDCWD, m, (mode_t)a[2]);
@@ -121,11 +119,11 @@ static int handle_write_i(int fd, struct seccomp_notif* rq) {
 }
 // AF_UNIX bind/connect with FHS paths (e.g. /tmp/.X11-unix/X0): the socket belongs to the tracee, so operate on a duplicate via pidfd_getfd
 static int handle_sock(int fd, struct seccomp_notif* rq) {
-  const uint64_t* a = rq->data.args; socklen_t len = (socklen_t)a[2]; if (len < 3 || len > sizeof(struct sockaddr_un)) return 0;
+  const __u64* a = rq->data.args; socklen_t len = (socklen_t)a[2]; if (len < 3 || len > sizeof(struct sockaddr_un)) return 0;
   struct sockaddr_un sa; memset(&sa, 0, sizeof sa);
   if (rdmem(rq->pid, a[1], &sa, len) != (ssize_t)len || sa.sun_family != AF_UNIX || sa.sun_path[0] != '/') return 0;
   char orig[PATH_MAX], mp[PATH_MAX]; snprintf(orig, sizeof orig, "%.*s", (int)(len - offsetof(struct sockaddr_un, sun_path)), sa.sun_path);
-  fhs_create = (rq->data.nr == __NR_bind); const char* m = fmap(orig, mp); fhs_create = 0;
+  const char* m = fmap(orig, mp);
   if (m == orig || strlen(m) >= sizeof sa.sun_path) return 0;
   struct sockaddr_un na; memset(&na, 0, sizeof na); na.sun_family = AF_UNIX; strcpy(na.sun_path, m);
   socklen_t nl = offsetof(struct sockaddr_un, sun_path) + strlen(m) + 1;
@@ -136,15 +134,14 @@ static int handle_sock(int fd, struct seccomp_notif* rq) {
   reply(fd, rq, e ? 0 : res, e, 0); return 1;
 }
 static void handle(int fd, struct seccomp_notif* rq) {
-  int nr = rq->data.nr; const uint64_t* a = rq->data.args; int pi = (nr == __NR_openat || nr == __NR_newfstatat || nr == __NR_faccessat || nr == __NR_faccessat2 || nr == __NR_readlinkat || nr == __NR_statx) ? 1 : -1;
+  int nr = rq->data.nr; const __u64* a = rq->data.args; int pi = (nr == __NR_openat || nr == __NR_newfstatat || nr == __NR_faccessat || nr == __NR_faccessat2 || nr == __NR_readlinkat || nr == __NR_statx) ? 1 : -1;
   int pid = rq->pid;   // tracee memory is addressed by pid
   if (nr == __NR_bind || nr == __NR_connect) { if (!handle_sock(fd, rq)) reply(fd, rq, 0, 0, 1); return; }
   if (pi < 0) { if (!handle_write(fd, rq)) reply(fd, rq, 0, 0, 1); return; }
   char path[PATH_MAX], mp[PATH_MAX];
   if (rdstr(pid, a[pi], path, sizeof path) || path[0] != '/') { reply(fd, rq, 0, 0, 1); return; }
   if (nr == __NR_openat && fhs_acct_open(path, (int)a[2])) { reply(fd, rq, 0, 0, 1); return; }   // bionic's own account lookup
-  fhs_create = (nr == __NR_openat && ((int)a[2] & O_CREAT)) ? 1 : 0;
-  const char* m = fmap(path, mp); fhs_create = 0;
+  const char* m = fmap(path, mp);
   if (m == path) { reply(fd, rq, 0, 0, 1); return; }
   if (ioctl(fd, SECCOMP_IOCTL_NOTIF_ID_VALID, &rq->id) < 0) return;
   long res = 0; int e = 0;

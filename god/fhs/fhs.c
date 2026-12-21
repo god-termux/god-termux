@@ -17,12 +17,11 @@
 #include <dirent.h>
 #include <signal.h>
 
-#define LDSO GLIB "/lib/ld-linux-aarch64.so.1"
-#define SHIM_G GLIB "/shim/libfhs-glibc.so"
-#define SHIM_B GLIB "/shim/libfhs-bionic.so"
+#define LDSO ARCH_ROOT "/usr/lib/ld-linux-aarch64.so.1"
+#define SHIM_G FHS_DIR "/libfhs-glibc.so"
+#define SHIM_B FHS_DIR "/libfhs-bionic.so"
 extern char** environ;
 
-#define FHS_TLS __thread     // fhs_create is set around single lookups by adapters that run on any thread
 #define FHS_BIONIC_FAST      // fhsmap.h: path probes use the fast path too (both builds, despite the name)
 #include "fhs-fast.h"
 // Bionic's next execve is termux-exec when installed, otherwise libc.
@@ -156,11 +155,12 @@ static void fc_put(const struct stat* st, int kind) {
 static char** envexe(struct prep_mem* m, char** e, const char* real) {
   if (!e) return NULL;
   size_t n = 0; while (e[n]) n++;
-  char** r = prep_alloc(m, sizeof(char*) * (n + 2) + (real ? strlen(real) + 9 : 0));
+  char** r = prep_alloc(m, sizeof(char*) * (n + 3) + (real ? strlen(real) + 9 : 0));
   if (!r) return NULL;
   size_t k = 0;
-  for (size_t i = 0; i < n; i++) if (strncmp(e[i], "FHS_EXE=", 8)) r[k++] = e[i];
-  if (real) { char* v = (char*)(r + n + 2); stpcpy(stpcpy(v, "FHS_EXE="), real); r[k++] = v; }
+  for (size_t i = 0; i < n; i++) if (strncmp(e[i], "FHS_EXE=", 8) && strncmp(e[i], "FHS_ARCH=", 9)) r[k++] = e[i];
+  if (real) { char* v = (char*)(r + n + 3); stpcpy(stpcpy(v, "FHS_EXE="), real); r[k++] = v; }
+  r[k++] = "FHS_ARCH=1";
   r[k] = NULL; return r;
 }
 // returns 0 ok (outputs filled) or -1/errno
@@ -172,6 +172,11 @@ static int prepare(struct prep_mem* mem, const char* path, char* const argv[], c
     mem->chain = !system;
     *oe = envcopy(mem, envp, "", system, !system);
     return *oe ? 0 : -1;
+  }
+  // Bionic posix_spawn may call our execve again with the prepared loader.
+  // Its static ELF header must not switch LD_PRELOAD back to the Bionic shim.
+  if (path && !strcmp(path, LDSO) && envexact(envp, "LD_PRELOAD=" SHIM_G)) {
+    *op = path; *oa = (char**)argv; *oe = (char**)envp; return 0;
   }
   char* buf = mem->path;
   char** av = (char**)argv; int depth = 0;
@@ -222,24 +227,23 @@ static int prepare(struct prep_mem* mem, const char* path, char* const argv[], c
   act: {
       int ac = 0; while (av[ac]) ac++;
       if (kind == K_STD || kind == K_CUSTOM) {
-        if (kind == K_STD) {
-          if (FHS_SYS5(SYS_faccessat, AT_FDCWD, real, X_OK, 0, 0)) return -1;
-          char** nv = prep_alloc(mem, sizeof(char*) * (ac + 7)); if (!nv) return -1; int k = 0;
-          int arch = fhs_arch_mode();
-          nv[k++] = arch ? ARCH_ROOT "/usr/lib/ld-linux-aarch64.so.1" : LDSO;
-          nv[k++] = "--library-path";
-          nv[k++] = arch ? ARCH_ROOT "/usr/lib" :
-              GLIB "/god-lib:" GLIB "/lib:" DEB "/usr/lib/aarch64-linux-gnu:" DEB "/lib/aarch64-linux-gnu:" DEB "/usr/lib:" DEB "/lib";
-          nv[k++] = "--argv0"; nv[k++] = ac ? av[0] : (char*)real; nv[k++] = (char*)real;
-          for (int i = 1; i < ac; i++) nv[k++] = av[i]; nv[k] = 0;
-          *op = nv[0]; *oa = nv;
-        } else { *op = real; *oa = av; }
-        *oe = envexe(mem, envcopy(mem, envp, SHIM_G, envhas(envp, "FHS_KEEP_LDLP=") ? 0 : 1, 0), kind == K_STD ? real : 0); return *oe ? 0 : -1;   // FHS_KEEP_LDLP=1: the program needs its own LD_LIBRARY_PATH (e.g. chromen)
+        // Both standard and prefix-specific Linux interpreters use the same
+        // pacman-managed loader/libc pair. Never load host libraries into it.
+        if (FHS_SYS5(SYS_faccessat, AT_FDCWD, real, X_OK, 0, 0)) return -1;
+        char** nv = prep_alloc(mem, sizeof(char*) * (ac + 8)); if (!nv) return -1; int k = 0;
+        nv[k++] = LDSO; nv[k++] = "--library-path"; nv[k++] = ARCH_ROOT "/usr/lib";
+        nv[k++] = "--argv0"; nv[k++] = ac ? av[0] : (char*)real;
+        nv[k++] = (char*)real;
+        for (int i = 1; i < ac; i++) nv[k++] = av[i];
+        nv[k] = 0;
+        *op = LDSO; *oa = nv;
+        *oe = envexe(mem, envcopy(mem, envp, SHIM_G, !envexact(envp, "FHS_KEEP_LDLP=1"), 0), real);
+        return *oe ? 0 : -1;
       }
-      if (kind == K_STATIC && !envhas(envp, "FHS_SUP=") && !envhas(envp, "FHS_STATIC=0") && rexists(GLIB "/shim/fhs-run")) {
+      if (kind == K_STATIC && !envhas(envp, "FHS_SUP=") && !envhas(envp, "FHS_STATIC=0") && rexists(FHS_DIR "/fhs-run")) {
         char** nv = prep_alloc(mem, sizeof(char*) * (ac + 3)); if (!nv) return -1; int k = 0;
-        nv[k++] = GLIB "/shim/fhs-run"; nv[k++] = (char*)real; for (int i = 1; i < ac; i++) nv[k++] = av[i]; nv[k] = 0;
-        *op = GLIB "/shim/fhs-run"; *oa = nv; *oe = (char**)envp; return 0;
+        nv[k++] = FHS_DIR "/fhs-run"; nv[k++] = (char*)real; for (int i = 1; i < ac; i++) nv[k++] = av[i]; nv[k] = 0;
+        *op = FHS_DIR "/fhs-run"; *oa = nv; *oe = (char**)envp; return 0;
       }
       // bionic (or unsupervised static) target: make sure no glibc shim is inherited
       // Also do NOT inject libfhs into Android /system or /apex binaries
@@ -349,16 +353,16 @@ int system(const char* cmd) {
 #define OMODE(fl, m) ((((fl) & O_CREAT) || ((fl) & O_TMPFILE) == O_TMPFILE) ? (m) : 0)
 
 int open(const char* p, int fl, ...) { va_list ap; va_start(ap, fl); mode_t m = va_arg(ap, mode_t); va_end(ap);
-  static int (*r)(const char*, int, ...); if (!r) r = dlsym(RTLD_NEXT, "open"); P(p); if (fl & O_CREAT) fhs_cache_clear();
+  static int (*r)(const char*, int, ...); if (!r) r = dlsym(RTLD_NEXT, "open"); P(p);
   if (FAST) return FHS_TAGGED(SYS_openat, AT_FDCWD, p, fl, OMODE(fl, m), 0); return r(p, fl, m); }
 int open64(const char* p, int fl, ...) { va_list ap; va_start(ap, fl); mode_t m = va_arg(ap, mode_t); va_end(ap);
-  static int (*r)(const char*, int, ...); if (!r) r = dlsym(RTLD_NEXT, "open64"); P(p); if (fl & O_CREAT) fhs_cache_clear();
+  static int (*r)(const char*, int, ...); if (!r) r = dlsym(RTLD_NEXT, "open64"); P(p);
   if (FAST) return FHS_TAGGED(SYS_openat, AT_FDCWD, p, fl, OMODE(fl, m), 0); return r(p, fl, m); }
 int openat(int d, const char* p, int fl, ...) { va_list ap; va_start(ap, fl); mode_t m = va_arg(ap, mode_t); va_end(ap);
-  static int (*r)(int, const char*, int, ...); if (!r) r = dlsym(RTLD_NEXT, "openat"); P(p); if (fl & O_CREAT) fhs_cache_clear();
+  static int (*r)(int, const char*, int, ...); if (!r) r = dlsym(RTLD_NEXT, "openat"); P(p);
   if (FAST) return FHS_TAGGED(SYS_openat, d, p, fl, OMODE(fl, m), 0); return r(d, p, fl, m); }
 int openat64(int d, const char* p, int fl, ...) { va_list ap; va_start(ap, fl); mode_t m = va_arg(ap, mode_t); va_end(ap);
-  static int (*r)(int, const char*, int, ...); if (!r) r = dlsym(RTLD_NEXT, "openat64"); P(p); if (fl & O_CREAT) fhs_cache_clear();
+  static int (*r)(int, const char*, int, ...); if (!r) r = dlsym(RTLD_NEXT, "openat64"); P(p);
   if (FAST) return FHS_TAGGED(SYS_openat, d, p, fl, OMODE(fl, m), 0); return r(d, p, fl, m); }
 FILE* fopen(const char* p, const char* m) { static FILE* (*r)(const char*, const char*); if (!r) r = dlsym(RTLD_NEXT, "fopen"); P(p); return r(p, m); }
 FILE* fopen64(const char* p, const char* m) { static FILE* (*r)(const char*, const char*); if (!r) r = dlsym(RTLD_NEXT, "fopen64"); P(p); return r(p, m); }
@@ -398,7 +402,7 @@ int pclose(FILE* f) {
   fclose(f); if (pid < 0) return -1; int st; while (waitpid(pid, &st, 0) < 0 && errno == EINTR); return st;
 }
 
-// legacy glibc (<2.33) stat wrappers and _FORTIFY variants used by Debian binaries
+// legacy glibc (<2.33) stat wrappers and _FORTIFY variants used by older binaries
 int __xstat(int v, const char* p, struct stat* s) { P(p); return FHS_SYS5(SYS_newfstatat, AT_FDCWD, p, s, 0, 0); }
 int __xstat64(int v, const char* p, struct stat64* s) { P(p); return FHS_SYS5(SYS_newfstatat, AT_FDCWD, p, s, 0, 0); }
 int __lxstat(int v, const char* p, struct stat* s) { P(p); return FHS_SYS5(SYS_newfstatat, AT_FDCWD, p, s, AT_SYMLINK_NOFOLLOW, 0); }
@@ -413,9 +417,9 @@ ssize_t __readlink_chk(const char* p, char* b, size_t n, size_t bl) { return rea
 ssize_t __readlinkat_chk(int d, const char* p, char* b, size_t n, size_t bl) { return readlinkat(d, p, b, n); }
 DIR* opendir(const char* p) { static DIR* (*r)(const char*); if (!r) r = dlsym(RTLD_NEXT, "opendir"); P(p); return r(p); }
 int chdir(const char* p) { static int (*r)(const char*); if (!r) r = dlsym(RTLD_NEXT, "chdir"); P(p); return r(p); }
-int mkdir(const char* p, mode_t m) { static int (*r)(const char*, mode_t); if (!r) r = dlsym(RTLD_NEXT, "mkdir"); P(p); fhs_cache_clear(); if (FAST) return FHS_TAGGED(SYS_mkdirat, AT_FDCWD, p, m, 0, 0); return r(p, m); }
-int unlink(const char* p) { static int (*r)(const char*); if (!r) r = dlsym(RTLD_NEXT, "unlink"); P(p); fhs_cache_clear(); if (FAST) return FHS_TAGGED(SYS_unlinkat, AT_FDCWD, p, 0, 0, 0); return r(p); }
-int rmdir(const char* p) { static int (*r)(const char*); if (!r) r = dlsym(RTLD_NEXT, "rmdir"); P(p); fhs_cache_clear(); if (FAST) return FHS_TAGGED(SYS_unlinkat, AT_FDCWD, p, AT_REMOVEDIR, 0, 0); return r(p); }
+int mkdir(const char* p, mode_t m) { static int (*r)(const char*, mode_t); if (!r) r = dlsym(RTLD_NEXT, "mkdir"); P(p); if (FAST) return FHS_TAGGED(SYS_mkdirat, AT_FDCWD, p, m, 0, 0); return r(p, m); }
+int unlink(const char* p) { static int (*r)(const char*); if (!r) r = dlsym(RTLD_NEXT, "unlink"); P(p); if (FAST) return FHS_TAGGED(SYS_unlinkat, AT_FDCWD, p, 0, 0, 0); return r(p); }
+int rmdir(const char* p) { static int (*r)(const char*); if (!r) r = dlsym(RTLD_NEXT, "rmdir"); P(p); if (FAST) return FHS_TAGGED(SYS_unlinkat, AT_FDCWD, p, AT_REMOVEDIR, 0, 0); return r(p); }
 void* dlopen(const char* p, int fl) { static void* (*r)(const char*, int); if (!r) r = dlsym(RTLD_NEXT, "dlopen"); if (!p) return r(p, fl); P(p); return r(p, fl); }
 
 // ---- SIGSYS -> ENOSYS. Android's app seccomp filter answers syscalls it does not allow (openat2 = 437 for Electron/Node, maybe others) with
@@ -448,12 +452,11 @@ sighandler_t signal(int sig, sighandler_t h) {
 #endif
 
 #ifndef GLIBC_BUILD
-// Debian mode (dpkg maintainer scripts run by Termux's bionic sh): the fhs-run supervisor translates the paths of open/stat/... but cannot change
-// another process's working directory, so chdir is mapped here. Only with FHS_DEBIAN set; ordinary Termux processes are left alone.
+// The supervisor cannot change another process's working directory.
 int chdir(const char* p) {
   static int (*r)(const char*);
   if (!r) r = dlsym(RTLD_NEXT, "chdir");
-  if (p && p[0] == '/' && (getenv("FHS_DEBIAN") || fhs_arch_mode())) { char b[PATH_MAX]; const char* m = fmap(p, b); return r(m); }
+  if (p && p[0] == '/' && fhs_arch_mode()) { char b[PATH_MAX]; const char* m = fmap(p, b); return r(m); }
   return r(p);
 }
 #endif

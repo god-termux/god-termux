@@ -21,16 +21,10 @@ __attribute__((constructor)) static void fast_resolve(void) {
 #define REAL(type, name) ((type)(real_##name ? real_##name : (real_##name = dlsym(RTLD_NEXT, #name))))
 #define TAGGED FHS_TAGGED
 
-// create != 0: the lookup of a creating/modifying call, exactly where the supervisor sets fhs_create
-static const char* fast_map(const char* p, char* b, int create) {
-  if (!create) return fmap(p, b);
-  fhs_create = 1; p = fmap(p, b); fhs_create = 0; return p;
-}
 static int fast_open(int d, const char* p, int flags, mode_t mode) {
   char b[PATH_MAX];
-  if (!(p && p[0] == '/' && fhs_acct_open(p, flags))) p = fast_map(p, b, flags & O_CREAT);
+  if (!(p && p[0] == '/' && fhs_acct_open(p, flags))) p = fmap(p, b);
   int fd = TAGGED(SYS_openat, d, p, flags, mode, 0);
-  if (flags & O_CREAT) fhs_cache_clear();
   return fd;
 }
 #define OPEN_ADAPTER(name, decl, call, dir) \
@@ -75,22 +69,21 @@ ssize_t readlinkat(int d, const char* p, char* out, size_t size) {
 }
 ssize_t readlink(const char* p, char* out, size_t size) { return readlinkat(AT_FDCWD, p, out, size); }
 
-// ---- creating and modifying calls: "create" lookups, like handle_write() in the supervisor. The lookup cache of this process
-// is dropped afterwards, because the call may have changed which tree a name is found in.
+// ---- creating and modifying calls
 int mkdirat(int d, const char* p, mode_t mode) {
-  if (fhs_fast_active()) { char b[PATH_MAX]; p = fast_map(p, b, 1); int r = TAGGED(SYS_mkdirat, d, p, mode, 0, 0); fhs_cache_clear(); return r; }
+  if (fhs_fast_active()) { char b[PATH_MAX]; p = fmap(p, b); int r = TAGGED(SYS_mkdirat, d, p, mode, 0, 0); return r; }
   return REAL(int (*)(int, const char*, mode_t), mkdirat)(d, p, mode);
 }
 int mkdir(const char* p, mode_t mode) { return mkdirat(AT_FDCWD, p, mode); }
 int unlinkat(int d, const char* p, int flags) {
-  if (fhs_fast_active()) { char b[PATH_MAX]; p = fast_map(p, b, 1); int r = TAGGED(SYS_unlinkat, d, p, flags, 0, 0); fhs_cache_clear(); return r; }
+  if (fhs_fast_active()) { char b[PATH_MAX]; p = fmap(p, b); int r = TAGGED(SYS_unlinkat, d, p, flags, 0, 0); return r; }
   return REAL(int (*)(int, const char*, int), unlinkat)(d, p, flags);
 }
 int unlink(const char* p) { return unlinkat(AT_FDCWD, p, 0); }
 int rmdir(const char* p) { return unlinkat(AT_FDCWD, p, AT_REMOVEDIR); }
 static int fast_rename(int od, const char* o, int nd, const char* n, unsigned flags) {
-  char b1[PATH_MAX], b2[PATH_MAX]; o = fast_map(o, b1, 1); n = fast_map(n, b2, 1);
-  int r = TAGGED(SYS_renameat2, od, o, nd, n, flags); fhs_cache_clear(); return r;
+  char b1[PATH_MAX], b2[PATH_MAX]; o = fmap(o, b1); n = fmap(n, b2);
+  int r = TAGGED(SYS_renameat2, od, o, nd, n, flags); return r;
 }
 int rename(const char* o, const char* n) {
   if (fhs_fast_active()) return fast_rename(AT_FDCWD, o, AT_FDCWD, n, 0);
@@ -107,7 +100,7 @@ int renameat2(int od, const char* o, int nd, const char* n, unsigned flags) {
   return real(od, o, nd, n, flags);
 }
 static int fast_symlink(const char* target, int nd, const char* n) {
-  char b[PATH_MAX]; n = fast_map(n, b, 1); int r = TAGGED(SYS_symlinkat, target, nd, n, 0, 0); fhs_cache_clear(); return r;
+  char b[PATH_MAX]; n = fmap(n, b); int r = TAGGED(SYS_symlinkat, target, nd, n, 0, 0); return r;
 }
 int symlink(const char* target, const char* n) {
   if (fhs_fast_active()) return fast_symlink(target, AT_FDCWD, n);
@@ -118,8 +111,8 @@ int symlinkat(const char* target, int nd, const char* n) {
   return REAL(int (*)(const char*, int, const char*), symlinkat)(target, nd, n);
 }
 static int fast_link(int od, const char* o, int nd, const char* n, int flags) {
-  char b1[PATH_MAX], b2[PATH_MAX]; o = fast_map(o, b1, 1); n = fast_map(n, b2, 1);
-  int r = TAGGED(SYS_linkat, od, o, nd, n, flags); fhs_cache_clear(); return r;
+  char b1[PATH_MAX], b2[PATH_MAX]; o = fmap(o, b1); n = fmap(n, b2);
+  int r = TAGGED(SYS_linkat, od, o, nd, n, flags); return r;
 }
 int link(const char* o, const char* n) {
   if (fhs_fast_active()) return fast_link(AT_FDCWD, o, AT_FDCWD, n, 0);
@@ -129,7 +122,7 @@ int linkat(int od, const char* o, int nd, const char* n, int flags) {
   if (fhs_fast_active()) return fast_link(od, o, nd, n, flags);
   return REAL(int (*)(int, const char*, int, const char*, int), linkat)(od, o, nd, n, flags);
 }
-static int fast_chmod(int d, const char* p, mode_t mode) { char b[PATH_MAX]; p = fast_map(p, b, 1); return TAGGED(SYS_fchmodat, d, p, mode, 0, 0); }
+static int fast_chmod(int d, const char* p, mode_t mode) { char b[PATH_MAX]; p = fmap(p, b); return TAGGED(SYS_fchmodat, d, p, mode, 0, 0); }
 int chmod(const char* p, mode_t mode) {
   if (fhs_fast_active()) return fast_chmod(AT_FDCWD, p, mode);
   return REAL(int (*)(const char*, mode_t), chmod)(p, mode);
@@ -138,7 +131,7 @@ int fchmodat(int d, const char* p, mode_t mode, int flags) {
   if (fhs_fast_active() && !flags) return fast_chmod(d, p, mode);   // AT_SYMLINK_NOFOLLOW is emulated inside libc
   return REAL(int (*)(int, const char*, mode_t, int), fchmodat)(d, p, mode, flags);
 }
-static int fast_chown(int d, const char* p, uid_t u, gid_t g, int flags) { char b[PATH_MAX]; p = fast_map(p, b, 1); return TAGGED(SYS_fchownat, d, p, u, g, flags); }
+static int fast_chown(int d, const char* p, uid_t u, gid_t g, int flags) { char b[PATH_MAX]; p = fmap(p, b); return TAGGED(SYS_fchownat, d, p, u, g, flags); }
 int chown(const char* p, uid_t u, gid_t g) {
   if (fhs_fast_active()) return fast_chown(AT_FDCWD, p, u, g, 0);
   return REAL(int (*)(const char*, uid_t, gid_t), chown)(p, u, g);
@@ -152,7 +145,7 @@ int fchownat(int d, const char* p, uid_t u, gid_t g, int flags) {
   return REAL(int (*)(int, const char*, uid_t, gid_t, int), fchownat)(d, p, u, g, flags);
 }
 int utimensat(int d, const char* p, const struct timespec ts[2], int flags) {
-  if (fhs_fast_active() && p) { char b[PATH_MAX]; p = fast_map(p, b, 1); return TAGGED(SYS_utimensat, d, p, ts, flags, 0); }   // p == NULL: futimens()
+  if (fhs_fast_active() && p) { char b[PATH_MAX]; p = fmap(p, b); return TAGGED(SYS_utimensat, d, p, ts, flags, 0); }   // p == NULL: futimens()
   return REAL(int (*)(int, const char*, const struct timespec[2], int), utimensat)(d, p, ts, flags);
 }
 int utimes(const char* p, const struct timeval tv[2]) {
@@ -161,7 +154,7 @@ int utimes(const char* p, const struct timeval tv[2]) {
     if (tv) for (int i = 0; i < 2; i++) {
       if (tv[i].tv_usec < 0 || tv[i].tv_usec >= 1000000) { errno = EINVAL; return -1; }   // as libc does
       ts[i].tv_sec = tv[i].tv_sec; ts[i].tv_nsec = tv[i].tv_usec * 1000; }
-    char b[PATH_MAX]; p = fast_map(p, b, 1); return TAGGED(SYS_utimensat, AT_FDCWD, p, tv ? ts : NULL, 0, 0);
+    char b[PATH_MAX]; p = fmap(p, b); return TAGGED(SYS_utimensat, AT_FDCWD, p, tv ? ts : NULL, 0, 0);
   }
   return REAL(int (*)(const char*, const struct timeval[2]), utimes)(p, tv);
 }

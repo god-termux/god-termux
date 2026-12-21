@@ -11,6 +11,7 @@
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
@@ -27,6 +28,21 @@ static void on_sigsys(int sig, siginfo_t* si, void* uc) {
   c->uc_mcontext.regs[0] = (uint64_t)(-ENOSYS);   // результат syscall: -ENOSYS, выполнение продолжается после svc
 }
 static void app_crash_handler(int sig){ const char m[]="  APP-обработчик SIGSYS вызван (как Crashpad)\n"; if(write(1,m,sizeof m-1)<0){} _exit(99); }
+// If the host permits openat2, exercise the installed handler with the
+// same siginfo and arm64 register layout a seccomp trap would deliver.
+static int replay(void) {
+  struct sigaction sa = {0};
+  if (sigaction(SIGSYS, NULL, &sa)) return 2;
+  if (sa.sa_handler == SIG_DFL) { puts("SIGSYS default"); fflush(stdout); return 0; }
+  if (!(sa.sa_flags & SA_SIGINFO) || sa.sa_handler == SIG_IGN) return 3;
+  siginfo_t info = {0};
+  ucontext_t ctx = {0};
+  info.si_code = 1; // SYS_SECCOMP
+  info.si_syscall = __NR_openat2;
+  ctx.uc_mcontext.regs[0] = AT_FDCWD;
+  sa.sa_sigaction(SIGSYS, &info, &ctx);
+  return -(int)ctx.uc_mcontext.regs[0];
+}
 static int child(const char* mode) {
   if (!strcmp(mode, "crash")) { struct sigaction a; memset(&a,0,sizeof a); a.sa_handler=app_crash_handler; sigaction(SIGSYS,&a,0); signal(SIGSYS, app_crash_handler); }
   if (!strcmp(mode, "handler")) {
@@ -34,7 +50,15 @@ static int child(const char* mode) {
     sigemptyset(&sa.sa_mask); if (sigaction(SIGSYS, &sa, 0)) { perror("sigaction"); return 2; }
   }
   struct how h = {O_RDONLY, 0, 0};
-  long r = syscall(__NR_openat2, AT_FDCWD, "/proc/self/exe", &h, sizeof h);
+  long r;
+  if (getenv("FHS_TEST_REPLAY")) {
+    int result = replay();
+    if (result != ENOSYS) return result;
+    r = -1;
+    errno = result;
+  } else {
+    r = syscall(__NR_openat2, AT_FDCWD, "/proc/self/exe", &h, sizeof h);
+  }
   printf("  openat2 -> %ld errno=%d (%s) handler_hits=%d\n", r, r < 0 ? errno : 0, r < 0 ? strerror(errno) : "ok", hits);
   fflush(stdout);
   // после ENOSYS приложение должно суметь продолжить обычным openat

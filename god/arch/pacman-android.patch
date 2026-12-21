@@ -47,7 +47,36 @@
 +	archive_entry_set_perm(entry, archive_entry_perm(entry) & ~(S_ISUID | S_ISGID));
 --- a/lib/libalpm/util.c
 +++ b/lib/libalpm/util.c
-@@ -677,7 +677,4 @@
+@@ -33,0 +34 @@
++#include <sys/syscall.h>
+@@ -616,0 +618,25 @@
++	/* Prepare the Bionic launcher before fork. The child must never run
++	 * allocator, loader or GPGME teardown with locks inherited from pacman.
++	 * The parent already enters handle->root before creating the child. */
++	const char *prefix = getenv("PREFIX");
++	char shell[PATH_MAX], preload[PATH_MAX], prefix_env[PATH_MAX], home[PATH_MAX];
++	size_t argc = 0;
++	while(argv[argc]) ++argc;
++	if(!argc || !prefix || prefix[0] != '/'
++			|| snprintf(shell, PATH_MAX, "%s/bin/sh", prefix) >= PATH_MAX
++			|| snprintf(preload, PATH_MAX, "LD_PRELOAD=%s/libexec/god-fhs/libfhs-bionic.so", prefix) >= PATH_MAX
++			|| snprintf(prefix_env, PATH_MAX, "PREFIX=%s", prefix) >= PATH_MAX
++			|| snprintf(home, PATH_MAX, "HOME=%s", getenv("HOME") ? getenv("HOME") : "/") >= PATH_MAX) {
++		return 1;
++	}
++	char *guest_env[] = { prefix_env, home, preload, "PATH=/usr/bin:/bin", "FHS_ARCH=1",
++		"SHLVL=1", "LANG=C.UTF-8", "TMPDIR=/tmp", NULL };
++	char **guest = calloc(argc + 5, sizeof(*guest));
++	if(!guest) return 1;
++	guest[0] = "sh";
++	guest[1] = "-c";
++	guest[2] = "exec \"$@\"";
++	guest[3] = "sh";
++	guest[4] = (char *)cmd;
++	memcpy(guest + 5, argv + 1, (argc - 1) * sizeof(*guest));
++
+@@ -676,19 +701,0 @@
+-		/* use fprintf instead of _alpm_log to send output through the parent */
 -		/* don't chroot() to "/": this allows running with less caps when the
 -		 * caller puts us in the right root */
 -		if(strcmp(handle->root, "/") != 0 && chroot(handle->root) != 0) {
@@ -55,13 +84,30 @@
 -			exit(1);
 -		}
 -		if(chdir("/") != 0) {
-+		/* Android has no chroot here. Enter the guest in this child only.
-+		 * The FHS shim resolves both the command and its absolute paths. */
-+		if(chdir(handle->root) != 0 || setenv("FHS_ARCH", "1", 1) != 0
-+				|| setenv("PATH", "/usr/bin:/bin", 1) != 0) {
-@@ -706 +703 @@
+-			fprintf(stderr, _("could not change directory to %s (%s)\n"),
+-					"/", strerror(errno));
+-			exit(1);
+-		}
+-		/* bash assumes it's being run under rsh/ssh if stdin is a socket and
+-		 * sources ~/.bashrc if it thinks it's the top-level shell.
+-		 * set SHLVL before running to indicate that it's a child shell and
+-		 * disable this behavior */
+-		setenv("SHLVL", "1", 0);
+-		/* bash sources $BASH_ENV when run non-interactively */
+-		unsetenv("BASH_ENV");
+@@ -697,5 +704,2 @@
+-		_alpm_handle_free(handle);
+-		execv(cmd, argv);
+-		/* execv only returns if there was an error */
+-		fprintf(stderr, _("call to execv failed (%s)\n"), strerror(errno));
+-		exit(1);
++		syscall(SYS_execve, shell, guest, guest_env);
++		_exit(127);
+@@ -706 +710 @@
 -		char ibuf[LINE_MAX];
 +		char ibuf[PATH_MAX];
-@@ -1480 +1477 @@
+@@ -804,0 +809 @@
++	free(guest);
+@@ -1480 +1485 @@
 -#ifdef AT_SYMLINK_NOFOLLOW
 +#if defined(AT_SYMLINK_NOFOLLOW) && !defined(__ANDROID__)

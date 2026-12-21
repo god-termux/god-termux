@@ -4,6 +4,10 @@
 #include <string.h>
 #include <time.h>
 #include "fhsmap.h"
+#ifndef FHS_CN
+// Only the historical baseline has a path cache to invalidate.
+#define fhs_cache_clear() ((void)0)
+#endif
 static double seconds(void) {
   struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec * 1e-9;
 }
@@ -25,7 +29,7 @@ int main(void) {
       printf("%s %.9f\n", names[mode], seconds() - start);
     }
   }
-  // Misses: every call probes the filesystem. An existing name (first candidate) and names found in no tree.
+  // Force cache misses in the historical baseline. An existing name (first candidate) and names found in no tree.
   for (int mode = 0; mode < 2; mode++) for (int j = 0; j < 5; j++) {
     double start = seconds();
     for (int i = 0; i < 100000; i++) {

@@ -18,7 +18,7 @@ fi
 echo "sdk.dir=$SDK" > "$SRC/local.properties"
 
 # 2. build copy (the source tree stays untouched)
-rm -rf "$B"; mkdir -p "$B"; (cd "$SRC" && tar --exclude=.git -cf - .) | (cd "$B" && tar xf -); cd "$B"
+rm -rf "$B"; mkdir -p "$B"; (cd "$SRC" && tar --exclude=.git --exclude=./app/src/main/assets/god -cf - .) | (cd "$B" && tar xf -); cd "$B"
 python3 - <<'PY'
 import re
 def strip_block(s, head):
@@ -60,15 +60,18 @@ cp "$PREFIX/lib/libwayland-server.so" "$PREFIX/lib/libffi.so" "$PREFIX/lib/liban
 for f in libEGL_angle.so libGLESv2_angle.so; do [ -f /system/lib64/$f ] && cp /system/lib64/$f $J/ || true; done
 
 # 4. runtime assets: shim (bionic + glibc variants), supervisor, scripts, checksums
-A=app/src/main/assets/god; mkdir -p $A/glibc/shim $A/bin $A/etc/profile.d; F=god/fhs
-clang -shared -fPIC -O2 -o $A/glibc/shim/libfhs-bionic.so $F/fhs.c -ldl
-PATH=$PREFIX/glibc/bin:$PATH aarch64-linux-gnu-gcc -shared -fPIC -O2 -DGLIBC_BUILD -fuse-ld=bfd -o $A/glibc/shim/libfhs-glibc.so $F/fhs.c -ldl   # needs: pkg install glibc-repo glibc
-clang -O2 -o $A/glibc/shim/fhs-run $F/fhs-run.c
-clang -shared -fPIC -O2 -o $A/glibc/shim/libdapt-nolink.so god/runtime/nolink.c   # dapt: hard link -> copy fallback
-(cd $A/glibc/shim && sha256sum libfhs-bionic.so libfhs-glibc.so fhs-run libdapt-nolink.so > SHA256SUMS)
-# glibc libraries the PanVK glibc driver needs and Debian 13 lacks (real libSPIRV-Tools.so, libwayland-client >= 1.24): built once by god/tools/gpu/build-glibc-libs.sh into ~/god-libs
-if ls ${GOD_LIBS:-$HOME/god-libs}/lib* >/dev/null 2>&1; then mkdir -p $A/glibc/god-lib; cp -a ${GOD_LIBS:-$HOME/god-libs}/lib* $A/glibc/god-lib/; fi
-cp god/runtime/dapt god/runtime/gsh god/runtime/dsu god/runtime/dsu-tx-server.py god/runtime/wlrun god/runtime/wlbench god/runtime/xfce-wl $A/bin/; cp god/runtime/glibc-fhs.sh $A/etc/profile.d/
+A=app/src/main/assets/god; mkdir -p $A/libexec/god-fhs $A/bin $A/etc/profile.d; F=god/fhs
+clang -shared -fPIC -O2 -o $A/libexec/god-fhs/libfhs-bionic.so $F/fhs.c -ldl
+PATH=$PREFIX/glibc/bin:$PATH aarch64-linux-gnu-gcc -shared -fPIC -O2 -DGLIBC_BUILD -fuse-ld=bfd -o $A/libexec/god-fhs/libfhs-glibc.so $F/fhs.c -ldl   # needs: pkg install glibc-repo glibc
+clang -O2 -o $A/libexec/god-fhs/fhs-run $F/fhs-run.c
+clang -shared -fPIC -O2 -o $A/libexec/god-fhs/libfhs-nolink.so god/runtime/nolink.c   # pacman: hard link -> copy fallback
+(cd $A/libexec/god-fhs && sha256sum libfhs-bionic.so libfhs-glibc.so fhs-run libfhs-nolink.so > SHA256SUMS)
+python3 god/arch/build.py
+mkdir -p "$A/share/garch"
+cp app-rust/target/arch/garch-pacman "$A/libexec/"
+cp app-rust/target/arch/archlinuxarm.gpg god/arch/bashrc "$A/share/garch/"
+cp god/runtime/{garch,gsh,dsu,dsu-tx-server.py,wlrun,wlbench,xfce-wl} "$A/bin/"
+cp god/runtime/glibc-fhs.sh "$A/etc/profile.d/"
 
 # 5. Gradle (aapt2 from Termux; the SDK's x86 aapt2 cannot run here)
 chmod +x gradlew

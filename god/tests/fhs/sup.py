@@ -23,7 +23,7 @@ def source(name):
     return subprocess.check_output(['git', 'show', 'aac2c260:god/fhs/' + name], cwd=repo, text=True)
 
 
-env = {k: v for k, v in os.environ.items() if k not in ('LD_PRELOAD', 'FHS_TRACE', 'FHS_DEBIAN', 'FHS_SUP')}
+env = {k: v for k, v in os.environ.items() if k not in ('LD_PRELOAD', 'FHS_TRACE', 'FHS_ARCH', 'FHS_SUP')}
 results = {'before': {}, 'after': {}}
 with tempfile.TemporaryDirectory(prefix='fhs-sup-') as tmp:
     root = Path(tmp)

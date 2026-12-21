@@ -1,12 +1,11 @@
 package com.termux.mod;
 
 import android.app.Application;
-import android.system.Os;
 import android.util.Log;
 import java.io.*;
 import java.security.MessageDigest;
 
-/** Installs the god-termux runtime (glibc shim, dapt, gsh, profile.d hook) from APK assets into $PREFIX. Idempotent; runs once bootstrap exists. */
+/** Installs the god-termux runtime (glibc shim, garch, gsh, profile.d hook) from APK assets into $PREFIX. Idempotent; runs once bootstrap exists. */
 public final class GodRuntime {
     static final String TAG = "GodRuntime", ROOT = "god";
     private GodRuntime() {}
@@ -16,8 +15,7 @@ public final class GodRuntime {
         if (!new File(prefix, "bin").isDirectory()) return;      // bootstrap not extracted yet; called again at next start
         try {
             copyTree(app, ROOT, prefix);
-            File shim = new File(prefix, "glibc/shim");
-            link(new File(prefix, "bin/dapt-get"), "dapt"); link(new File(prefix, "bin/dapt-cache"), "dapt");
+            File shim = new File(prefix, "libexec/god-fhs");
             if (verifyShim(shim)) new File(shim, ".ok").createNewFile(); else new File(shim, ".ok").delete();
         } catch (Throwable t) { Log.e(TAG, "init failed", t); }
     }
@@ -36,7 +34,6 @@ public final class GodRuntime {
         }
     }
 
-    static void link(File l, String target) { try { if (!l.exists()) Os.symlink(target, l.getPath()); } catch (Throwable ignored) {} }
 
     static boolean verifyShim(File dir) {
         File sums = new File(dir, "SHA256SUMS"); if (!sums.exists()) return false;

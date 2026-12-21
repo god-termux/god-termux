@@ -1,17 +1,17 @@
 #!/data/data/com.termux/files/usr/bin/bash
-# wlchromium [URL...]  - Debian's Chromium (dapt install --no-install-recommends chromium) as a Wayland client of the god-termux compositor:
+# wlchromium [URL...]  - Arch Chromium as a Wayland client of the god-termux compositor:
 # no nested labwc and no XWayland (two CPU copies of the screen less than Chromium inside xfce-wl). No XFCE panel/window management.
 # Software rendering (a client of this compositor has only wl_shm buffers). Own profile: ~/.config/god-chromium.
 # Extra flags: WLCHROMIUM_FLAGS="--force-device-scale-factor=1.5 ...". Log: $PREFIX/tmp/wlchromium.log (when started in the background)
-P=${PREFIX:-/data/data/com.termux/files/usr}; D=$P/debian; F=$P/glibc/shim/fhs-run
-[ -x "$D/usr/bin/chromium" ] || { echo "wlchromium: Debian chromium missing. Run: dapt update && dapt install -y --no-install-recommends chromium" >&2; exit 1; }
+P=${PREFIX:-/data/data/com.termux/files/usr}; D=$P/arch; F=$P/libexec/god-fhs/fhs-run
+[ -x "$D/usr/bin/chromium" ] || { echo "wlchromium: Arch chromium missing. Run: garch install chromium dbus" >&2; exit 1; }
 WAYLAND_DISPLAY=wayland-0 XDG_RUNTIME_DIR=$P/tmp wlrun --open || exit 1
 # WLCHROMIUM_DISPLAY=wayland-1 runs it inside the nested labwc (xfce-wl) instead, for comparisons
-export XDG_RUNTIME_DIR=$P/tmp WAYLAND_DISPLAY=${WLCHROMIUM_DISPLAY:-wayland-0} FHS_DEBIAN=1 XDG_DATA_DIRS=/usr/share XDG_CONFIG_DIRS=/etc/xdg NO_AT_BRIDGE=1
+export XDG_RUNTIME_DIR=$P/tmp WAYLAND_DISPLAY=${WLCHROMIUM_DISPLAY:-wayland-0} FHS_ARCH=1 PATH="$P/arch/usr/bin:$PATH" XDG_DATA_DIRS=/usr/share XDG_CONFIG_DIRS=/etc/xdg NO_AT_BRIDGE=1
 export XDG_CONFIG_HOME=$HOME/.config/god-chromium XDG_CACHE_HOME=$HOME/.cache/god-chromium
 mkdir -p "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME"
 # WLCHROMIUM_GPU=panvk: render on the GPU through ANGLE -> Vulkan -> the open PanVK driver (glibc build of zenithblue-oss/panvk-kbase-android in ~/gpu-drivers,
-# needs $PREFIX/glibc/god-lib); anything else: software rendering. WLCHROMIUM_ICD overrides the ICD file.
+# needs the driver dependencies in Arch); anything else: software rendering. WLCHROMIUM_ICD overrides the ICD file.
 GPU_FLAGS="--disable-gpu"
 if [ "${WLCHROMIUM_GPU:-}" = panvk ]; then
   export VK_ICD_FILENAMES=${WLCHROMIUM_ICD:-$HOME/gpu-drivers/zenith/icd-glibc.json}

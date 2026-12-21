@@ -14,7 +14,7 @@ failures = []
 
 with tempfile.TemporaryDirectory(prefix='fhs-exec-', dir=prefix.parent.parent / 'cache') as tmp:
     root = Path(tmp)
-    shim = root / 'glibc/shim/libfhs-bionic.so'
+    shim = root / 'libexec/god-fhs/libfhs-bionic.so'
     probe = root / 'bin/probe'
     shim.parent.mkdir(parents=True)
     probe.parent.mkdir()
@@ -94,9 +94,14 @@ with tempfile.TemporaryDirectory(prefix='fhs-exec-', dir=prefix.parent.parent / 
     gcc = prefix / 'glibc/bin/aarch64-linux-gnu-gcc'
     if gcc.exists():
         genv = dict(os.environ, PATH=str(gcc.parent)+':'+os.environ['PATH'])
-        glib = root / 'glibc'
-        (glib / 'lib').symlink_to(prefix / 'glibc/lib')
-        lib = glib / 'shim/libfhs-glibc.so'
+        arch_lib = root / 'arch/usr/lib'
+        arch_lib.mkdir(parents=True)
+        # Offline tests use a copy of the compiler sysroot. A signed Arch
+        # extraction can be supplied to verify the distribution's actual pair.
+        source = Path(os.environ.get('GODTTY_TEST_ARCH_LIB', prefix / 'glibc/lib'))
+        for name in ('ld-linux-aarch64.so.1', 'libc.so.6'):
+            shutil.copy(source / name, arch_lib / name)
+        lib = shim.parent / 'libfhs-glibc.so'
         gprobe = root / 'bin/glibc-probe'
         subprocess.run([gcc, '-O2', '-fuse-ld=bfd', '-DGLIBC_BUILD', '-shared', '-fPIC',
                         f'-DPFX="{root}"', repo / 'god/fhs/fhs.c', '-ldl', '-o', lib], env=genv, check=True)
@@ -106,6 +111,15 @@ with tempfile.TemporaryDirectory(prefix='fhs-exec-', dir=prefix.parent.parent / 
         check('glibc back to Bionic', 'exec', gprobe, preload+'||', RETURN_TO=str(probe))
         check('glibc does not add an absent termux-exec', 'exec', gprobe, f'{shim}||',
               RETURN_TO=str(probe), LD_PRELOAD=str(shim))
+        check('direct Linux ELF uses the Arch loader and libc', 'exec', gprobe, '1|1|1',
+              SHOW_ARCH_LIBC='1', CHILD_LIBS=str(prefix / 'glibc/lib'))
+        check('Arch spawn uses the same pair', 'spawn', gprobe, '1|1|1', FHS_ARCH='1', SHOW_ARCH_LIBC='1')
+        # Stale libraries from a previous installation must never take over.
+        (root / 'glibc').mkdir()
+        (root / 'glibc/lib').symlink_to(prefix / 'glibc/lib')
+        (arch_lib / 'ld-linux-aarch64.so.1').rename(arch_lib / 'loader.off')
+        check('no fallback to old glibc', 'exec', gprobe, code=errno.ENOENT)
+        (arch_lib / 'loader.off').rename(arch_lib / 'ld-linux-aarch64.so.1')
         gprobe.chmod(0o600)
         check('glibc executable permission', 'exec', gprobe, code=errno.EACCES)
     if failures:

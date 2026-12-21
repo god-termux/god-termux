@@ -13,6 +13,7 @@ repo = Path(__file__).resolve().parents[3]
 prefix = os.environ['PREFIX']
 genv = dict(os.environ, PATH=prefix + '/glibc/bin:' + os.environ['PATH'])
 genv.pop('LD_PRELOAD', None)
+genv.pop('FHS_TEST_REPLAY', None)
 gcc = 'aarch64-linux-gnu-gcc'
 
 
@@ -38,7 +39,14 @@ with tempfile.TemporaryDirectory(prefix='fhs-sigsys-', dir=prefix + '/tmp') as t
                    check=True, env=genv)
 
     out = run(None, 'raw')
-    check('без шима openat2 убивает процесс сигналом 31', 'убит сигналом 31' in out, out)
+    trapped = 'убит сигналом 31' in out
+    if not trapped:
+        check('хост разрешает openat2', 'errno=0 (ok)' in out and 'код 0' in out, out)
+        print('Нет системного SIGSYS для openat2, проверяем обработчик с тестовым контекстом ARM64')
+        genv['FHS_TEST_REPLAY'] = '1'
+        check('без шима действует SIG_DFL', 'SIGSYS default' in run(None, 'raw'), out)
+    else:
+        print('ok   без шима openat2 убивает процесс сигналом 31')
 
     out = run(lib, 'raw', FHS_SIGSYS_LOG=1)
     check('с шимом openat2 -> ENOSYS (38)', 'errno=38' in out and 'завершился сам, код 0' in out, out)
@@ -46,9 +54,10 @@ with tempfile.TemporaryDirectory(prefix='fhs-sigsys-', dir=prefix + '/tmp') as t
     check('FHS_SIGSYS_LOG печатает номер вызова', 'fhs: SIGSYS syscall 437 -> ENOSYS' in out, out)
 
     out = run(lib, 'crash')
-    check('собственный обработчик SIGSYS программы не устанавливается', 'APP-обработчик' not in out and 'завершился сам, код 0' in out, out)
+    check('собственный обработчик SIGSYS программы не устанавливается', 'APP-обработчик' not in out and 'errno=38' in out and 'завершился сам, код 0' in out, out)
 
     out = run(lib, 'raw', FHS_SIGSYS=0)
-    check('FHS_SIGSYS=0 возвращает прежнее поведение (сигнал 31)', 'убит сигналом 31' in out, out)
+    expected = 'убит сигналом 31' if trapped else 'SIGSYS default'
+    check('FHS_SIGSYS=0 сохраняет системную обработку SIGSYS', expected in out, out)
 
 print('все проверки прошли')

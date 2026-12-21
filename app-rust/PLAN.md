@@ -71,11 +71,11 @@ Java остаётся только тонкой оболочкой Activity (о�
 ### Встроенные моды (`com/termux/mod`, `modsmgr`, `adbfind`, `glibcrt`, `gldemo`, `wlcomp`, `godui`)
 - [ ] (код готов, на телефоне не проверено) Экран «Моды»: список встроенных и внешних, включить/выключить, папка, путь, рестарт (`ModsScreen`, `ModLoader`, `~/.termux/builtin-mods.disabled`)
 - [ ] (код готов, на телефоне не проверено; ярлык на экран не сделан) «Привилегированный шелл»: сопряжение, порт, статус, проверка (`AdbScreen`, `AdbFind` — NSD и встроенный ADB, логика остаётся в Java, экран на GPUI)
-- [ ] (код готов, на телефоне не проверено) «glibc и Debian»: статус шима, установка, `dapt` (`GlibcScreen`)
+- [ ] (код готов, на телефоне не проверено) «Совместимость Linux», статус шима и Arch Linux ARM, установка через `garch` (`GlibcScreen`)
 - [ ] GL demo (`GlScreen`)
 - [ ] Wayland-композитор: окно, настройки, `libwlcomp.so` (`WlScreen`, `WlSettingsUi`, `WlPrefs`, `cpp/wlcomp` ~5600 строк)
 - [ ] Загрузчик внешних модов из `~/.termux/mods` (`ModLoader`, `ModActivity`) и защита от падений (`.loading` → `.crashed`)
-- [ ] `GodRuntime`: ставит `god/runtime/*` (dsu, gsh, dapt, шим) из assets в `$PREFIX` (сейчас их кладёт настоящий Termux)
+- [ ] `GodRuntime`: ставит `god/runtime/*` (dsu, gsh, garch, шим) из assets в `$PREFIX` (сейчас их кладёт настоящий Termux)
 
 ### Настройки и прочее Termux
 - [ ] Экран настроек как `SettingsActivity` (Termux, Terminal view, Terminal I/O, отладка, О приложении, пункт «Привилегированный шелл»)

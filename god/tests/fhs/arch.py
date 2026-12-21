@@ -1,4 +1,4 @@
-"""Offline Arch regression tests. Only the temporary prefix is writable by the fixture."""
+"""Offline Arch regression tests. Uses a disposable prefix and no package downloads."""
 import os
 from pathlib import Path
 import subprocess
@@ -17,11 +17,11 @@ with tempfile.TemporaryDirectory(prefix="fhs-arch-", dir=host.parents[1] / "cach
     subprocess.run(["clang", "-O2", f'-DPFX="{prefix}"', "-I", repo / "god/fhs",
                     repo / "god/tests/fhs/arch.c", "-o", probe], check=True)
     for mode, extra in [("host", {}), ("host", {"FHS_ARCH": "10"}),
-                        ("arch", {"FHS_ARCH": "1", "FHS_DEBIAN": "1"}),
-                        ("scriptlet", {"GARCH_ROOT": str(prefix / "arch")})]:
+                        ("arch", {"FHS_ARCH": "1"}),
+                        ("host", {"GARCH_ROOT": str(prefix / "arch")})]:
         subprocess.run(["/system/bin/linker64", probe, mode], env=env | extra, check=True)
 
-    shim = prefix / "glibc/shim"
+    shim = prefix / "libexec/god-fhs"
     shim.mkdir(parents=True)
     (shim / ".ok").touch()
     (shim / "SHA256SUMS").write_text("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  .ok\n")
@@ -30,7 +30,6 @@ with tempfile.TemporaryDirectory(prefix="fhs-arch-", dir=host.parents[1] / "cach
     (prefix / "lib").mkdir()
     for lib in ["libarchive.so", "libgpgme.so", "libandroid-glob.so", "libnettle.so.8"]:
         (prefix / "lib" / lib).touch()
-    (prefix / "libexec").mkdir()
     (prefix / "libexec/garch-pacman").symlink_to(host / "bin/true")
     root = prefix / "arch"
     root.mkdir()
@@ -48,7 +47,8 @@ with tempfile.TemporaryDirectory(prefix="fhs-arch-", dir=host.parents[1] / "cach
     (prefix / "var/lib/garch").mkdir(parents=True)
     (prefix / "var/lib/garch/owner").touch()
     (root / ".garch-ready").touch()
-    for name in ["--root", "/etc", "a;id", "../debian", "two packages", ""]:
+    reject("Не найдены glibc", "run", "bash")
+    for name in ["--root", "/etc", "a;id", "../escape", "two packages", ""]:
         reject("Некорректное имя", "pacman", "-S", name)
     reject("garch pacman", "pacman", "--config", "/tmp/unsafe")
-    print("PASS: Arch path mapping, scriptlets, existing trees and package arguments")
+    print("PASS: Arch path mapping, account lookups, existing trees and package arguments")

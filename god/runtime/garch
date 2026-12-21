@@ -3,12 +3,15 @@
 set -euo pipefail
 P=${PREFIX:-/data/data/com.termux/files/usr}
 R=$P/arch
-S=$P/glibc/shim
+S=$P/libexec/god-fhs
 state=$P/var/lib/garch
 client=$P/libexec/garch-pacman
 export PATH="$P/bin:/system/bin"
-unset FHS_DEBIAN FHS_ARCH FHS_OFF FHS_EXE LD_LIBRARY_PATH
+unset FHS_ARCH FHS_OFF FHS_EXE LD_LIBRARY_PATH
 die() { echo "garch: $*" >&2; exit 1; }
+arch_ready() {
+    [[ -x $R/usr/lib/ld-linux-aarch64.so.1 && -f $R/usr/lib/libc.so.6 && -x $R/usr/bin/bash ]]
+}
 usage() {
     echo 'garch init | shell | run COMMAND [ARGS...] | update | list | check'
     echo 'garch search TERM | install PACKAGE... | remove PACKAGE...'
@@ -35,7 +38,7 @@ if [[ $cmd == run || $cmd == shell ]]; then
         set -- /bin/bash --noprofile --rcfile "$P/share/garch/bashrc" -i
     fi
     (( $# )) || die "Укажите команду"
-    [[ -x $R/usr/lib/ld-linux-aarch64.so.1 && -x $R/usr/bin/bash ]] || die "Повторите garch init"
+    arch_ready || die "Не найдены glibc или Bash из Arch. Повторите garch init"
     runner=()
     if [[ ${GARCH_COMPAT:-0} == 1 ]]; then runner=("$S/fhs-run"); fi
     exec /system/bin/env -i HOME="$HOME" TERM="${TERM:-xterm-256color}" LANG=C.UTF-8 \
@@ -92,7 +95,7 @@ pc() {
     local root
     root=$(cd "$R" && pwd -P)
     /system/bin/env -i HOME="$HOME" PREFIX="$P" PATH="$PATH" TMPDIR="$P/tmp" LANG=C.UTF-8 \
-        GARCH_ROOT="$root" LD_PRELOAD="$S/libdapt-nolink.so:$S/libfhs-bionic.so" \
+        GARCH_ROOT="$root" LD_PRELOAD="$S/libfhs-nolink.so:$S/libfhs-bionic.so" \
         "$client" --root "$root" --config "$state/pacman.conf" --dbpath "$root/var/lib/pacman" \
         --gpgdir "$state/gnupg" --cachedir "$state/pkg" --hookdir "$state/hooks" \
         --logfile "$state/pacman.log" "${opts[@]}" "$@"
@@ -112,10 +115,10 @@ case "$cmd" in
     init)
         (( $# == 0 )) || die "garch init [--yes]"
         setup
-        base=(bash coreutils grep sed findutils tar gzip)
+        base=(glibc bash coreutils grep sed findutils tar gzip)
         pc -Syu --needed "${base[@]}"
         pc -Q "${base[@]}" >/dev/null
-        [[ -x $R/usr/bin/bash && -x $R/usr/lib/ld-linux-aarch64.so.1 ]] || die "Установка не завершена"
+        arch_ready || die "Не установлены glibc или Bash из Arch"
         if [[ ! -e $R/etc/os-release && ! -L $R/etc/os-release ]]; then
             ln -s ../usr/lib/os-release "$R/etc/os-release"
         fi

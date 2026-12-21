@@ -1,31 +1,40 @@
-"""Compare mappings with the baseline and benchmark warm cache hits, read-only."""
+"""Check path isolation, namespace boundaries and length limits without probing disk."""
 from pathlib import Path
 import os
-import statistics
 import subprocess
 import tempfile
 
 repo = Path(__file__).resolve().parents[3]
-env = dict(os.environ)
-env.pop('LD_PRELOAD', None)
-env.pop('FHS_TRACE', None)
-base = subprocess.check_output(['git', 'show', 'aac2c260:god/fhs/fhsmap.h'], cwd=repo, text=True)
-results = {}
-with tempfile.TemporaryDirectory(prefix='fhs-paths-') as tmp:
-    root = Path(tmp)
-    (root / 'paths.c').write_text((repo / 'god/tests/fhs/paths.c').read_text())
-    for name, source in [('before', base), ('after', (repo / 'god/fhs/fhsmap.h').read_text())]:
-        (root / 'fhsmap.h').write_text(source)
-        subprocess.run(['clang', '-O2', str(root / 'paths.c'), '-o', str(root / name)], check=True)
-        text = subprocess.check_output(['/system/bin/linker64', str(root / name)], text=True, env=env)
-        lines = text.splitlines()
-        mappings = [s for s in lines if not s.startswith(('COUNTERS', 'BENCH'))]
-        counters = next(s for s in lines if s.startswith('COUNTERS'))
-        median = statistics.median(float(s.split()[1]) for s in lines if s.startswith('BENCH'))
-        results[name] = (mappings, counters, median)
-assert results['before'][0] == results['after'][0], 'Path mapping behavior changed'
-assert results['after'][1] == 'COUNTERS 0 0', results['after'][1]
-print(f'PASS: {len(results["after"][0])} mappings match (normal/Debian, read/create, cold/warm/invalidated/expired, long paths, cache churn, mutable input)')
-for name, (_, counters, median) in results.items():
-    print(f'{name}: {counters}; median of 5 x 200000 cached mappings: {median:.6f}s')
-print(f'Warm mapping speedup: {results["before"][2] / results["after"][2]:.2f}x')
+env = {k: v for k, v in os.environ.items() if not k.startswith(("LD_", "FHS_", "GARCH_"))}
+
+
+def mapped(prefix, path, arch):
+    first = path.split("/")[1:2]
+    if not path.startswith("/"):
+        return path
+    if arch and (path == "/" or first[0] in ("srv", "run")):
+        return prefix + "/arch" + path
+    if first[0] not in ("usr", "bin", "sbin", "lib", "lib64", "etc", "tmp", "var", "opt"):
+        return path
+    if arch:
+        result = prefix + "/arch" + path
+    else:
+        tail = path[4:] if first == ["usr"] else path
+        head, sep, rest = tail[1:].partition("/")
+        head = {"sbin": "bin", "lib64": "lib"}.get(head, head)
+        result = prefix + ("/" + head + sep + rest if tail else "")
+    return result if len(result) < 4096 else ""
+
+
+with tempfile.TemporaryDirectory(prefix="fhs-paths-") as tmp:
+    probe = Path(tmp) / "paths"
+    subprocess.run(["clang", "-O2", f'-DPFX="{tmp}"', "-I", repo / "god/fhs",
+                    repo / "god/tests/fhs/paths.c", "-o", probe], check=True)
+    for mode in ("0", "1"):
+        lines = subprocess.check_output(["/system/bin/linker64", probe], text=True,
+                                        env=env | {"FHS_ARCH": mode}).splitlines()
+        assert len(lines) > 600
+        for line in lines:
+            path, actual = line.split("\t")
+            assert actual == mapped(tmp, path, mode == "1"), (mode, path[:100], actual[:100])
+        print(f"PASS: {len(lines)} paths with FHS_ARCH={mode}, no filesystem probes")

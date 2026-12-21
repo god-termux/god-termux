@@ -146,7 +146,7 @@ def t_tour(a):
                     out.append(text(f"## {step}: element {title!r} not found")[0]); continue
             snap({"settings-termux": "settings: god-termux", "settings-io": "settings: Terminal I/O", "settings-view": "settings: Terminal View", "settings-debug": "settings: Debugging"}[step])
         elif step in ("shell", "mods", "glibc", "gldemo"):
-            t_open({"screen": step}); snap({"shell": "privileged shell", "mods": "mods", "glibc": "glibc & Debian", "gldemo": "GL demo"}[step])
+            t_open({"screen": step}); snap({"shell": "privileged shell", "mods": "mods", "glibc": "Arch Linux ARM", "gldemo": "GL demo"}[step])
     return out, False
 
 def t_ui_tree(a):

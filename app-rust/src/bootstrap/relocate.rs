@@ -84,7 +84,7 @@ impl<'a> Relocation<'a> {
             self.patch(buf, &entry.offsets)?;
         }
         if runtime {
-            if name == "glibc/shim/SHA256SUMS" {
+            if name == "libexec/god-fhs/SHA256SUMS" {
                 update_sums(buf, 64, "", &self.shim)?;
             } else if let Some(file) = name.strip_prefix(SHIM).and_then(|s| s.strip_prefix('/')) {
                 if changed {

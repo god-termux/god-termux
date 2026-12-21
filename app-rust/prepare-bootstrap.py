@@ -93,7 +93,7 @@ def runtime(temp, package=PACKAGE):
         ("libfhs-bionic.so", fhs / "fhs.c", ["-shared", "-fPIC", "-ldl"]),
         ("libfhs-glibc.so", fhs / "fhs.c", ["-shared", "-fPIC", "-DGLIBC_BUILD", "-fuse-ld=bfd", "-ldl"]),
         ("fhs-run", fhs / "fhs-run.c", []),
-        ("libdapt-nolink.so", scripts / "nolink.c", ["-shared", "-fPIC"]),
+        ("libfhs-nolink.so", scripts / "nolink.c", ["-shared", "-fPIC"]),
     ]:
         out = temp / name
         glibc = name == "libfhs-glibc.so"
@@ -105,11 +105,11 @@ def runtime(temp, package=PACKAGE):
             flags += ["-fno-termux-rpath", f"-Wl,-rpath={private}/lib"]
         subprocess.run([str(gcc) if glibc else "clang", "-O2", f'-DPFX="{private}"', str(source), *flags, "-o", str(out)],
                        env=env, check=True)
-        files["glibc/shim/" + name] = out.read_bytes()
-    files["glibc/shim/SHA256SUMS"] = "".join(
+        files["libexec/god-fhs/" + name] = out.read_bytes()
+    files["libexec/god-fhs/SHA256SUMS"] = "".join(
         f"{hashlib.sha256(data).hexdigest()}  {Path(name).name}\n" for name, data in files.items()
     ).encode()
-    for name in ("garch", "dapt", "gsh", "dsu", "dsu-tx-server.py", "wlrun", "wlbench", "xfce-wl"):
+    for name in ("garch", "gsh", "dsu", "dsu-tx-server.py", "wlrun", "wlbench", "xfce-wl"):
         files["bin/" + name] = (scripts / name).read_bytes().replace(ORIGINAL.encode(), package.encode())
     arch = ROOT / "app-rust/target/arch"
     files["libexec/garch-pacman"] = (arch / "garch-pacman").read_bytes()
@@ -119,10 +119,6 @@ def runtime(temp, package=PACKAGE):
     files["libexec/god-dpkg"] = Path(__file__).with_name("god-dpkg").read_bytes().replace(
         PACKAGE.encode(), package.encode())
     files["etc/apt/apt.conf.d/99godtty"] = f'Dir::Bin::dpkg "{private}/libexec/god-dpkg";\n'.encode()
-    libs = Path(os.environ.get("GOD_LIBS", Path.home() / "god-libs"))
-    for lib in sorted(libs.glob("lib*.so*")):
-        if lib.is_file():
-            files["glibc/god-lib/" + lib.name] = lib.read_bytes()
     for name, data in files.items():
         if b"/data/data/com.termux/" in data:
             raise ValueError(f"Build host path in {name}")
@@ -194,6 +190,9 @@ def reuse_assets(out, app_id):
     if info["version"] != 3:
         raise ValueError("Нужно заново подготовить ресурсы версии 3")
     compatible(info["package"], app_id)
+    paths = {entry["path"] for entry in info["runtime"]}
+    if not {"libexec/god-fhs/SHA256SUMS", "bin/garch", "libexec/garch-pacman"} <= paths:
+        raise ValueError("Старые ресурсы. Выполните ./package.sh --standalone без --repackage")
     for section, name in [("files", "bootstrap.bin"), ("runtime", "runtime.bin")]:
         with (out / name).open("rb") as data:
             for entry in info[section]:

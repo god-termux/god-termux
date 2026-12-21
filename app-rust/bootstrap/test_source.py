@@ -62,6 +62,11 @@ class BootstrapSourceTest(unittest.TestCase):
     def test_reuse_assets_for_another_app(self):
         self.write()
         prepare.pack(self.root, self.path, {"bin/tool": source.PREFIX.encode()}, from_source=True)
+        with self.assertRaisesRegex(ValueError, "Старые ресурсы"):
+            prepare.reuse_assets(self.root, "dev.godtty")
+        assets = {key: source.PREFIX.encode() for key in
+                  ("bin/garch", "libexec/garch-pacman", "libexec/god-fhs/SHA256SUMS")}
+        prepare.pack(self.root, self.path, assets, from_source=True)
         for name in ("a.b", "dev.godtty", "org.example.terminal", "org.example.abcdefghijklmnopqrst"):
             prepare.reuse_assets(self.root, name)
             manifest = ElementTree.fromstring(standalone.manifest(name))

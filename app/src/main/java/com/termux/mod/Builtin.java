@@ -11,7 +11,7 @@ public final class Builtin {
     public static final Entry[] ALL = {
         new Entry("modsmgr", "🧩", "Моды", "Список модов, включение и выключение, папка с модами", "modsmgr.ModsScreen", false, false, modsmgr.ModsMgr.class, null),
         new Entry("adbfind", "🔑", "Привилегированный шелл", "Встроенный ADB вместо Shizuku (команда gsh)", "adbfind.AdbScreen", false, true, adbfind.AdbFind.class, null),
-        new Entry("glibcrt", "🐧", "glibc и Debian", "Запуск glibc-программ, FHS-пути, apt для Debian (команда dapt)", "glibcrt.GlibcScreen", false, true, glibcrt.GlibcRt.class, null),
+        new Entry("glibcrt", "🐧", "Arch Linux ARM", "glibc, пути FHS и пакеты pacman", "glibcrt.GlibcScreen", false, true, glibcrt.GlibcRt.class, null),
         new Entry("gldemo", "🎮", "GL demo", "Окно с EGL-контекстом на GPU", "gldemo.GlScreen", true, true, null, null),
         new Entry("wlcomp", "🪟", "Wayland-композитор", "GTK-программы в окне на GPU без X11 и VNC (команда wlrun)", "wlcomp.WlScreen", true, true, null, null),
     };

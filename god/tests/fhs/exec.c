@@ -11,6 +11,19 @@ extern char **environ;
 int main(int argc, char **argv) {
     if (argc < 2 || !strcmp(argv[1], "child")) {
 #ifdef __GLIBC__
+        if (getenv("SHOW_ARCH_LIBC")) {
+            FILE *maps = fopen("/proc/self/maps", "r");
+            if (!maps) return errno;
+            char line[4096];
+            int libc = 0, loader = 0;
+            while (fgets(line, sizeof line, maps)) {
+                if (strstr(line, "/arch/usr/lib/libc.so.6")) libc = 1;
+                if (strstr(line, "/arch/usr/lib/ld-linux-aarch64.so.1")) loader = 1;
+            }
+            fclose(maps);
+            printf("%d|%d|%s\n", loader, libc, getenv("FHS_ARCH") ?: "");
+            return 0;
+        }
         const char *back = getenv("RETURN_TO");
         if (back) {
             char *av[] = {(char *)back, "child", NULL};
@@ -23,6 +36,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (argc != 3) return 100;
+    if (getenv("CHILD_LIBS")) setenv("LD_LIBRARY_PATH", getenv("CHILD_LIBS"), 1);
     char *args[] = {argv[2], "child", NULL};
     if (!strcmp(argv[1], "spawn") || !strcmp(argv[1], "spawnp")) {
         pid_t pid;

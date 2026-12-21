@@ -71,7 +71,7 @@ fn detect_termux_shell_name() -> String {
 /// FHS resolves virtual paths first, then termux-exec handles Android executables.
 fn shell_preload(prefix: &Path, home: &Path, fhs_off: bool) -> Option<String> {
     let mut libraries = Vec::with_capacity(2);
-    let shim = prefix.join("glibc/shim/libfhs-bionic.so");
+    let shim = prefix.join("libexec/god-fhs/libfhs-bionic.so");
     if !fhs_off
         && !home.join(".termux/fhs.off").exists()
         && shim.with_file_name(".ok").is_file()
@@ -274,7 +274,7 @@ mod preload_tests {
         let tmp = std::env::temp_dir().join(crate::macros::new_id());
         let prefix = tmp.join("usr");
         let home = tmp.join("home");
-        let shim = prefix.join("glibc/shim/libfhs-bionic.so");
+        let shim = prefix.join("libexec/god-fhs/libfhs-bionic.so");
         let modern = prefix.join("lib/libtermux-exec-ld-preload.so");
         let legacy = prefix.join("lib/libtermux-exec.so");
         let preload = || shell_preload(&prefix, &home, false);
