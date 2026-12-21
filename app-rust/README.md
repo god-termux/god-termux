@@ -104,6 +104,8 @@ CARGO_TARGET_DIR="$PWD/target/cargo-test" cargo test -j3 --locked --offline --re
 
 ```bash
 garch start
+yay --version
+yay -Ss --aur yay-bin
 pacman -Ss tree
 pacman -S tree
 tree --version
@@ -117,7 +119,9 @@ exit
 
 Клиент хранит конфигурацию, ключи и кэш в `$PREFIX/var/lib/garch`. Подпись каждого пакета обязательна, подпись базы репозитория проверяется при наличии. Доверие ограничено ключом сборочной системы Arch Linux ARM. При смене ключа потребуется обновить отпечаток в `god/runtime/garch` и SHA-256 набора ключей в `god/arch/build.py`.
 
-Шим FHS устанавливается в `$PREFIX/libexec/god-fhs`. Для Linux-программ он берёт загрузчик `ld-linux-aarch64.so.1` и `libc.so.6` из `$PREFIX/arch/usr/lib`, даже при прямом запуске ELF из обычной сессии. Установите Arch через `garch init` перед первым таким запуском. Отдельная glibc Termux на устройстве не нужна. Компилятор `$PREFIX/glibc/bin/aarch64-linux-gnu-gcc` используется только на этапе сборки шима.
+В сессиях Arch доступен [yay](https://github.com/Jguer/yay) из APK. Он использует базу `garch` и работает с правами приложения. Для поиска в AUR хватает базовой установки. Для загрузки исходников нужен Git в Termux (`pkg install git`), для сборки нужны `makepkg` и инструменты Arch (`pacman -S pacman base-devel git`). Сборочные скрипты AUR получают доступ к файлам приложения. Действующая политика подписей запрещает установку неподписанных локальных пакетов.
+
+Шим FHS устанавливается в `$PREFIX/libexec/god-fhs`. При запуске `garch` готовит совместимые с Android копии загрузчика и libc в `$PREFIX/var/lib/garch/runtime`. Файлы пакета glibc остаются в `$PREFIX/arch/usr/lib`. Отдельная glibc Termux на устройстве не нужна. Компилятор `$PREFIX/glibc/bin/aarch64-linux-gnu-gcc` используется только на этапе сборки шима.
 
 Обновление приложения сохраняет старые пользовательские каталоги и ранее установленные скрипты. Они не входят в чистую установку, их пути не добавляются в окружение.
 

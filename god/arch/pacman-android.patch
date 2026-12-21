@@ -1,6 +1,8 @@
 --- a/meson.build
 +++ b/meson.build
-@@ -372,2 +372,3 @@
+@@ -350,0 +351 @@
++  link_args : ['-landroid-glob'],
+@@ -372,2 +373,3 @@
 -  link_with : [libalpm, libcommon],
 -  dependencies : [libarchive],
 +  link_with : [libalpm_a, libcommon],

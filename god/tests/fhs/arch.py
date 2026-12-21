@@ -159,3 +159,30 @@ touch "$PREFIX/arch/usr/lib/libc.so.6"
     migrated = start()
     assert "HOST" in migrated.stdout and events.read_text() == history, migrated
     print("PASS: concurrent setup, offline fallback, dpkg recovery, GnuPG repair and direct Arch sessions")
+
+    # Keep yay in the host environment, with only the private pacman database.
+    tools = prefix / "libexec/god-yay"
+    tools.mkdir()
+    stub(tools / "yay", '''
+[[ $PACMAN_AUTH == /system/bin/env && $PATH == "$PREFIX/libexec/god-yay:"* ]]
+[[ -z ${LD_PRELOAD:-} && -z ${FHS_ARCH:-} && $GARCH_ROOT == "$PREFIX/arch" ]]
+exec "$PREFIX/bin/bash" "$PREFIX/libexec/god-yay/pacman" "$@"
+''')
+    (tools / "pacman").symlink_to(repo / "god/arch/yay-pacman")
+    stub(prefix / "libexec/garch-pacman", '''
+[[ $GARCH_ROOT == "$PREFIX/arch" && $LD_PRELOAD == *libfhs-nolink.so:* ]]
+printf "%s\\n" "$@"
+''')
+    def yay(*args):
+        return subprocess.run([host / "bin/bash", repo / "god/arch/yay", *args],
+                              env={"PREFIX": tmp, "HOME": tmp, "FHS_ARCH": "1"},
+                              text=True, capture_output=True, timeout=10)
+
+    query = yay("-Q", "--", "bash")
+    flags = query.stdout.splitlines()
+    assert query.returncode == 0 and flags[-3:] == ["-Q", "--", "bash"], query
+    assert flags[:2] == ["--root", str(root)] and flags.count("--config") == 1, flags
+    assert flags[flags.index("--dbpath")+1] == str(root / "var/lib/pacman")
+    assert yay().stdout.splitlines()[-1] == "-Syu"
+    assert yay("--root", "/").returncode == 2 and yay("--config", "/etc/unsafe").returncode == 2
+    print("PASS: yay shares the private Arch database and does not request root")

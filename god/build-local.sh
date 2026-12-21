@@ -67,7 +67,13 @@ clang -O2 -o $A/libexec/god-fhs/fhs-run $F/fhs-run.c
 clang -shared -fPIC -O2 -o $A/libexec/god-fhs/libfhs-nolink.so god/runtime/nolink.c   # pacman: hard link -> copy fallback
 (cd $A/libexec/god-fhs && sha256sum libfhs-bionic.so libfhs-glibc.so fhs-run libfhs-nolink.so > SHA256SUMS)
 python3 god/arch/build.py
-mkdir -p "$A/share/garch"
+python3 god/arch/build-yay.py
+mkdir -p "$A/share/garch" "$A/libexec/god-yay" "$A/libexec/god-arch-bin"
+cp app-rust/target/arch/{yay,pacman-conf,libalpm.so} "$A/libexec/god-yay/"
+cp app-rust/target/arch/yay.LICENSE "$A/share/garch/"
+cp god/arch/yay "$A/libexec/god-arch-bin/yay"
+cp god/arch/yay-pacman "$A/libexec/god-yay/pacman"
+cp god/arch/yay-makepkg "$A/libexec/god-yay/makepkg"
 cp app-rust/target/arch/garch-pacman "$A/libexec/"
 cp app-rust/target/arch/archlinuxarm.gpg god/arch/bashrc "$A/share/garch/"
 cp god/runtime/{garch,gsh,dsu,dsu-tx-server.py,wlrun,wlbench,xfce-wl} "$A/bin/"

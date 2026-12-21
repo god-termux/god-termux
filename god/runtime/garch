@@ -90,7 +90,7 @@ guest() {
     local -a runner=()
     if [[ ${GARCH_COMPAT:-0} == 1 ]]; then runner=("$S/fhs-run"); fi
     exec /system/bin/env -i HOME="$HOME" TERM="${TERM:-xterm-256color}" LANG=C.UTF-8 \
-        PREFIX="$P" FHS_ARCH=1 PATH="$R/usr/bin" TMPDIR="$R/tmp" SHELL="$R/usr/bin/bash" \
+        PREFIX="$P" FHS_ARCH=1 PATH="$P/libexec/god-arch-bin:$R/usr/bin" TMPDIR="$R/tmp" SHELL="$R/usr/bin/bash" \
         LD_PRELOAD="$S/libfhs-bionic.so" "${runner[@]}" "$P/bin/sh" -c 'exec "$@"' sh "$@"
 }
 prepare_guest() {

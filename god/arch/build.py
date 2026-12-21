@@ -46,7 +46,13 @@ def build(offline):
         result = OUT / "garch-pacman"
         stamp = OUT / "build.sha256"
         inputs = digest(PATCH) + digest(Path(__file__)) + INPUTS[SOURCE][1]
-        if result.exists() and stamp.exists() and stamp.read_text() == inputs + digest(result):
+        tools = {"pacman": result, "pacman-conf": OUT / "pacman-conf",
+                 "libalpm.so": OUT / "libalpm.so"}
+
+        def fingerprint():
+            return inputs + "".join(digest(path) for path in tools.values())
+
+        if all(path.is_file() for path in tools.values()) and stamp.exists() and stamp.read_text() == fingerprint():
             return
         with tarfile.open(OUT / SOURCE) as archive:
             archive.extractall(work, filter="data")
@@ -64,14 +70,18 @@ def build(offline):
         subprocess.run(["meson", "setup", "build", src, "--buildtype=release", "-Ddoc=disabled",
                         "-Di18n=false", "-Dcrypto=nettle", "-Dgpgme=enabled", "-Dcurl=enabled",
                         "-Dscriptlet-shell=/bin/bash"], env=env, cwd=work, check=True)
-        subprocess.run(["ninja", "-C", "build", "-j3", "pacman"], cwd=work, env=env, check=True)
-        binary = work / "build/pacman"
-        subprocess.run(["llvm-strip", binary], check=True)
-        subprocess.run(["patchelf", "--set-rpath", "$ORIGIN/../lib", binary], check=True)
-        if b"/data/data/com.termux/" in binary.read_bytes():
-            raise SystemExit("Build phone path left in garch-pacman")
-        binary.replace(result)
-        stamp.write_text(inputs + digest(result))
+        subprocess.run(["ninja", "-C", "build", "-j3", "pacman", "pacman-conf"], cwd=work, env=env, check=True)
+        for name, dest in tools.items():
+            binary = work / "build" / name
+            if name == "libalpm.so":
+                binary = binary.resolve(strict=True)
+            subprocess.run(["llvm-strip", binary], check=True)
+            rpath = "$ORIGIN/../lib" if name == "pacman" else "$ORIGIN:$ORIGIN/../../lib"
+            subprocess.run(["patchelf", "--set-rpath", rpath, binary], check=True)
+            if b"/data/data/com.termux/" in binary.read_bytes():
+                raise SystemExit(f"Build phone path left in {name}")
+            binary.replace(dest)
+        stamp.write_text(fingerprint())
 
 
 if __name__ == "__main__":

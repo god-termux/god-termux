@@ -1,0 +1,17 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# Run upstream yay in the Android host. Its pacman-conf and libalpm must
+# agree with garch even when the stable prefix is a symlink.
+set -eu
+P=${PREFIX:?}
+state=$P/var/lib/garch
+tools=$P/libexec/god-yay
+[[ ! -L $P/arch && ! -L $state && -f $state/owner && -f $P/arch/.garch-ready ]] ||
+    { echo 'yay: сначала выполните garch init' >&2; exit 1; }
+root=$(cd "$P/arch" && pwd -P)
+if (( $# == 0 )); then set -- -Syu; fi
+# The app UID already owns the private root. env executes the command directly.
+exec /system/bin/env -i HOME="$HOME" PREFIX="$P" GARCH_ROOT="$root" \
+    PATH="$tools:$P/bin:/system/bin" LD_LIBRARY_PATH="$tools:$P/lib" \
+    PACMAN_AUTH=/system/bin/env TMPDIR="$P/tmp" LANG=C.UTF-8 TERM="${TERM:-xterm-256color}" \
+    SSL_CERT_FILE="$P/etc/tls/cert.pem" "$tools/yay" \
+    --root "$root" --config "$state/pacman.conf" --gpgdir "$state/gnupg" --cachedir "$state/pkg" "$@"

@@ -1,0 +1,32 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# yay supplies --root, --config, --gpgdir and --cachedir as global arguments.
+set -eu
+P=${PREFIX:?}
+state=$P/var/lib/garch
+S=$P/libexec/god-fhs
+root=$(cd "$P/arch" && pwd -P)
+[[ $root == "${GARCH_ROOT:?}" && ! -L $P/arch && ! -L $state && -f $state/owner ]] || exit 1
+args=()
+while (( $# )); do
+    case $1 in
+        --) args+=("$@"); break ;;
+        --root|--config|--cachedir|--gpgdir)
+            case $1 in
+                --root) expected=$root ;;
+                --config) expected=$state/pacman.conf ;;
+                --cachedir) expected=$state/pkg ;;
+                --gpgdir) expected=$state/gnupg ;;
+            esac
+            [[ ${2:-} == "$expected" ]] || exit 2
+            shift 2; continue ;;
+        --root=*|--config=*|--cachedir=*|--gpgdir=*|--dbpath*|--hookdir*|--logfile*|--sysroot*|-b*|-r*)
+            echo "yay: путь задан приложением ($1)" >&2; exit 2 ;;
+        *) args+=("$1") ;;
+    esac
+    shift
+done
+exec /system/bin/env -i HOME="$HOME" PREFIX="$P" PATH="$P/bin:/system/bin" TMPDIR="$P/tmp" LANG=C.UTF-8 \
+    GARCH_ROOT="$root" LD_PRELOAD="$S/libfhs-nolink.so:$S/libfhs-bionic.so" \
+    "$P/libexec/garch-pacman" --root "$root" --config "$state/pacman.conf" --dbpath "$root/var/lib/pacman" \
+    --gpgdir "$state/gnupg" --cachedir "$state/pkg" --hookdir "$state/hooks" \
+    --logfile "$state/pacman.log" "${args[@]}"
