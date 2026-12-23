@@ -63,6 +63,7 @@ first_start() (
 usage() {
     echo 'garch start | init | shell | run COMMAND [ARGS...] | update | list | check'
     echo 'garch search TERM | install PACKAGE... | remove PACKAGE...'
+    echo 'garch gpu [on | off]'
     echo 'garch pacman -Syu | -S | -R | -Q | -Qk | -Ss | -Si | -Qi [PACKAGE...]'
 }
 cmd=${1:-shell}
@@ -71,7 +72,7 @@ case "$cmd" in
     help|-h|--help) usage; exit 0 ;;
     start) (( $# == 0 )) || die "garch start"
         trap termux_fallback EXIT ;;
-    init|run|shell|update|install|remove|search|list|check|pacman) ;;
+    init|run|shell|update|install|remove|search|list|check|pacman|gpu) ;;
     *) usage >&2; exit 2 ;;
 esac
 [[ $P == /* && $P != / && ! -L $R && ! -L $state ]] || die "Недопустимый корень Arch"
@@ -85,13 +86,59 @@ if [[ $cmd != init ]]; then
     [[ -f $R/.garch-ready && -f $state/owner ]] || die "Сначала выполните garch init"
 fi
 
+# Mesa's Vulkan driver for Mali that talks to the Android kernel driver. MIT, built by
+# https://github.com/zenithblue-oss/panvk-kbase-android
+gpu=$state/gpu
+gpu_driver=panvk-26.3.1.so
+gpu_url=https://github.com/zenithblue-oss/panvk-kbase-android/releases/download/panvk-kbase-v26.3.1/libvulkan_panfrost-glibc-aarch64.so
+gpu_sum=063bcf0cacd6605458f01530e7fc4f4de43cda7d7a995d9518e1a6e38f5d0db6
+gpu_enabled() { [[ -f $gpu/on && -f $gpu/$gpu_driver && -r /dev/mali0 && -w /dev/mali0 ]]; }
+gpu_packages() {
+    [[ -e $R/usr/lib/libEGL_mesa.so.0 && -e $R/usr/lib/libvulkan.so.1 && -e $R/usr/lib/libSPIRV-Tools.so ]]
+}
+gpu_on() (
+    flock -n 9 || die "Драйвер видеокарты уже ставится в другой сессии"
+    [[ -r /dev/mali0 && -w /dev/mali0 ]] || die "Нужна видеокарта Mali, а здесь её нет"
+    mkdir -p "$gpu"
+    if ! gpu_packages; then
+        pc -Syu --needed mesa vulkan-icd-loader spirv-tools
+        gpu_packages || die "Не установлены mesa, vulkan-icd-loader или spirv-tools"
+    fi
+    if [[ ! -f $gpu/$gpu_driver ]]; then
+        echo 'Загружаю драйвер видеокарты, 34 МБ…'
+        "$P/bin/curl" -fL --retry 2 --progress-bar -o "$gpu/download" "$gpu_url" || die "Не удалось загрузить драйвер"
+        [[ $(sha256sum <"$gpu/download") == "$gpu_sum "* ]] || { rm -f "$gpu/download"; die "Драйвер повреждён, повторите"; }
+        chmod 700 "$gpu/download"
+        mv "$gpu/download" "$gpu/$gpu_driver"
+    fi
+    printf '{"file_format_version":"1.0.1","ICD":{"library_path":"%s","api_version":"1.4.0"}}\n' \
+        "$S/libvulkan-god.so" >"$gpu/icd.json"
+    touch "$gpu/on"
+) 9>"$P/tmp/garch-gpu.lock"
+
 # Use the same Bionic entry point for the readiness probe and real sessions.
 guest() {
-    local -a runner=()
+    local -a runner=() wayland=()
+    local name zone
+    # The app asks GTK for cairo. Vulkan needs half the memory of OpenGL there.
+    if gpu_enabled && [[ ${GSK_RENDERER:-} == cairo ]]; then local GSK_RENDERER=vulkan; fi
+    # The app's compositor: programs open their windows in its tabs.
+    for name in XDG_RUNTIME_DIR WAYLAND_DISPLAY XDG_SESSION_TYPE GSK_RENDERER; do
+        if [[ -n ${!name:-} ]]; then wayland+=("$name=${!name}"); fi
+    done
+    # Arch has no /etc/localtime, the zone is known only to Android.
+    zone=${TZ:-$(/system/bin/getprop persist.sys.timezone)}
+    [[ ! -f $R/usr/share/zoneinfo/$zone ]] || wayland+=(TZ="$zone" TZDIR="$R/usr/share/zoneinfo")
+    # OpenGL goes through Zink and the PanVK driver (see gpu.rs), not llvmpipe.
+    if gpu_enabled; then
+        wayland+=(GOD_VK_DRIVER="$gpu/$gpu_driver" VK_DRIVER_FILES="$gpu/icd.json" MESA_LOADER_DRIVER_OVERRIDE=zink
+            LIBGL_ALWAYS_SOFTWARE=1 MESA_VK_WSI_DEBUG=sw MESA_VK_IGNORE_CONFORMANCE_WARNING=1 MESA_LOG_LEVEL=error)
+    fi
     if [[ ${GARCH_COMPAT:-0} == 1 ]]; then runner=("$S/fhs-run"); fi
     exec /system/bin/env -i HOME="$HOME" TERM="${TERM:-xterm-256color}" LANG=C.UTF-8 \
-        PREFIX="$P" FHS_ARCH=1 PATH="$P/libexec/god-arch-bin:$R/usr/bin" TMPDIR="$R/tmp" SHELL="$R/usr/bin/bash" \
-        LD_PRELOAD="$S/libfhs-bionic.so" "${runner[@]}" "$P/bin/sh" -c 'exec "$@"' sh "$@"
+        PREFIX="$P" FHS_ARCH=1 COLORTERM=truecolor LOCPATH="$R/usr/lib/locale" USER="$(id -un)" GARCH_SHELL="${GARCH_SHELL:-}" \
+        PATH="$P/libexec/god-arch-bin:$R/usr/bin" TMPDIR="$R/tmp" SHELL="$R/usr/bin/bash" \
+        "${wayland[@]}" LD_PRELOAD="$S/libfhs-bionic.so" "${runner[@]}" "$P/bin/sh" -c 'exec "$@"' sh "$@"
 }
 prepare_guest() {
     arch_ready || die "Не найдены glibc или Bash из Arch. Повторите garch init"
@@ -103,17 +150,6 @@ prepare_guest() {
         touch "$R/.garch-ready"
     fi
 }
-if [[ $cmd == run || $cmd == shell ]]; then
-    if [[ $cmd == shell ]]; then
-        set -- /bin/bash --noprofile --rcfile "$P/share/garch/bashrc" -i
-    fi
-    (( $# )) || die "Укажите команду"
-    prepare_guest
-    guest "$@"
-fi
-
-[[ -x $client ]] && dependencies_ready ||
-    die "Нужны клиент из APK и зависимости Termux. Выполните pkg install gnupg libgcrypt gpgme libarchive libandroid-glob"
 # Never share a config, keyring, db, cache, or hook directory with native pkg.
 setup() {
     if [[ ! -f $state/owner ]]; then
@@ -142,6 +178,7 @@ setup() {
 [options]
 Architecture = aarch64
 SigLevel = Required DatabaseOptional
+Color
 ParallelDownloads = 3
 [core]
 Server = https://de3.mirror.archlinuxarm.org/$arch/$repo
@@ -159,12 +196,106 @@ pc() {
     # The stable usr path may be a symlink after moving the app prefix.
     local root
     root=$(cd "$R" && pwd -P)
-    /system/bin/env -i HOME="$HOME" PREFIX="$P" PATH="$PATH" TMPDIR="$P/tmp" LANG=C.UTF-8 \
+    /system/bin/env -i HOME="$HOME" PREFIX="$P" PATH="$P/libexec/god-hook-bin:$PATH" TMPDIR="$P/tmp" LANG=C.UTF-8 \
         GARCH_ROOT="$root" LD_PRELOAD="$S/libfhs-nolink.so:$S/libfhs-bionic.so" \
         "$client" --root "$root" --config "$state/pacman.conf" --dbpath "$root/var/lib/pacman" \
         --gpgdir "$state/gnupg" --cachedir "$state/pkg" --hookdir "$state/hooks" \
         --logfile "$state/pacman.log" "${opts[@]}" "$@"
 }
+# Unpack the pinned completion and line editor from the APK. Safe to race.
+shell_assets() {
+    local src=$P/share/garch id dir tmp
+    [[ -f $src/bash-completion.tar.xz ]] || return 0
+    id=$(sha256sum <"$src/bash-completion.tar.xz")
+    dir=$state/shell-${id:0:16}
+    if [[ ! -d $dir ]]; then
+        tmp=$(mktemp -d "$state/shell.XXXXXXXX") || return 0
+        if mkdir "$tmp/bash-completion" &&
+           tar -xf "$src/bash-completion.tar.xz" -C "$tmp/bash-completion" --strip-components=1 \
+               --exclude='*/test'; then  # tests use hard links, Android forbids them
+            mv -T "$tmp" "$dir" 2>/dev/null || rm -rf "$tmp"
+        else
+            rm -rf "$tmp"
+        fi
+    fi
+    if [[ -d $dir ]]; then GARCH_SHELL=$dir; fi
+}
+# Same layout and off switch (~/.hushlogin) as the greeting of Termux's login.
+greeting() {
+    [[ -t 1 && ! -e $HOME/.hushlogin ]] || return 0
+    local b=$'\e[1m' u=$'\e[4m' n=$'\e[0m'
+    cat <<MOTD
+${b}Добро пожаловать в god-termux!${n}
+Это Arch Linux на телефоне, без root.
+
+${b}GitHub:${n}
+${u}https://github.com/god-termux/god-termux${n}
+
+${b}Программы:${n}
+ - Найти:     pacman -Ss <слово>
+ - Поставить: pacman -S <пакет>
+ - Обновить:  pacman -Syu
+ - Удалить:   pacman -R <пакет>
+ - Через yay: yay -S <пакет>
+
+${b}Команда pkg${n} работает в сессии Termux:
+Настройки → Arch Linux ARM
+
+Скрыть это: touch ~/.hushlogin
+
+MOTD
+}
+# One-time changes for Arch installed by an older APK. Failures are retried later.
+upgrade_shell() (
+    flock -n 9 || exit 0
+    if [[ ! -f $state/color-v1 && -f $state/pacman.conf ]]; then
+        if ! grep -qx 'Color' "$state/pacman.conf"; then
+            tmp=$(mktemp "$state/config.XXXXXXXX")
+            sed 's/^\[options\]$/&\nColor/' "$state/pacman.conf" >"$tmp" && mv "$tmp" "$state/pacman.conf"
+        fi
+        touch "$state/color-v1"
+    fi
+    [[ ! -f $state/shell-deps-v1 ]] || exit 0
+    if [[ ! -e $R/usr/bin/diff ]]; then
+        [[ -x $client ]] && dependencies_ready || exit 0
+        echo 'Добавляю в Arch пакеты для оформления (один раз)…'
+        opts=(--noconfirm)
+        pc -Syu --needed diffutils || { echo 'garch: не получилось, повторю в следующий раз' >&2; exit 0; }
+    fi
+    touch "$state/shell-deps-v1"
+) 9>"$P/tmp/garch-shell.lock"
+
+if [[ $cmd == run || $cmd == shell ]]; then
+    if [[ $cmd == shell ]]; then
+        set -- /bin/bash --noprofile --rcfile "$P/share/garch/bashrc" -i
+    fi
+    (( $# )) || die "Укажите команду"
+    if [[ $cmd == shell ]]; then
+        upgrade_shell
+        shell_assets
+    fi
+    prepare_guest
+    if [[ $cmd == shell ]]; then
+        # Android's app_process needs these, but the guest does not get them.
+        for name in ANDROID_ROOT ANDROID_DATA ANDROID_ART_ROOT ANDROID_I18N_ROOT ANDROID_TZDATA_ROOT BOOTCLASSPATH; do
+            [[ -z ${!name-} ]] || printf 'export %s=%q\n' "$name" "${!name}"
+        done >"$state/android-env"
+        greeting
+    fi
+    guest "$@"
+fi
+
+if [[ $cmd == gpu ]]; then
+    case "$*" in
+        on) gpu_on; echo 'Видеокарта включена. Откройте новую сессию Arch.' ;;
+        off) rm -f "$gpu/on"; echo 'Видеокарта выключена. Откройте новую сессию Arch.' ;;
+        '') if gpu_enabled; then echo 'Видеокарта включена'; else echo 'Видеокарта выключена. Включить: garch gpu on'; fi ;;
+        *) usage >&2; exit 2 ;;
+    esac
+    exit 0
+fi
+[[ -x $client ]] && dependencies_ready ||
+    die "Нужны клиент из APK и зависимости Termux. Выполните pkg install gnupg libgcrypt gpgme libarchive libandroid-glob"
 if [[ $cmd == pacman ]]; then
     case "${1:-}" in
         -Syu) cmd=update ;; -S) cmd=install ;; -R) cmd=remove ;; -Q) cmd=list ;;
@@ -181,7 +312,7 @@ case "$cmd" in
         (( $# == 0 )) || die "garch init [--yes]"
         check_gpg || die "Не удалось запустить GnuPG. Выполните pkg install gnupg libgcrypt"
         setup
-        base=(glibc bash coreutils grep sed findutils tar gzip)
+        base=(glibc bash coreutils grep sed findutils tar gzip diffutils)
         pc -Syu --needed "${base[@]}"
         pc -Q "${base[@]}" >/dev/null
         arch_ready || die "Не установлены glibc или Bash из Arch"
@@ -189,6 +320,7 @@ case "$cmd" in
             ln -s ../usr/lib/os-release "$R/etc/os-release"
         fi
         prepare_guest
+        touch "$state/shell-deps-v1"
         echo 'Arch Linux ARM готов. Вход: garch shell' ;;
     update) pc -Syu "$@"; prepare_guest ;;
     install|remove|search|-Si|-Qi)

@@ -1,3 +1,64 @@
 # Interactive Arch shell. Package management runs in the Android host process.
-PS1='[arch \W]\$ '
+[[ $- == *i* && -z ${__garch_rc-} ]] || return 0
+__garch_rc=1
 pacman() { "$PREFIX/bin/garch" pacman "$@"; }
+garch() { "$PREFIX/bin/garch" "$@"; }
+
+# Catppuccin Mocha
+export LS_COLORS='di=1;38;2;137;180;250:ln=38;2;148;226;213:ex=1;38;2;166;227;161:or=38;2;243;139;168:pi=38;2;249;226;175:so=38;2;245;194;231'
+for __garch_e in tar tgz gz xz zst bz2 zip 7z rar apk jar deb; do LS_COLORS+=":*.$__garch_e=38;2;243;139;168"; done
+for __garch_e in c h cpp hpp rs go py sh java kt js ts lua; do LS_COLORS+=":*.$__garch_e=38;2;250;179;135"; done
+unset __garch_e
+alias ls='ls --color=auto' grep='grep --color=auto'
+command -v diff >/dev/null && alias diff='diff --color=auto'
+
+[[ -n ${GARCH_SHELL-} && -r $GARCH_SHELL/bash-completion/bash_completion ]] &&
+    source "$GARCH_SHELL/bash-completion/bash_completion"
+
+__garch_branch=
+__garch_color=
+__garch_prompt() {
+    local status=$?
+    __garch_color='38;2;166;227;161'
+    (( status == 0 )) || __garch_color='38;2;243;139;168'
+    __garch_branch=
+    if command -v git >/dev/null 2>&1; then
+        __garch_branch=$(git symbolic-ref --quiet --short HEAD 2>/dev/null ||
+            git rev-parse --short HEAD 2>/dev/null)
+        [[ -z $__garch_branch ]] || __garch_branch=" $__garch_branch"
+    fi
+    return "$status"
+}
+# Runs last, so it also covers a prompt that the user's own hook rebuilds.
+__garch_report() {
+    local status=$? IFS=' ' now
+    local -a functions=() aliases=()
+    history -a
+    # Names for the app's command colours. compgen -V (Bash 5.3) needs no fork.
+    if compgen -V functions -A function -X '_*' 2>/dev/null; [[ -n ${functions-} ]]; then
+        compgen -V aliases -a
+        now="$PATH;${functions[*]} ${aliases[*]}"
+        if [[ $now != "${__garch_sent-}" ]]; then
+            __garch_sent=$now
+            printf '\e]7777;garch;%s\a' "$now"
+        fi
+    fi
+    [[ $PS1 == *'133;B'* ]] || PS1+='\[\e]133;B\a\]'
+    return "$status"
+}
+# Values are referenced, never pasted into PS1: a branch name cannot run code.
+__garch_ps1='\[\e[1;38;2;166;227;161m\]${USER}@arch\[\e[0m\] \[\e[1;38;2;137;180;250m\]\w\[\e[0;38;2;203;166;247m\]${__garch_branch}\[\e[0m\] \[\e[1;${__garch_color}m\]›\[\e[0m\] \[\e]133;B\a\]'
+PS1=$__garch_ps1
+# The app draws history suggestions and input colours itself; these marks tell
+# it where the command line starts and ends.
+PS0=$'\e]133;C\a'
+PS2='\[\e]133;C;k=s\a\e[38;2;203;166;247m\]›\[\e[0m\] \[\e]133;B;k=s\a\]'
+shopt -s histappend
+
+# The user's own settings win. HOME is shared with Termux.
+[[ -r $HOME/.bashrc ]] && source "$HOME/.bashrc"
+if [[ ${PROMPT_COMMAND@a} != *a* ]]; then
+    PROMPT_COMMAND=(${PROMPT_COMMAND:+"$PROMPT_COMMAND"})
+fi
+[[ $PS1 != "$__garch_ps1" ]] || PROMPT_COMMAND=(__garch_prompt "${PROMPT_COMMAND[@]}")
+PROMPT_COMMAND+=(__garch_report)

@@ -1,0 +1,9 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# `pacman` for package hook scripts, which run while the outer pacman holds the lock.
+set -eu
+P=${PREFIX:?}
+state=$P/var/lib/garch
+root=${GARCH_ROOT:?}
+exec "$P/libexec/garch-pacman" --root "$root" --config "$state/pacman.conf" \
+    --dbpath "$root/var/lib/pacman" --gpgdir "$state/gnupg" --cachedir "$state/pkg" \
+    --hookdir "$state/hooks" --logfile "$state/pacman.log" "$@"

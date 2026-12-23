@@ -1,0 +1,1028 @@
+//! glibc filesystem, PTY/termios, `popen`/`pclose`, and `SIGSYS -> ENOSYS` hooks (`libfhs-glibc.so`).
+
+use crate::exec::posix_spawn;
+use crate::fast::{fhs_fast_active, fhs_sys5, fhs_tagged};
+use crate::fhsmap::fmap;
+use crate::sys::*;
+use core::ffi::{c_char, c_int, c_long, c_uint, c_ulong, c_void};
+use core::ptr;
+use core::sync::atomic::{AtomicI32, AtomicPtr, AtomicUsize, Ordering};
+
+unsafe extern "C" {
+    fn posix_spawn_file_actions_init(fa: *mut c_void) -> c_int;
+    fn posix_spawn_file_actions_adddup2(fa: *mut c_void, fd: c_int, newfd: c_int) -> c_int;
+    fn posix_spawn_file_actions_destroy(fa: *mut c_void) -> c_int;
+    fn fdopen(fd: c_int, mode: *const c_char) -> *mut c_void;
+    fn fclose(stream: *mut c_void) -> c_int;
+}
+
+#[inline(always)]
+pub unsafe fn load_sym(slot: &AtomicPtr<c_void>, sym: *const c_char) -> *mut c_void {
+    let mut p = slot.load(Ordering::Relaxed);
+    if p.is_null() {
+        p = unsafe { dlsym(RTLD_NEXT, sym) };
+        slot.store(p, Ordering::Relaxed);
+    }
+    p
+}
+
+// ------------------------------------------------------------------ PTY / legacy termios fallback
+// Android allows legacy TCGETS/TCSETS on app PTYs while blocking glibc's newer TCGETS2/TCSETS2.
+// glibc's `struct termios` on AArch64 is 60 bytes:
+//   0..4: c_iflag, 4..8: c_oflag, 8..12: c_cflag, 12..16: c_lflag,
+//   16: c_line, 17..49: c_cc[32], 52..56: c_ispeed, 56..60: c_ospeed.
+const TCGETS: c_ulong = 0x5401;
+const TCSETS: c_ulong = 0x5402;
+const TCSETSW: c_ulong = 0x5403;
+const TCSETSF: c_ulong = 0x5404;
+const TCSANOW: c_int = 0;
+const TCSADRAIN: c_int = 1;
+const TCSAFLUSH: c_int = 2;
+const CBAUD: u32 = 0x100f;
+const CIBAUD: u32 = 0x100f_0000;
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct GlibcTermios {
+    pub c_iflag: u32,
+    pub c_oflag: u32,
+    pub c_cflag: u32,
+    pub c_lflag: u32,
+    pub c_line: u8,
+    pub c_cc: [u8; 32],
+    pub __pad: [u8; 3],
+    pub c_ispeed: u32,
+    pub c_ospeed: u32,
+}
+
+const _: () = assert!(core::mem::size_of::<GlibcTermios>() == 60);
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn isatty(fd: c_int) -> c_int {
+    let mut t: GlibcTermios = unsafe { core::mem::zeroed() };
+    if unsafe { syscall3(SYS_ioctl, fd as c_long, TCGETS as c_long, (&mut t as *mut _) as c_long) } == 0 {
+        1
+    } else {
+        0
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tcgetattr(fd: c_int, t: *mut GlibcTermios) -> c_int {
+    static REAL: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+    let f: unsafe extern "C" fn(c_int, *mut GlibcTermios) -> c_int =
+        unsafe { core::mem::transmute(load_sym(&REAL, c"tcgetattr".as_ptr())) };
+    let saved = get_errno();
+    let rc = unsafe { f(fd, t) };
+    let err = get_errno();
+    if rc == 0 || (err != EACCES && err != EPERM) {
+        return rc;
+    }
+    let mut tmp: GlibcTermios = unsafe { core::mem::zeroed() };
+    if unsafe { syscall3(SYS_ioctl, fd as c_long, TCGETS as c_long, (&mut tmp as *mut _) as c_long) } < 0 {
+        return -1;
+    }
+    tmp.c_ospeed = tmp.c_cflag & CBAUD;
+    tmp.c_ispeed = (tmp.c_cflag & CIBAUD) >> 16;
+    if tmp.c_ispeed == 0 {
+        tmp.c_ispeed = tmp.c_ospeed;
+    }
+    unsafe { *t = tmp };
+    set_errno(saved);
+    0
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tcsetattr(
+    fd: c_int,
+    action: c_int,
+    t: *const GlibcTermios,
+) -> c_int {
+    static REAL: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+    let f: unsafe extern "C" fn(c_int, c_int, *const GlibcTermios) -> c_int =
+        unsafe { core::mem::transmute(load_sym(&REAL, c"tcsetattr".as_ptr())) };
+    let saved = get_errno();
+    let rc = unsafe { f(fd, action, t) };
+    let err = get_errno();
+    if rc == 0 || (err != EACCES && err != EPERM) {
+        return rc;
+    }
+    let req = match action {
+        TCSANOW => TCSETS,
+        TCSADRAIN => TCSETSW,
+        TCSAFLUSH => TCSETSF,
+        _ => {
+            set_errno(EINVAL);
+            return -1;
+        }
+    };
+    if unsafe { syscall3(SYS_ioctl, fd as c_long, req as c_long, t as c_long) } < 0 {
+        return -1;
+    }
+    set_errno(saved);
+    0
+}
+
+// ------------------------------------------------------------------ Filesystem hooks
+#[inline(always)]
+fn omode(fl: c_int, m: mode_t) -> mode_t {
+    if (fl & O_CREAT) != 0 || (fl & O_TMPFILE) == O_TMPFILE {
+        m
+    } else {
+        0
+    }
+}
+
+#[inline(always)]
+unsafe fn va_mode(fl: c_int, ap: &core::ffi::VaList) -> mode_t {
+    if (fl & O_CREAT) != 0 || (fl & O_TMPFILE) == O_TMPFILE {
+        let mut va = unsafe { Aarch64VaList::from_valist(ap) };
+        (unsafe { va.next_usize() }) as mode_t
+    } else {
+        0
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn open(mut p: *const c_char, fl: c_int, ap: ...) -> c_int {
+    let m = unsafe { va_mode(fl, &ap) };
+    static R: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+    let r: unsafe extern "C" fn(*const c_char, c_int, mode_t) -> c_int =
+        unsafe { core::mem::transmute(load_sym(&R, c"open".as_ptr())) };
+    let mut b = [0 as c_char; PATH_MAX];
+    p = unsafe { fmap(p, b.as_mut_ptr()) };
+    if fhs_fast_active() {
+        return unsafe {
+            fhs_tagged(
+                SYS_openat,
+                AT_FDCWD as c_long,
+                p as c_long,
+                fl as c_long,
+                omode(fl, m) as c_long,
+                0,
+            ) as c_int
+        };
+    }
+    unsafe { r(p, fl, m) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn open64(mut p: *const c_char, fl: c_int, ap: ...) -> c_int {
+    let m = unsafe { va_mode(fl, &ap) };
+    static R: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+    let r: unsafe extern "C" fn(*const c_char, c_int, mode_t) -> c_int =
+        unsafe { core::mem::transmute(load_sym(&R, c"open64".as_ptr())) };
+    let mut b = [0 as c_char; PATH_MAX];
+    p = unsafe { fmap(p, b.as_mut_ptr()) };
+    if fhs_fast_active() {
+        return unsafe {
+            fhs_tagged(
+                SYS_openat,
+                AT_FDCWD as c_long,
+                p as c_long,
+                fl as c_long,
+                omode(fl, m) as c_long,
+                0,
+            ) as c_int
+        };
+    }
+    unsafe { r(p, fl, m) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn openat(d: c_int, mut p: *const c_char, fl: c_int, ap: ...) -> c_int {
+    let m = unsafe { va_mode(fl, &ap) };
+    static R: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+    let r: unsafe extern "C" fn(c_int, *const c_char, c_int, mode_t) -> c_int =
+        unsafe { core::mem::transmute(load_sym(&R, c"openat".as_ptr())) };
+    let mut b = [0 as c_char; PATH_MAX];
+    p = unsafe { fmap(p, b.as_mut_ptr()) };
+    if fhs_fast_active() {
+        return unsafe {
+            fhs_tagged(
+                SYS_openat,
+                d as c_long,
+                p as c_long,
+                fl as c_long,
+                omode(fl, m) as c_long,
+                0,
+            ) as c_int
+        };
+    }
+    unsafe { r(d, p, fl, m) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn openat64(d: c_int, mut p: *const c_char, fl: c_int, ap: ...) -> c_int {
+    let m = unsafe { va_mode(fl, &ap) };
+    static R: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+    let r: unsafe extern "C" fn(c_int, *const c_char, c_int, mode_t) -> c_int =
+        unsafe { core::mem::transmute(load_sym(&R, c"openat64".as_ptr())) };
+    let mut b = [0 as c_char; PATH_MAX];
+    p = unsafe { fmap(p, b.as_mut_ptr()) };
+    if fhs_fast_active() {
+        return unsafe {
+            fhs_tagged(
+                SYS_openat,
+                d as c_long,
+                p as c_long,
+                fl as c_long,
+                omode(fl, m) as c_long,
+                0,
+            ) as c_int
+        };
+    }
+    unsafe { r(d, p, fl, m) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fopen(mut p: *const c_char, m: *const c_char) -> *mut c_void {
+    static R: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+    let r: unsafe extern "C" fn(*const c_char, *const c_char) -> *mut c_void =
+        unsafe { core::mem::transmute(load_sym(&R, c"fopen".as_ptr())) };
+    let mut b = [0 as c_char; PATH_MAX];
+    p = unsafe { fmap(p, b.as_mut_ptr()) };
+    unsafe { r(p, m) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fopen64(mut p: *const c_char, m: *const c_char) -> *mut c_void {
+    static R: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+    let r: unsafe extern "C" fn(*const c_char, *const c_char) -> *mut c_void =
+        unsafe { core::mem::transmute(load_sym(&R, c"fopen64".as_ptr())) };
+    let mut b = [0 as c_char; PATH_MAX];
+    p = unsafe { fmap(p, b.as_mut_ptr()) };
+    unsafe { r(p, m) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn stat(mut p: *const c_char, s: *mut Stat) -> c_int {
+    static R: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+    let r: unsafe extern "C" fn(*const c_char, *mut Stat) -> c_int =
+        unsafe { core::mem::transmute(load_sym(&R, c"stat".as_ptr())) };
+    let mut b = [0 as c_char; PATH_MAX];
+    p = unsafe { fmap(p, b.as_mut_ptr()) };
+    if fhs_fast_active() {
+        return unsafe {
+            fhs_tagged(SYS_newfstatat, AT_FDCWD as c_long, p as c_long, s as c_long, 0, 0) as c_int
+        };
+    }
+    unsafe { r(p, s) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lstat(mut p: *const c_char, s: *mut Stat) -> c_int {
+    static R: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+    let r: unsafe extern "C" fn(*const c_char, *mut Stat) -> c_int =
+        unsafe { core::mem::transmute(load_sym(&R, c"lstat".as_ptr())) };
+    let mut b = [0 as c_char; PATH_MAX];
+    p = unsafe { fmap(p, b.as_mut_ptr()) };
+    if fhs_fast_active() {
+        return unsafe {
+            fhs_tagged(
+                SYS_newfstatat,
+                AT_FDCWD as c_long,
+                p as c_long,
+                s as c_long,
+                AT_SYMLINK_NOFOLLOW as c_long,
+                0,
+            ) as c_int
+        };
+    }
+    unsafe { r(p, s) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn stat64(mut p: *const c_char, s: *mut Stat) -> c_int {
+    static R: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+    let r: unsafe extern "C" fn(*const c_char, *mut Stat) -> c_int =
+        unsafe { core::mem::transmute(load_sym(&R, c"stat64".as_ptr())) };
+    let mut b = [0 as c_char; PATH_MAX];
+    p = unsafe { fmap(p, b.as_mut_ptr()) };
+    if fhs_fast_active() {
+        return unsafe {
+            fhs_tagged(SYS_newfstatat, AT_FDCWD as c_long, p as c_long, s as c_long, 0, 0) as c_int
+        };
+    }
+    unsafe { r(p, s) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lstat64(mut p: *const c_char, s: *mut Stat) -> c_int {
+    static R: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+    let r: unsafe extern "C" fn(*const c_char, *mut Stat) -> c_int =
+        unsafe { core::mem::transmute(load_sym(&R, c"lstat64".as_ptr())) };
+    let mut b = [0 as c_char; PATH_MAX];
+    p = unsafe { fmap(p, b.as_mut_ptr()) };
+    if fhs_fast_active() {
+        return unsafe {
+            fhs_tagged(
+                SYS_newfstatat,
+                AT_FDCWD as c_long,
+                p as c_long,
+                s as c_long,
+                AT_SYMLINK_NOFOLLOW as c_long,
+                0,
+            ) as c_int
+        };
+    }
+    unsafe { r(p, s) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fstatat(d: c_int, mut p: *const c_char, s: *mut Stat, f: c_int) -> c_int {
+    static R: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+    let r: unsafe extern "C" fn(c_int, *const c_char, *mut Stat, c_int) -> c_int =
+        unsafe { core::mem::transmute(load_sym(&R, c"fstatat".as_ptr())) };
+    let mut b = [0 as c_char; PATH_MAX];
+    p = unsafe { fmap(p, b.as_mut_ptr()) };
+    if fhs_fast_active() {
+        return unsafe {
+            fhs_tagged(
+                SYS_newfstatat,
+                d as c_long,
+                p as c_long,
+                s as c_long,
+                f as c_long,
+                0,
+            ) as c_int
+        };
+    }
+    unsafe { r(d, p, s, f) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fstatat64(
+    d: c_int,
+    mut p: *const c_char,
+    s: *mut Stat,
+    f: c_int,
+) -> c_int {
+    static R: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+    let r: unsafe extern "C" fn(c_int, *const c_char, *mut Stat, c_int) -> c_int =
+        unsafe { core::mem::transmute(load_sym(&R, c"fstatat64".as_ptr())) };
+    let mut b = [0 as c_char; PATH_MAX];
+    p = unsafe { fmap(p, b.as_mut_ptr()) };
+    if fhs_fast_active() {
+        return unsafe {
+            fhs_tagged(
+                SYS_newfstatat,
+                d as c_long,
+                p as c_long,
+                s as c_long,
+                f as c_long,
+                0,
+            ) as c_int
+        };
+    }
+    unsafe { r(d, p, s, f) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn statx(
+    d: c_int,
+    mut p: *const c_char,
+    f: c_int,
+    m: c_uint,
+    s: *mut c_void,
+) -> c_int {
+    static R: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+    let r: unsafe extern "C" fn(c_int, *const c_char, c_int, c_uint, *mut c_void) -> c_int =
+        unsafe { core::mem::transmute(load_sym(&R, c"statx".as_ptr())) };
+    let mut b = [0 as c_char; PATH_MAX];
+    p = unsafe { fmap(p, b.as_mut_ptr()) };
+    if fhs_fast_active() {
+        return unsafe {
+            fhs_tagged(
+                SYS_statx,
+                d as c_long,
+                p as c_long,
+                f as c_long,
+                m as c_long,
+                s as c_long,
+            ) as c_int
+        };
+    }
+    unsafe { r(d, p, f, m, s) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn access(mut p: *const c_char, m: c_int) -> c_int {
+    static R: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+    let r: unsafe extern "C" fn(*const c_char, c_int) -> c_int =
+        unsafe { core::mem::transmute(load_sym(&R, c"access".as_ptr())) };
+    let mut b = [0 as c_char; PATH_MAX];
+    p = unsafe { fmap(p, b.as_mut_ptr()) };
+    if fhs_fast_active() {
+        return unsafe {
+            fhs_tagged(SYS_faccessat, AT_FDCWD as c_long, p as c_long, m as c_long, 0, 0) as c_int
+        };
+    }
+    unsafe { r(p, m) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn faccessat(d: c_int, mut p: *const c_char, m: c_int, f: c_int) -> c_int {
+    static R: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+    let r: unsafe extern "C" fn(c_int, *const c_char, c_int, c_int) -> c_int =
+        unsafe { core::mem::transmute(load_sym(&R, c"faccessat".as_ptr())) };
+    let mut b = [0 as c_char; PATH_MAX];
+    p = unsafe { fmap(p, b.as_mut_ptr()) };
+    if fhs_fast_active() && f == 0 {
+        return unsafe {
+            fhs_tagged(SYS_faccessat, d as c_long, p as c_long, m as c_long, 0, 0) as c_int
+        };
+    }
+    unsafe { r(d, p, m, f) }
+}
+
+unsafe fn fhs_selfexe(p: *const c_char, b: *mut c_char, n: usize) -> isize {
+    if p.is_null() || !unsafe { c_eq(p, b"/proc/self/exe") } {
+        return -2;
+    }
+    let fe = unsafe { getenv(c"FHS_EXE".as_ptr()) };
+    if fe.is_null() || unsafe { *fe == 0 } {
+        return -2;
+    }
+    let s = unsafe { c_slice(fe) };
+    let l = s.len().min(n);
+    unsafe {
+        ptr::copy_nonoverlapping(s.as_ptr(), b as *mut u8, l);
+    }
+    l as isize
+}
+
+/// Shows an absolute link target inside the Arch root as the guest sees it. `/proc` links stay as is.
+unsafe fn guest_link(link: *const c_char, b: *mut c_char, n: usize, read: impl Fn(*mut c_char, usize) -> isize) -> isize {
+    if !crate::fhsmap::fhs_arch_mode() || (!link.is_null() && unsafe { crate::fhsmap::pre_ptr(link as *const u8, b"/proc") }) {
+        return read(b, n);
+    }
+    let mut full = [0 as c_char; PATH_MAX];
+    let len = read(full.as_mut_ptr(), if n == 0 { 0 } else { PATH_MAX });
+    if len <= 0 {
+        return len;
+    }
+    let bytes = unsafe { core::slice::from_raw_parts(full.as_ptr() as *const u8, len as usize) };
+    let shown = &bytes[crate::glibc_fs::guest_offset(bytes)..];
+    let count = shown.len().min(n);
+    unsafe { ptr::copy_nonoverlapping(shown.as_ptr(), b as *mut u8, count) };
+    count as isize
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn readlink(mut p: *const c_char, b: *mut c_char, n: usize) -> isize {
+    static R: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+    let r: unsafe extern "C" fn(*const c_char, *mut c_char, usize) -> isize =
+        unsafe { core::mem::transmute(load_sym(&R, c"readlink".as_ptr())) };
+    let x = unsafe { fhs_selfexe(p, b, n) };
+    if x != -2 {
+        return x;
+    }
+    let mut buf = [0 as c_char; PATH_MAX];
+    p = unsafe { fmap(p, buf.as_mut_ptr()) };
+    let read = |b: *mut c_char, n: usize| {
+        if fhs_fast_active() {
+            return unsafe {
+                fhs_tagged(
+                    SYS_readlinkat,
+                    AT_FDCWD as c_long,
+                    p as c_long,
+                    b as c_long,
+                    n as c_long,
+                    0,
+                ) as isize
+            };
+        }
+        unsafe { r(p, b, n) }
+    };
+    unsafe { guest_link(p, b, n, read) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn readlinkat(
+    d: c_int,
+    mut p: *const c_char,
+    b: *mut c_char,
+    n: usize,
+) -> isize {
+    static R: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+    let r: unsafe extern "C" fn(c_int, *const c_char, *mut c_char, usize) -> isize =
+        unsafe { core::mem::transmute(load_sym(&R, c"readlinkat".as_ptr())) };
+    let x = unsafe { fhs_selfexe(p, b, n) };
+    if x != -2 {
+        return x;
+    }
+    let mut buf = [0 as c_char; PATH_MAX];
+    p = unsafe { fmap(p, buf.as_mut_ptr()) };
+    let read = |b: *mut c_char, n: usize| {
+        if fhs_fast_active() {
+            return unsafe {
+                fhs_tagged(
+                    SYS_readlinkat,
+                    d as c_long,
+                    p as c_long,
+                    b as c_long,
+                    n as c_long,
+                    0,
+                ) as isize
+            };
+        }
+        unsafe { r(d, p, b, n) }
+    };
+    unsafe { guest_link(p, b, n, read) }
+}
+
+// ------------------------------------------------------------------ popen / pclose
+struct PopSlot {
+    f: AtomicUsize,
+    pid: AtomicI32,
+}
+
+const POP_ZERO: PopSlot = PopSlot {
+    f: AtomicUsize::new(0),
+    pid: AtomicI32::new(0),
+};
+static POPS: [PopSlot; 256] = [POP_ZERO; 256];
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn popen(cmd: *const c_char, mode: *const c_char) -> *mut c_void {
+    if cmd.is_null() || mode.is_null() {
+        set_errno(EINVAL);
+        return ptr::null_mut();
+    }
+    let rd = unsafe { *(mode as *const u8) == b'r' };
+    let mut p = [0 as c_int; 2];
+    if unsafe { syscall2(SYS_pipe2, p.as_mut_ptr() as c_long, O_CLOEXEC as c_long) } != 0 {
+        return ptr::null_mut();
+    }
+    // glibc's posix_spawn_file_actions_t is 80 bytes (8-byte aligned).
+    #[repr(C, align(8))]
+    struct SpawnActions([u8; 128]);
+    let mut fa = SpawnActions([0u8; 128]);
+    let fa_ptr = fa.0.as_mut_ptr() as *mut c_void;
+    let _ = unsafe { posix_spawn_file_actions_init(fa_ptr) };
+    if rd {
+        let _ = unsafe { posix_spawn_file_actions_adddup2(fa_ptr, p[1], 1) };
+    } else {
+        let _ = unsafe { posix_spawn_file_actions_adddup2(fa_ptr, p[0], 0) };
+    }
+    let av: [*mut c_char; 4] = [
+        c"sh".as_ptr() as *mut c_char,
+        c"-c".as_ptr() as *mut c_char,
+        cmd as *mut c_char,
+        ptr::null_mut(),
+    ];
+    let mut pid: pid_t = 0;
+    let r = unsafe {
+        posix_spawn(
+            &mut pid,
+            c"/bin/sh".as_ptr(),
+            fa_ptr,
+            ptr::null(),
+            av.as_ptr(),
+            environ,
+        )
+    };
+    let _ = unsafe { posix_spawn_file_actions_destroy(fa_ptr) };
+    if r != 0 {
+        let _ = unsafe { syscall1(SYS_close, p[0] as c_long) };
+        let _ = unsafe { syscall1(SYS_close, p[1] as c_long) };
+        set_errno(r);
+        return ptr::null_mut();
+    }
+    let mine = if rd { p[0] } else { p[1] };
+    let theirs = if rd { p[1] } else { p[0] };
+    let _ = unsafe { syscall1(SYS_close, theirs as c_long) };
+    let f = unsafe { fdopen(mine, if rd { c"r".as_ptr() } else { c"w".as_ptr() }) };
+    if f.is_null() {
+        let _ = unsafe { syscall1(SYS_close, mine as c_long) };
+        return ptr::null_mut();
+    }
+    for slot in &POPS {
+        if slot
+            .f
+            .compare_exchange(0, f as usize, Ordering::AcqRel, Ordering::Relaxed)
+            .is_ok()
+        {
+            slot.pid.store(pid, Ordering::Release);
+            break;
+        }
+    }
+    f
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pclose(f: *mut c_void) -> c_int {
+    let mut pid: pid_t = -1;
+    let target = f as usize;
+    if target != 0 {
+        for slot in &POPS {
+            if slot.f.load(Ordering::Acquire) == target
+                && slot
+                    .f
+                    .compare_exchange(target, 0, Ordering::AcqRel, Ordering::Relaxed)
+                    .is_ok()
+            {
+                pid = slot.pid.load(Ordering::Acquire);
+                break;
+            }
+        }
+    }
+    let _ = unsafe { fclose(f) };
+    if pid < 0 {
+        return -1;
+    }
+    let mut st: c_int = 0;
+    while unsafe {
+        syscall4(
+            SYS_wait4,
+            pid as c_long,
+            (&mut st as *mut c_int) as c_long,
+            0,
+            0,
+        )
+    } < 0
+        && get_errno() == EINTR
+    {}
+    st
+}
+
+// ------------------------------------------------------------------ Legacy & _FORTIFY wrappers
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn __xstat(_v: c_int, mut p: *const c_char, s: *mut Stat) -> c_int {
+    let mut b = [0 as c_char; PATH_MAX];
+    p = unsafe { fmap(p, b.as_mut_ptr()) };
+    unsafe { fhs_sys5(SYS_newfstatat, AT_FDCWD as c_long, p as c_long, s as c_long, 0, 0) as c_int }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn __xstat64(_v: c_int, mut p: *const c_char, s: *mut Stat) -> c_int {
+    let mut b = [0 as c_char; PATH_MAX];
+    p = unsafe { fmap(p, b.as_mut_ptr()) };
+    unsafe { fhs_sys5(SYS_newfstatat, AT_FDCWD as c_long, p as c_long, s as c_long, 0, 0) as c_int }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn __lxstat(_v: c_int, mut p: *const c_char, s: *mut Stat) -> c_int {
+    let mut b = [0 as c_char; PATH_MAX];
+    p = unsafe { fmap(p, b.as_mut_ptr()) };
+    unsafe {
+        fhs_sys5(
+            SYS_newfstatat,
+            AT_FDCWD as c_long,
+            p as c_long,
+            s as c_long,
+            AT_SYMLINK_NOFOLLOW as c_long,
+            0,
+        ) as c_int
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn __lxstat64(_v: c_int, mut p: *const c_char, s: *mut Stat) -> c_int {
+    let mut b = [0 as c_char; PATH_MAX];
+    p = unsafe { fmap(p, b.as_mut_ptr()) };
+    unsafe {
+        fhs_sys5(
+            SYS_newfstatat,
+            AT_FDCWD as c_long,
+            p as c_long,
+            s as c_long,
+            AT_SYMLINK_NOFOLLOW as c_long,
+            0,
+        ) as c_int
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn __fxstatat(
+    _v: c_int,
+    d: c_int,
+    mut p: *const c_char,
+    s: *mut Stat,
+    fl: c_int,
+) -> c_int {
+    let mut b = [0 as c_char; PATH_MAX];
+    p = unsafe { fmap(p, b.as_mut_ptr()) };
+    unsafe {
+        fhs_sys5(
+            SYS_newfstatat,
+            d as c_long,
+            p as c_long,
+            s as c_long,
+            fl as c_long,
+            0,
+        ) as c_int
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn __fxstatat64(
+    _v: c_int,
+    d: c_int,
+    mut p: *const c_char,
+    s: *mut Stat,
+    fl: c_int,
+) -> c_int {
+    let mut b = [0 as c_char; PATH_MAX];
+    p = unsafe { fmap(p, b.as_mut_ptr()) };
+    unsafe {
+        fhs_sys5(
+            SYS_newfstatat,
+            d as c_long,
+            p as c_long,
+            s as c_long,
+            fl as c_long,
+            0,
+        ) as c_int
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn __open_2(mut p: *const c_char, fl: c_int) -> c_int {
+    static R: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+    let r: unsafe extern "C" fn(*const c_char, c_int, mode_t) -> c_int =
+        unsafe { core::mem::transmute(load_sym(&R, c"open".as_ptr())) };
+    let mut b = [0 as c_char; PATH_MAX];
+    p = unsafe { fmap(p, b.as_mut_ptr()) };
+    if fhs_fast_active() {
+        return unsafe {
+            fhs_tagged(SYS_openat, AT_FDCWD as c_long, p as c_long, fl as c_long, 0, 0) as c_int
+        };
+    }
+    unsafe { r(p, fl, 0) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn __open64_2(mut p: *const c_char, fl: c_int) -> c_int {
+    static R: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+    let r: unsafe extern "C" fn(*const c_char, c_int, mode_t) -> c_int =
+        unsafe { core::mem::transmute(load_sym(&R, c"open64".as_ptr())) };
+    let mut b = [0 as c_char; PATH_MAX];
+    p = unsafe { fmap(p, b.as_mut_ptr()) };
+    if fhs_fast_active() {
+        return unsafe {
+            fhs_tagged(SYS_openat, AT_FDCWD as c_long, p as c_long, fl as c_long, 0, 0) as c_int
+        };
+    }
+    unsafe { r(p, fl, 0) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn __openat_2(d: c_int, mut p: *const c_char, fl: c_int) -> c_int {
+    static R: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+    let r: unsafe extern "C" fn(c_int, *const c_char, c_int, mode_t) -> c_int =
+        unsafe { core::mem::transmute(load_sym(&R, c"openat".as_ptr())) };
+    let mut b = [0 as c_char; PATH_MAX];
+    p = unsafe { fmap(p, b.as_mut_ptr()) };
+    if fhs_fast_active() {
+        return unsafe {
+            fhs_tagged(SYS_openat, d as c_long, p as c_long, fl as c_long, 0, 0) as c_int
+        };
+    }
+    unsafe { r(d, p, fl, 0) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn __openat64_2(d: c_int, mut p: *const c_char, fl: c_int) -> c_int {
+    static R: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+    let r: unsafe extern "C" fn(c_int, *const c_char, c_int, mode_t) -> c_int =
+        unsafe { core::mem::transmute(load_sym(&R, c"openat64".as_ptr())) };
+    let mut b = [0 as c_char; PATH_MAX];
+    p = unsafe { fmap(p, b.as_mut_ptr()) };
+    if fhs_fast_active() {
+        return unsafe {
+            fhs_tagged(SYS_openat, d as c_long, p as c_long, fl as c_long, 0, 0) as c_int
+        };
+    }
+    unsafe { r(d, p, fl, 0) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn __readlink_chk(
+    p: *const c_char,
+    b: *mut c_char,
+    n: usize,
+    _bl: usize,
+) -> isize {
+    unsafe { readlink(p, b, n) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn __readlinkat_chk(
+    d: c_int,
+    p: *const c_char,
+    b: *mut c_char,
+    n: usize,
+    _bl: usize,
+) -> isize {
+    unsafe { readlinkat(d, p, b, n) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn opendir(mut p: *const c_char) -> *mut c_void {
+    static R: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+    let r: unsafe extern "C" fn(*const c_char) -> *mut c_void =
+        unsafe { core::mem::transmute(load_sym(&R, c"opendir".as_ptr())) };
+    let mut b = [0 as c_char; PATH_MAX];
+    p = unsafe { fmap(p, b.as_mut_ptr()) };
+    unsafe { r(p) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn chdir(mut p: *const c_char) -> c_int {
+    static R: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+    let r: unsafe extern "C" fn(*const c_char) -> c_int =
+        unsafe { core::mem::transmute(load_sym(&R, c"chdir".as_ptr())) };
+    let mut b = [0 as c_char; PATH_MAX];
+    p = unsafe { fmap(p, b.as_mut_ptr()) };
+    unsafe { r(p) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mkdir(mut p: *const c_char, m: mode_t) -> c_int {
+    static R: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+    let r: unsafe extern "C" fn(*const c_char, mode_t) -> c_int =
+        unsafe { core::mem::transmute(load_sym(&R, c"mkdir".as_ptr())) };
+    let mut b = [0 as c_char; PATH_MAX];
+    p = unsafe { fmap(p, b.as_mut_ptr()) };
+    if fhs_fast_active() {
+        return unsafe {
+            fhs_tagged(SYS_mkdirat, AT_FDCWD as c_long, p as c_long, m as c_long, 0, 0) as c_int
+        };
+    }
+    unsafe { r(p, m) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn unlink(mut p: *const c_char) -> c_int {
+    static R: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+    let r: unsafe extern "C" fn(*const c_char) -> c_int =
+        unsafe { core::mem::transmute(load_sym(&R, c"unlink".as_ptr())) };
+    let mut b = [0 as c_char; PATH_MAX];
+    p = unsafe { fmap(p, b.as_mut_ptr()) };
+    if fhs_fast_active() {
+        return unsafe { fhs_tagged(SYS_unlinkat, AT_FDCWD as c_long, p as c_long, 0, 0, 0) as c_int };
+    }
+    unsafe { r(p) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rmdir(mut p: *const c_char) -> c_int {
+    static R: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+    let r: unsafe extern "C" fn(*const c_char) -> c_int =
+        unsafe { core::mem::transmute(load_sym(&R, c"rmdir".as_ptr())) };
+    let mut b = [0 as c_char; PATH_MAX];
+    p = unsafe { fmap(p, b.as_mut_ptr()) };
+    if fhs_fast_active() {
+        return unsafe {
+            fhs_tagged(
+                SYS_unlinkat,
+                AT_FDCWD as c_long,
+                p as c_long,
+                AT_REMOVEDIR as c_long,
+                0,
+                0,
+            ) as c_int
+        };
+    }
+    unsafe { r(p) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dlopen(mut p: *const c_char, fl: c_int) -> *mut c_void {
+    static R: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+    let r: unsafe extern "C" fn(*const c_char, c_int) -> *mut c_void =
+        unsafe { core::mem::transmute(load_sym(&R, c"dlopen".as_ptr())) };
+    if p.is_null() {
+        return unsafe { r(p, fl) };
+    }
+    let mut b = [0 as c_char; PATH_MAX];
+    p = unsafe { fmap(p, b.as_mut_ptr()) };
+    unsafe { r(p, fl) }
+}
+
+// ------------------------------------------------------------------ SIGSYS -> ENOSYS
+// Verified glibc AArch64 struct layouts:
+//   struct sigaction: size 152, sa_sigaction @ 0, sa_mask @ 8 (128 bytes), sa_flags @ 136 (c_int), sa_restorer @ 144
+//   siginfo_t: si_code @ 8 (i32), si_syscall @ 24 (i32)
+//   ucontext_t: uc_mcontext.regs @ 184 (u64[31])
+const SIGSYS: c_int = 31;
+const SA_SIGINFO: c_int = 4;
+const SA_NODEFER: c_int = 0x4000_0000;
+const SYS_SECCOMP_SI_CODE: c_int = 1;
+
+#[repr(C)]
+struct GlibcSigaction {
+    sa_handler: usize,
+    sa_mask: [u64; 16],
+    sa_flags: c_int,
+    __pad: c_int,
+    sa_restorer: usize,
+}
+
+const _: () = assert!(core::mem::size_of::<GlibcSigaction>() == 152);
+
+static FHS_SIGSYS_ON: AtomicI32 = AtomicI32::new(0);
+static FHS_SIGSYS_LOG: AtomicI32 = AtomicI32::new(0);
+static REAL_SIGACTION: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+
+unsafe extern "C" fn fhs_sigsys_handler(_sig: c_int, si: *mut u8, uc: *mut u8) {
+    if si.is_null() || uc.is_null() {
+        return;
+    }
+    let si_code = unsafe { *(si.add(8) as *const i32) };
+    if si_code != SYS_SECCOMP_SI_CODE {
+        return;
+    }
+    if FHS_SIGSYS_LOG.load(Ordering::Relaxed) != 0 {
+        let nr = unsafe { *(si.add(24) as *const i32) } as u32;
+        let mut msg = [0u8; 64];
+        let head = b"fhs: SIGSYS syscall ";
+        msg[..head.len()].copy_from_slice(head);
+        let mut n = head.len();
+        let mut digits = [0u8; 12];
+        let mut k = 0usize;
+        let mut v = nr;
+        loop {
+            digits[k] = b'0' + (v % 10) as u8;
+            k += 1;
+            v /= 10;
+            if v == 0 {
+                break;
+            }
+        }
+        while k > 0 {
+            k -= 1;
+            msg[n] = digits[k];
+            n += 1;
+        }
+        let tail = b" -> ENOSYS\n";
+        msg[n..n + tail.len()].copy_from_slice(tail);
+        n += tail.len();
+        unsafe { write_stderr(&msg[..n]) };
+    }
+    let regs0 = unsafe { uc.add(184) as *mut u64 };
+    unsafe {
+        *regs0 = (-(ENOSYS as i64)) as u64;
+    }
+}
+
+pub unsafe fn fhs_sigsys_init() {
+    let off = unsafe { getenv(c"FHS_SIGSYS".as_ptr()) };
+    if !off.is_null() && unsafe { c_eq(off, b"0") } {
+        return;
+    }
+    let log = if unsafe { getenv(c"FHS_SIGSYS_LOG".as_ptr()) }.is_null() {
+        0
+    } else {
+        1
+    };
+    FHS_SIGSYS_LOG.store(log, Ordering::Relaxed);
+
+    let real = unsafe { load_sym(&REAL_SIGACTION, c"sigaction".as_ptr()) };
+    if real.is_null() {
+        return;
+    }
+    let f: unsafe extern "C" fn(c_int, *const GlibcSigaction, *mut GlibcSigaction) -> c_int =
+        unsafe { core::mem::transmute(real) };
+    let sa = GlibcSigaction {
+        sa_handler: fhs_sigsys_handler as *const () as usize,
+        sa_mask: [0; 16],
+        sa_flags: SA_SIGINFO | SA_NODEFER,
+        __pad: 0,
+        sa_restorer: 0,
+    };
+    if unsafe { f(SIGSYS, &sa, ptr::null_mut()) } == 0 {
+        FHS_SIGSYS_ON.store(1, Ordering::Release);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sigaction(
+    sig: c_int,
+    act: *const c_void,
+    old: *mut c_void,
+) -> c_int {
+    let real = unsafe { load_sym(&REAL_SIGACTION, c"sigaction".as_ptr()) };
+    let f: unsafe extern "C" fn(c_int, *const c_void, *mut c_void) -> c_int =
+        unsafe { core::mem::transmute(real) };
+    if sig == SIGSYS && FHS_SIGSYS_ON.load(Ordering::Acquire) != 0 && !act.is_null() {
+        if !old.is_null() {
+            let _ = unsafe { f(sig, ptr::null(), old) };
+        }
+        return 0;
+    }
+    unsafe { f(sig, act, old) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn signal(sig: c_int, h: usize) -> usize {
+    static R: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+    let f: unsafe extern "C" fn(c_int, usize) -> usize =
+        unsafe { core::mem::transmute(load_sym(&R, c"signal".as_ptr())) };
+    if sig == SIGSYS && FHS_SIGSYS_ON.load(Ordering::Acquire) != 0 {
+        return 0; // SIG_DFL
+    }
+    unsafe { f(sig, h) }
+}

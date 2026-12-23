@@ -5,7 +5,7 @@ Unofficial fork of [Termux](https://github.com/termux/termux-app) (GPLv3). Not a
 ## What is added
 - **Mod system**: built-in mods (compiled in) and third-party mods in `~/.termux/mods/` (`mod.json` + `classes.dex` + `lib/`), crash-loop guard (`~/.termux/mods/DISABLED`).
 - **Built-in mods**: *Mods* manager, *Privileged shell* (built-in ADB over Wireless debugging, `gsh` command, no Shizuku needed), *Arch Linux ARM* (runtime + UI), GL demo.
-- **glibc/FHS shim** (`god/fhs`): run stock glibc binaries without a runner, `/lib /usr /bin /etc /tmp /var` path emulation (LD_PRELOAD for dynamic programs, seccomp supervisor `fhs-run` for static ones).
+- **glibc/FHS shim** (`god/fhs-rs`): run stock glibc binaries without a runner, `/lib /usr /bin /etc /tmp /var` path emulation (LD_PRELOAD for dynamic programs, seccomp supervisor `fhs-run` for static ones).
 - **`dsu`** (`god/runtime/dsu`): commands as the Android `shell` user (uid 2000) via Shizuku (`rish`) or ADB wireless debugging; not root, and Termux programs are not visible to that user. `dsu -c 'cmd'`, `dsu cmd args`, `dsu status`, `dsu pair CODE`, interactive `dsu` (adb PTY), `dsu push FILE`, experimental `dsu --tx` (`tx CMD` runs a Termux program from the shell session); wrappers `gpm gam gset gcmd gdumpsys gwm gappops` (`dsu --install-wrappers`). `gsh` is kept as a compatibility wrapper. Plan: `dsu-plan.md`.
 - **`god/mods/dsuset`**: external mod (build with `modbuild god/mods/dsuset`, loaded at Termux start) that switches Wireless debugging on/off from the app via `am broadcast -a dsu.ADB_WIFI --ei value 0|1`; `dsu` uses it to re-enable debugging automatically.
 - **`garch`** installs Arch Linux ARM under `$PREFIX/arch`. The Bionic pacman client manages the Arch loader and glibc. See [setup and commands](../app-rust/README.md#arch-linux-arm).
@@ -14,10 +14,10 @@ Unofficial fork of [Termux](https://github.com/termux/termux-app) (GPLv3). Not a
 ## Layout
 - `app/src/main/java/com/termux/mod` loader (`ModLoader`, `Builtin`, `GodRuntime`, `ModActivity`)
 - `app/src/main/java/{modsmgr,adbfind,glibcrt,gldemo,godui}` built-in mods and the UI kit
-- `god/fhs` shim sources, `god/runtime` scripts, `god/build-local.sh` on-device build
+- `god/fhs-rs` Rust shim sources, `god/fhs` C reference for tests, `god/runtime` scripts, `god/build-local.sh` on-device build
 
 ## Build
-`god/build-local.sh` builds the APK on an aarch64 Termux device (Java 17, no NDK needed; native libs are built with Termux clang).
+`god/build-local.sh` builds the APK on an aarch64 Termux device (Java 17 and Rust with edition 2024 support, no NDK needed; native libs are built with Termux clang).
 The debug build is signed with Termux's public test key (`app/testkey_untrusted.jks`): do not distribute builds signed with it
 to other people; create your own keystore for releases.
 

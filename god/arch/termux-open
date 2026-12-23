@@ -1,0 +1,18 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# termux-open, xdg-open and termux-setup-storage for Arch: runs Termux's script in the Android host.
+set -eu
+P=${PREFIX:?}
+tool=${0##*/}
+[[ $tool != xdg-open ]] || tool=termux-open
+args=("$@")
+if (( $# )); then
+    # The guest sees its own /usr, /etc and /tmp. Other apps need the real path.
+    file=${!#}
+    if [[ $file == /* && -e $P/arch$file ]]; then file=$P/arch$file; fi
+    if [[ -e $file ]]; then args[$#-1]=$(realpath -- "$file"); fi
+fi
+# shellcheck disable=SC1091
+source "$P/var/lib/garch/android-env"
+package=${P#/data/data/}
+exec /system/bin/env -u LD_PRELOAD HOME="$HOME" TERMUX_APP__PACKAGE_NAME="${package%%/*}" \
+    PATH="$P/bin:/system/bin" TMPDIR="$P/tmp" LANG=C.UTF-8 "$P/bin/$tool" "${args[@]}"

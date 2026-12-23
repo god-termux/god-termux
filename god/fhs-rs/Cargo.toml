@@ -1,0 +1,29 @@
+[package]
+name = "god-fhs-rs"
+version = "0.1.0"
+edition = "2024"
+description = "Rust implementation of god-termux FHS/glibc LD_PRELOAD shim and seccomp supervisor"
+
+[lib]
+name = "fhs"
+crate-type = ["cdylib", "rlib"]
+path = "src/lib.rs"
+
+[[bin]]
+name = "fhs-run"
+path = "src/bin/fhs_run.rs"
+
+[features]
+default = []
+glibc = []
+no_vm_readv = []
+
+[profile.release]
+opt-level = 2
+panic = "abort"
+lto = true
+codegen-units = 1
+strip = "debuginfo"
+
+[profile.dev]
+panic = "abort"

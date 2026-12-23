@@ -18,6 +18,9 @@ INPUTS = {
              "530e50d7edbb2a22581c6d6707d2113240276c1bec4ee39a99488e1243c32171"),
     "archlinuxarm.gpg": ("https://raw.githubusercontent.com/archlinuxarm/archlinuxarm-keyring/master/archlinuxarm.gpg",
                         "50a08f82ce3cd524a552da4bfa37f3e04b2c9da468e2fce5783474b58a34c518"),
+    # Shell extras, shipped as the upstream release archives.
+    "bash-completion.tar.xz": ("https://github.com/scop/bash-completion/releases/download/2.17.0/bash-completion-2.17.0.tar.xz",
+                               "dd9d825e496435fb3beba3ae7bea9f77e821e894667d07431d1d4c8c570b9e58"),
 }
 
 

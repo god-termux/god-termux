@@ -163,6 +163,47 @@ static char** envexe(struct prep_mem* m, char** e, const char* real) {
   r[k++] = "FHS_ARCH=1";
   r[k] = NULL; return r;
 }
+// Arch programs may name private library folders in DT_RUNPATH (perl:
+// /usr/lib/perl5/.../CORE). The loader opens those itself, past our path
+// mapping, so hand it the same folders inside the Arch root. Returns the
+// --library-path value, or the default one when there is nothing to add.
+static char* arch_libpath(struct prep_mem* mem, const char* file) {
+  static const char base[] = ARCH_RUNTIME ":" ARCH_ROOT "/usr/lib";
+  char* out = (char*)base;
+  int fd = FHS_SYS5(SYS_openat, AT_FDCWD, file, O_RDONLY | O_CLOEXEC, 0, 0);
+  if (fd < 0) return out;
+  Elf64_Ehdr eh; Elf64_Phdr ph[32]; Elf64_Dyn dyn; char list[512];
+  unsigned long long dynoff = 0, dynsize = 0, strtab = 0, rpath = 0, runpath = 0, str = 0;
+  int count = 0;
+  if (pread(fd, &eh, sizeof eh, 0) == sizeof eh && eh.e_phentsize == sizeof *ph && eh.e_phnum <= 32 &&
+      pread(fd, ph, eh.e_phnum * sizeof *ph, eh.e_phoff) == (ssize_t)(eh.e_phnum * sizeof *ph)) count = eh.e_phnum;
+  for (int i = 0; i < count; i++) if (ph[i].p_type == PT_DYNAMIC) { dynoff = ph[i].p_offset; dynsize = ph[i].p_filesz; }
+  for (unsigned long long at = 0; at + sizeof dyn <= dynsize; at += sizeof dyn) {
+    if (pread(fd, &dyn, sizeof dyn, dynoff + at) != sizeof dyn || dyn.d_tag == DT_NULL) break;
+    if (dyn.d_tag == DT_STRTAB) strtab = dyn.d_un.d_ptr;
+    if (dyn.d_tag == DT_RPATH) rpath = dyn.d_un.d_val;
+    if (dyn.d_tag == DT_RUNPATH) runpath = dyn.d_un.d_val;
+  }
+  if (!runpath) runpath = rpath;
+  for (int i = 0; i < count; i++)
+    if (ph[i].p_type == PT_LOAD && strtab >= ph[i].p_vaddr && strtab - ph[i].p_vaddr < ph[i].p_filesz)
+      str = strtab - ph[i].p_vaddr + ph[i].p_offset;
+  ssize_t n = runpath && str ? pread(fd, list, sizeof list - 1, str + runpath) : 0;
+  close(fd);
+  if (n <= 0) return out;
+  list[n] = 0;
+  size_t parts = 1; for (const char* c = list; *c; c++) parts += *c == ':';
+  char* joined = prep_alloc(mem, sizeof base + strlen(list) + parts * sizeof ARCH_ROOT);
+  if (!joined) return out;
+  char* end = stpcpy(joined, base);
+  for (char* dir = list; dir;) {
+    char* next = strchr(dir, ':'); if (next) *next++ = 0;
+    if (!strncmp(dir, "/usr/", 5) || !strncmp(dir, "/lib/", 5)) end = stpcpy(stpcpy(stpcpy(end, ":"), ARCH_ROOT), dir);
+    dir = next;
+  }
+  return joined;
+}
+
 // returns 0 ok (outputs filled) or -1/errno
 static int prepare(struct prep_mem* mem, const char* path, char* const argv[], char* const envp[], const char** op, char*** oa, char*** oe) {
   mem->chain = 0;
@@ -232,7 +273,7 @@ static int prepare(struct prep_mem* mem, const char* path, char* const argv[], c
         if (FHS_SYS5(SYS_faccessat, AT_FDCWD, real, X_OK, 0, 0)) return -1;
         char** nv = prep_alloc(mem, sizeof(char*) * (ac + 8)); if (!nv) return -1; int k = 0;
         nv[k++] = LDSO; nv[k++] = "--inhibit-cache";
-        nv[k++] = "--library-path"; nv[k++] = ARCH_RUNTIME ":" ARCH_ROOT "/usr/lib";
+        nv[k++] = "--library-path"; nv[k++] = arch_libpath(mem, real);
         nv[k++] = "--argv0"; nv[k++] = ac ? av[0] : (char*)real;
         nv[k++] = (char*)real;
         for (int i = 1; i < ac; i++) nv[k++] = av[i];

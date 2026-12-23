@@ -60,19 +60,17 @@ cp "$PREFIX/lib/libwayland-server.so" "$PREFIX/lib/libffi.so" "$PREFIX/lib/liban
 for f in libEGL_angle.so libGLESv2_angle.so; do [ -f /system/lib64/$f ] && cp /system/lib64/$f $J/ || true; done
 
 # 4. runtime assets: shim (bionic + glibc variants), supervisor, scripts, checksums
-A=app/src/main/assets/god; mkdir -p $A/libexec/god-fhs $A/bin $A/etc/profile.d; F=god/fhs
-clang -shared -fPIC -O2 -o $A/libexec/god-fhs/libfhs-bionic.so $F/fhs.c -ldl
-PATH=$PREFIX/glibc/bin:$PATH aarch64-linux-gnu-gcc -shared -fPIC -O2 -DGLIBC_BUILD -fuse-ld=bfd -o $A/libexec/god-fhs/libfhs-glibc.so $F/fhs.c -ldl   # needs: pkg install glibc-repo glibc
-clang -O2 -o $A/libexec/god-fhs/fhs-run $F/fhs-run.c
-clang -shared -fPIC -O2 -o $A/libexec/god-fhs/libfhs-nolink.so god/runtime/nolink.c   # pacman: hard link -> copy fallback
-(cd $A/libexec/god-fhs && sha256sum libfhs-bionic.so libfhs-glibc.so fhs-run libfhs-nolink.so > SHA256SUMS)
+A=app/src/main/assets/god; mkdir -p $A/libexec/god-fhs $A/bin $A/etc/profile.d
+FHS_PFX="$PREFIX" bash god/fhs-rs/build.sh "$A/libexec/god-fhs"
 python3 god/arch/build.py
 python3 god/arch/build-yay.py
 mkdir -p "$A/share/garch" "$A/libexec/god-yay" "$A/libexec/god-arch-bin"
 cp app-rust/target/arch/{yay,pacman-conf,libalpm.so} "$A/libexec/god-yay/"
-cp app-rust/target/arch/yay.LICENSE "$A/share/garch/"
+cp app-rust/target/arch/yay.LICENSE app-rust/target/arch/bash-completion.tar.xz "$A/share/garch/"
 cp god/arch/yay "$A/libexec/god-arch-bin/yay"
+for name in termux-open xdg-open termux-setup-storage; do cp god/arch/termux-open "$A/libexec/god-arch-bin/$name"; done
 cp god/arch/yay-pacman "$A/libexec/god-yay/pacman"
+mkdir -p "$A/libexec/god-hook-bin"; cp god/arch/hook-pacman "$A/libexec/god-hook-bin/pacman"
 cp god/arch/yay-makepkg "$A/libexec/god-yay/makepkg"
 cp app-rust/target/arch/garch-pacman "$A/libexec/"
 cp app-rust/target/arch/archlinuxarm.gpg god/arch/bashrc "$A/share/garch/"
