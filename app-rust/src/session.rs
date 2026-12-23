@@ -4,6 +4,8 @@ use std::sync::mpsc::Sender;
 
 use vt100::{Callbacks, MouseProtocolEncoding, MouseProtocolMode};
 
+use crate::wayland;
+use crate::suggest::{self, Commands, History, Input, Prompt};
 use crate::{config::CursorStyle, pty, ui_chrome::SessionEntryView};
 
 /// Максимальное число одновременных сеансов (`PLAN.md`, шаг 1).
@@ -30,9 +32,34 @@ pub struct VtCallbacks {
     pub bell_pending: bool,
     pub clipboard_pending: Option<String>,
     pub replaying: bool,
+    /// Конец приглашения (OSC 133;B), пока команда не запущена.
+    prompt: Option<Prompt>,
+    prompt_fresh: bool,
+    /// Ввод строки закончен (OSC 133;C); `true`, если команда продолжится на следующей.
+    entered: Option<bool>,
+    /// Начало незаконченной многострочной команды.
+    earlier: String,
+    /// PATH и имена псевдонимов и функций от Bash.
+    shell: Option<(String, String)>,
 }
 
 impl Callbacks for VtCallbacks {
+    fn unhandled_osc(&mut self, screen: &mut vt100::Screen, params: &[&[u8]]) {
+        match params {
+            [b"133", b"B", more @ ..] => {
+                let earlier = std::mem::take(&mut self.earlier);
+                self.prompt = Some(Prompt::here(screen, if more.is_empty() { String::new() } else { earlier }));
+                self.prompt_fresh = !self.replaying;
+            }
+            [b"133", b"C", more @ ..] => self.entered = Some(!more.is_empty()),
+            [b"7777", b"garch", path, names] if !self.replaying => {
+                let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+                self.shell = Some((text(path), text(names)));
+            }
+            _ => {}
+        }
+    }
+
     fn audible_bell(&mut self, _: &mut vt100::Screen) {
         if !self.replaying {
             self.bell_pending = true;
@@ -82,11 +109,29 @@ impl Callbacks for VtCallbacks {
     }
 }
 
+/// Подаёт вывод парсеру. После каждой метки запуска команды успевает закрасить
+/// её до того, как следующий вывод сдвинет экран (все наши метки кончаются BEL).
+fn advance(parser: &mut vt100::Parser<VtCallbacks>, bytes: &[u8], commands: &Commands) {
+    for piece in bytes.split_inclusive(|&b| b == 7) {
+        parser.process(piece);
+        let cb = parser.callbacks_mut();
+        let Some(more) = cb.entered.take() else { continue };
+        let Some(prompt) = cb.prompt.take() else { continue };
+        let line = suggest::keep_colours(parser, &prompt, commands);
+        if let Some(line) = line.filter(|_| more) {
+            parser.callbacks_mut().earlier = prompt.earlier + &line + "\n";
+        }
+    }
+}
+
 /// Один терминальный сеанс с собственным парсером `vt100`, историей прокрутки и PTY.
 pub struct Session {
     pub id: u64,
     pub custom_name: Option<String>,
     pub shell_name: String,
+    pub kind: pty::SessionKind,
+    /// Окно программы вместо терминала.
+    pub window: Option<wayland::Pane>,
     pub parser: vt100::Parser<VtCallbacks>,
     pub scrollback_limit: usize,
     raw_log: Vec<u8>,
@@ -99,6 +144,8 @@ pub struct Session {
     pub selection: Option<(usize, usize)>,
     selection_anchor: (usize, usize),
     scroll_accum: f32,
+    history: History,
+    commands: Commands,
 }
 
 impl Session {
@@ -114,6 +161,8 @@ impl Session {
             id,
             custom_name: None,
             shell_name: "bash".to_string(),
+            kind: Default::default(),
+            window: None,
             parser,
             scrollback_limit,
             raw_log: Vec::with_capacity(16384),
@@ -125,6 +174,8 @@ impl Session {
             selection: None,
             selection_anchor: (0, 0),
             scroll_accum: 0.0,
+            history: Default::default(),
+            commands: Default::default(),
         }
     }
 
@@ -168,7 +219,7 @@ impl Session {
             return (false, None);
         }
         let alternate = self.parser.screen().alternate_screen();
-        self.parser.process(bytes);
+        advance(&mut self.parser, bytes, &self.commands);
         if alternate != self.parser.screen().alternate_screen() {
             self.selection = None;
         }
@@ -181,6 +232,14 @@ impl Session {
             self.raw_log.drain(..cut);
         }
         let cb = self.parser.callbacks_mut();
+        if std::mem::take(&mut cb.prompt_fresh) {
+            self.history = History::load();
+            if let Some((path, names)) = cb.shell.take() {
+                self.commands.set(&path, &names);
+            }
+            self.commands.refresh();
+            crate::packages::refresh();
+        }
         let bell = std::mem::replace(&mut cb.bell_pending, false);
         let clip = cb.clipboard_pending.take();
         (bell, clip)
@@ -225,9 +284,10 @@ impl Session {
                 bell_pending: false,
                 clipboard_pending: None,
                 replaying: true,
+                ..Default::default()
             };
             let mut next = vt100::Parser::new_with_callbacks(rows, cols, self.scrollback_limit, cb);
-            next.process(&self.raw_log);
+            advance(&mut next, &self.raw_log, &self.commands);
             next.callbacks_mut().replaying = false;
             self.parser = next;
         }
@@ -253,28 +313,87 @@ impl Session {
                 bell_pending: false,
                 clipboard_pending: None,
                 replaying: true,
+                ..Default::default()
             };
             let mut next = vt100::Parser::new_with_callbacks(rows, cols, limit, cb);
-            next.process(&self.raw_log);
+            advance(&mut next, &self.raw_log, &self.commands);
             next.callbacks_mut().replaying = false;
             self.parser = next;
         }
     }
 
     /// Отправляет сырые байты в PTY, сбрасывая выделение и возвращая прокрутку вниз.
+    /// Сочетание вида `CTRL+SHIFT+Z`. В байтах терминала Shift при Ctrl теряется, а окну он нужен.
+    pub fn press_in_window(&mut self, combo: &str) {
+        let Some(window) = &self.window else { return };
+        let (mut key, mut mods) = (combo, crate::wayland::Mods::default());
+        while let Some((name, rest)) = key.split_once('+').filter(|(_, rest)| !rest.is_empty()) {
+            match name {
+                "CTRL" => mods.ctrl = true,
+                "ALT" => mods.alt = true,
+                "SHIFT" => mods.shift = true,
+                _ => break,
+            }
+            key = rest;
+        }
+        let bytes = crate::encode_key_combo(&crate::macro_player::terminal_key(key.into()), false)
+            .into_iter()
+            .filter_map(|out| if let crate::KeyOutput::Bytes(b) = out { Some(b) } else { None })
+            .flatten()
+            .collect::<Vec<_>>();
+        let mut strokes = crate::wayland::decode(&bytes);
+        for s in &mut strokes {
+            s.mods.ctrl |= mods.ctrl;
+            s.mods.alt |= mods.alt;
+            s.mods.shift |= mods.shift;
+        }
+        crate::wayland::send(crate::wayland::Command::Keys(window.id, strokes));
+    }
+
     pub fn send_bytes(&mut self, bytes: &[u8]) {
         if bytes.is_empty() {
             return;
         }
+        if let Some(window) = &self.window {
+            return wayland::send(wayland::Command::Keys(window.id, wayland::decode(bytes)));
+        }
         self.selection = None;
         self.parser.screen_mut().set_scrollback(0);
+        let accepted = suggest::accepts(bytes)
+            .then(|| self.suggestion().map(|(_, rest)| rest.into_bytes()))
+            .flatten();
         if let Some(tx) = &self.writer_tx {
-            let _ = tx.send(bytes.to_vec());
+            let _ = tx.send(accepted.unwrap_or_else(|| bytes.to_vec()));
         }
+    }
+
+    /// Цвета набираемой команды по клеткам экрана, по возрастанию.
+    pub(crate) fn input_colours(&self) -> Vec<((u16, u16), u32)> {
+        let Some(prompt) = &self.parser.callbacks().prompt else { return Vec::new() };
+        Input::typing(self.parser.screen(), prompt)
+            .map(|input| input.colours(&prompt.earlier, &self.commands))
+            .unwrap_or_default()
+    }
+
+    /// Место курсора и остаток подсказки.
+    pub(crate) fn suggestion(&self) -> Option<((u16, u16), String)> {
+        let prompt = self.parser.callbacks().prompt.as_ref().filter(|p| p.earlier.is_empty())?;
+        let input = Input::typing(self.parser.screen(), prompt).filter(|i| i.at_end)?;
+        Some((self.parser.screen().cursor_position(), suggest::suggest(&input.text, &self.history, &self.commands)?))
+    }
+
+    /// Оболочка ждёт команду. Без наших меток этого не узнать, поэтому там всегда «да».
+    pub(crate) fn at_prompt(&self) -> bool {
+        self.running && (self.shell_name != "Arch" || self.parser.callbacks().prompt.is_some())
     }
 
     /// Вставляет текст с учётом режима `bracketed paste` (`\x1b[200~..\x1b[201~`).
     pub fn paste_text(&mut self, text: &str) {
+        if self.window.is_some() {
+            // Общего буфера с окнами ещё нет, поэтому текст набирается клавишами.
+            let text: String = text.chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect();
+            return self.send_bytes(text.as_bytes());
+        }
         if text.is_empty() {
             return;
         }
@@ -902,6 +1021,37 @@ fn decode_base64(input: &[u8]) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn entered_command_keeps_its_colours_in_scrollback_and_after_resize() {
+        const PS1: &str = "~ › \x1b]133;B\x07";
+        const PS2: &str = "\x1b]133;C;k=s\x07› \x1b]133;B;k=s\x07";
+        let mut s = Session::new(1, 3, 20, 50);
+        s.feed(format!("{PS1}ls -a").as_bytes());
+        assert_eq!(s.input_colours().len(), 4);
+        s.feed("\r\n\x1b]133;C\x07out1\r\nout2\r\nout3\r\n".as_bytes());
+        s.feed(format!("{PS1}echo 'a\r\n{PS2}b' c").as_bytes());
+        let quoted: Vec<_> = s.input_colours().iter().map(|c| c.1).collect();
+        assert_eq!(quoted, [0xf9e2af, 0xf9e2af]);
+        for cols in [20, 30] {
+            s.resize(3, cols);
+            s.parser.screen_mut().set_scrollback(3);
+            let colour = |row, col| s.parser.screen().cell(row, col).unwrap().fgcolor();
+            assert_eq!(colour(0, 4), vt100::Color::Rgb(0xa6, 0xe3, 0xa1));
+            assert_eq!(colour(0, 7), vt100::Color::Rgb(0xfa, 0xb3, 0x87));
+            assert_eq!(colour(1, 0), vt100::Color::Default);
+            s.parser.screen_mut().set_scrollback(0);
+        }
+    }
+
+    #[test]
+    fn unknown_command_is_red_only_after_bash_reports_names() {
+        let mut s = Session::new(1, 3, 20, 50);
+        s.feed("› \x1b]133;B\x07lss".as_bytes());
+        assert_eq!(s.input_colours()[0].1, 0xa6e3a1);
+        s.feed("\x15\r\n\x1b]7777;garch;/data/data/com.termux/files/usr/bin:/x;ll\x07› \x1b]133;B\x07lss_nope".as_bytes());
+        assert!(!s.commands.known("lss_nope") || !std::path::Path::new("/data/data/com.termux/files/usr/bin").exists());
+    }
 
     #[test]
     fn long_press_follows_a_wrapped_word_past_both_edges() {

@@ -85,41 +85,27 @@ def archive(source, cache, offline):
 
 def runtime(temp, package=PACKAGE):
     private = f"/data/data/{package}/files/usr"
-    fhs = GOD / "fhs"
     scripts = GOD / "runtime"
-    gcc = Path(os.environ["PREFIX"]) / "glibc/bin/aarch64-linux-gnu-gcc"
+    subprocess.run(["bash", GOD / "fhs-rs/build.sh", temp], check=True,
+                   env=dict(os.environ, FHS_PFX=private))
     files = {}
-    for name, source, flags in [
-        ("libfhs-bionic.so", fhs / "fhs.c", ["-shared", "-fPIC", "-ldl"]),
-        ("libfhs-glibc.so", fhs / "fhs.c", ["-shared", "-fPIC", "-DGLIBC_BUILD", "-fuse-ld=bfd", "-ldl"]),
-        ("fhs-run", fhs / "fhs-run.c", []),
-        ("libfhs-nolink.so", scripts / "nolink.c", ["-shared", "-fPIC"]),
-    ]:
-        out = temp / name
-        glibc = name == "libfhs-glibc.so"
-        env = os.environ.copy()
-        if glibc:
-            env["PATH"] = str(gcc.parent) + ":" + env["PATH"]
-        if not glibc:
-            # Termux clang otherwise adds the build phone's short RUNPATH.
-            flags += ["-fno-termux-rpath", f"-Wl,-rpath={private}/lib"]
-        subprocess.run([str(gcc) if glibc else "clang", "-O2", f'-DPFX="{private}"', str(source), *flags, "-o", str(out)],
-                       env=env, check=True)
-        files["libexec/god-fhs/" + name] = out.read_bytes()
-    files["libexec/god-fhs/SHA256SUMS"] = "".join(
-        f"{hashlib.sha256(data).hexdigest()}  {Path(name).name}\n" for name, data in files.items()
-    ).encode()
+    for name in ("libfhs-bionic.so", "libfhs-glibc.so", "fhs-run", "libfhs-nolink.so", "libvulkan-god.so", "SHA256SUMS"):
+        files["libexec/god-fhs/" + name] = (temp / name).read_bytes()
     for name in ("garch", "gsh", "dsu", "dsu-tx-server.py", "wlrun", "wlbench", "xfce-wl"):
         files["bin/" + name] = (scripts / name).read_bytes().replace(ORIGINAL.encode(), package.encode())
     arch = ROOT / "app-rust/target/arch"
     files["libexec/garch-pacman"] = (arch / "garch-pacman").read_bytes()
     for name in ("yay", "pacman-conf", "libalpm.so"):
         files["libexec/god-yay/" + name] = (arch / name).read_bytes()
-    for dest, src in [("god-arch-bin/yay", "yay"), ("god-yay/pacman", "yay-pacman"),
-                      ("god-yay/makepkg", "yay-makepkg")]:
+    for dest, src in [("god-arch-bin/yay", "yay"), ("god-yay/pacman", "yay-pacman"), ("god-hook-bin/pacman", "hook-pacman"),
+                      ("god-yay/makepkg", "yay-makepkg"),
+                      ("god-arch-bin/termux-open", "termux-open"), ("god-arch-bin/xdg-open", "termux-open"),
+                      ("god-arch-bin/termux-setup-storage", "termux-open")]:
         files["libexec/" + dest] = (GOD / "arch" / src).read_bytes().replace(ORIGINAL.encode(), package.encode())
     files["share/garch/yay.LICENSE"] = (arch / "yay.LICENSE").read_bytes()
     files["share/garch/archlinuxarm.gpg"] = (arch / "archlinuxarm.gpg").read_bytes()
+    for name in ("bash-completion.tar.xz",):
+        files["share/garch/" + name] = (arch / name).read_bytes()
     files["share/garch/bashrc"] = (GOD / "arch/bashrc").read_bytes()
     files["etc/profile.d/glibc-fhs.sh"] = (scripts / "glibc-fhs.sh").read_bytes()
     files["libexec/god-dpkg"] = Path(__file__).with_name("god-dpkg").read_bytes().replace(
@@ -179,8 +165,8 @@ def pack(out, source, runtime_files, from_source=False, package=None):
 
     with (out / "runtime.bin").open("wb") as stream:
         for name, data in sorted(runtime_files.items(), key=lambda item: item[0].endswith("/SHA256SUMS")):
-            append(stream, managed, name, data, not name.endswith(("SHA256SUMS", "99godtty", ".gpg", "bashrc", ".LICENSE")))
-    info = dict(version=3, package=package, origin="source" if from_source else "upstream", files=entries, directories=directories, links=links, runtime=managed)
+            append(stream, managed, name, data, not name.endswith(("SHA256SUMS", "99godtty", ".gpg", ".xz", "bashrc", ".LICENSE")))
+    info = dict(version=3, fhs="rust", package=package, origin="source" if from_source else "upstream", files=entries, directories=directories, links=links, runtime=managed)
     (out / "manifest.json").write_text(json.dumps(info, separators=(",", ":")))
     print(f"Verified {source.name}, {len(entries)} files, {len(links)} links, {len(managed)} runtime files")
 
@@ -195,11 +181,14 @@ def reuse_assets(out, app_id):
     info = json.loads((out / "manifest.json").read_bytes())
     if info["version"] != 3:
         raise ValueError("Нужно заново подготовить ресурсы версии 3")
+    if info.get("fhs") != "rust":
+        raise ValueError("Сначала пересоберите ресурсы с Rust-шимом без --repackage")
     compatible(info["package"], app_id)
     paths = {entry["path"] for entry in info["runtime"]}
     if not {"libexec/god-fhs/SHA256SUMS", "bin/garch", "libexec/garch-pacman", "libexec/god-arch-bin/yay",
             "libexec/god-yay/yay", "libexec/god-yay/libalpm.so", "libexec/god-yay/pacman-conf",
-            "libexec/god-yay/pacman", "libexec/god-yay/makepkg"} <= paths:
+            "libexec/god-yay/pacman", "libexec/god-yay/makepkg",
+            "share/garch/bash-completion.tar.xz"} <= paths:
         raise ValueError("Старые ресурсы. Выполните ./package.sh --standalone без --repackage")
     for section, name in [("files", "bootstrap.bin"), ("runtime", "runtime.bin")]:
         with (out / name).open("rb") as data:

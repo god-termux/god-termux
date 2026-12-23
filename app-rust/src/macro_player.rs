@@ -1,6 +1,6 @@
 //! A run owns its original PTY id. Dropping the sender interrupts delays as well as loops.
 use crate::{
-    encode_key_combo, jni_bridge, lock,
+    encode_key_combo, lock,
     macros::{Book, MacroStep},
     KeyOutput, Shared,
 };
@@ -92,7 +92,7 @@ impl Player {
 
 pub fn start(core: &Shared, index: usize, trigger: Trigger, preview: Option<Arc<Book>>) {
     let mut c = lock(core);
-    let book = preview.unwrap_or_else(|| c.config.macros.clone());
+    let book = preview.unwrap_or_else(|| c.macros().clone());
     let sid = c.sessions.active().filter(|s| s.running).map(|s| s.id);
     let p = &mut c.player;
     let Some(mode) = p.gesture(index, sid.unwrap_or_default(), trigger, Instant::now()) else {
@@ -133,7 +133,7 @@ pub fn start(core: &Shared, index: usize, trigger: Trigger, preview: Option<Arc<
                         return wait(ms);
                     }
                     // Android may need its UI thread. Never wait for it with Core locked.
-                    let clip = matches!(step, MacroStep::Clipboard).then(jni_bridge::get_clipboard);
+                    let clip = matches!(step, MacroStep::Clipboard).then(crate::android::get_clipboard);
                     let mut c = lock(&shared);
                     if c.quit || !matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)) {
                         return false;
@@ -143,6 +143,7 @@ pub fn start(core: &Shared, index: usize, trigger: Trigger, preview: Option<Arc<
                     };
                     match step {
                         MacroStep::Text(t) => s.send_bytes(t.as_bytes()),
+                        MacroStep::Key(k) if s.window.is_some() => s.press_in_window(&k),
                         MacroStep::Key(k) => {
                             for out in encode_key_combo(
                                 &terminal_key(k),
@@ -183,7 +184,7 @@ pub fn start(core: &Shared, index: usize, trigger: Trigger, preview: Option<Arc<
 }
 
 // Java stores letter key names as A..Z. The PTY needs the typed character.
-fn terminal_key(mut combo: String) -> String {
+pub(crate) fn terminal_key(mut combo: String) -> String {
     let key = combo.rsplit('+').next().unwrap_or("");
     if key == "INSERT" {
         combo.truncate(combo.len() - key.len());

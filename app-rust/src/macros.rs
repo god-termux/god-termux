@@ -146,6 +146,37 @@ fn read(path: &Path) -> io::Result<Option<String>> {
 }
 
 impl Book {
+    /// Кнопки для окон программ. Пока файла нет, в нём обычные сочетания.
+    pub fn load_windows(path: &Path) -> io::Result<Self> {
+        if read(path)?.is_some() {
+            return Self::load(path);
+        }
+        let key = |name: &str, mods: &str, key: &str| {
+            let mut button = Button::new();
+            button.name = name.into();
+            button.steps = vec![json!({"t": "key", "k": key, "mods": mods})];
+            button
+        };
+        let mut phone = Button::new();
+        phone.name = "Буфер телефона".into();
+        phone.steps = vec![json!({"t": "clip"})];
+        Ok(Self {
+            items: vec![
+                key("Копировать", "CTRL", "C"),
+                key("Вставить", "CTRL", "V"),
+                key("Вырезать", "CTRL", "X"),
+                key("Выделить всё", "CTRL", "A"),
+                key("Отменить", "CTRL", "Z"),
+                key("Повторить", "CTRL+SHIFT", "Z"),
+                key("Сохранить", "CTRL", "S"),
+                key("Найти", "CTRL", "F"),
+                phone,
+                key("Выйти", "CTRL", "Q"),
+            ],
+            ..Self::default()
+        })
+    }
+
     pub fn load(path: &Path) -> io::Result<Self> {
         let Some(raw) = read(path)? else {
             return Ok(Self::default());

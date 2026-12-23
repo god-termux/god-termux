@@ -4,7 +4,7 @@ use gpui::{
     point, AnyWindowHandle, NoopTextSystem, PlatformInput, TouchEvent, TouchId, TouchPhase::*,
 };
 
-fn test_core(
+pub(crate) fn test_core(
     sessions: SessionManager,
     panes: PaneManager,
     bounds: Arc<Mutex<SplitRect>>,
@@ -27,6 +27,11 @@ fn test_core(
         wake_lock: false,
         quit: false,
         pages: PageData::default(),
+        ui: Default::default(),
+        saved: None,
+        shared: false,
+        reload: false,
+        fullscreen: false,
     }))
 }
 

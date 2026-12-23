@@ -71,6 +71,8 @@ use Action as A;
 
 pub struct Editor {
     book: Book,
+    /// Правим кнопки окон, а не терминала.
+    windows: bool,
     page: Page,
     index: usize,
     slot: usize,
@@ -93,6 +95,7 @@ impl Editor {
     fn new(book: Book) -> Self {
         Self {
             book,
+            windows: false,
             page: Page::List,
             index: 0,
             slot: 0,
@@ -377,8 +380,15 @@ impl Root {
             lock(&self.core).player.stop();
             return;
         }
-        let path = Path::new(crate::paths::paths().config.as_str()).join("god-macros.json");
-        let previous = lock(&self.core).editor.take();
+        let (previous, windows) = {
+            let mut c = lock(&self.core);
+            let previous = c.editor.take();
+            // Окно может закрыться, пока открыт редактор.
+            let windows = previous.as_ref().map_or(c.active_window().is_some(), |e| e.windows);
+            (previous, windows)
+        };
+        let file = if windows { "god-window-macros.json" } else { "god-macros.json" };
+        let path = Path::new(crate::paths::paths().config.as_str()).join(file);
         let mut editor = if let Some(e) = previous {
             e
         } else {
@@ -386,15 +396,15 @@ impl Root {
                 return;
             }
             lock(&self.core).player.stop();
-            match Book::load(&path) {
+            match if windows { Book::load_windows(&path) } else { Book::load(&path) } {
                 Ok(book) => {
-                    lock(&self.core).config.macros = book.clone().into();
-                    Editor::new(book)
+                    lock(&self.core).set_macros(windows, book.clone());
+                    Editor { windows, ..Editor::new(book) }
                 }
                 Err(e) => {
                     let mut ed = Editor::new(Book::default());
                     ed.page = Page::Error;
-                    ed.error = format!("Не удалось открыть god-macros.json. {e}");
+                    ed.error = format!("Не удалось открыть {file}. {e}");
                     lock(&self.core).editor = Some(ed);
                     return;
                 }
@@ -416,7 +426,7 @@ impl Root {
                         Ok(()) => {
                             let mut c = lock(&self.core);
                             c.player.stop();
-                            c.config.macros = saved.into();
+                            c.set_macros(windows, saved);
                             close = true;
                         }
                         Err(e) => editor.error = format!("Не удалось сохранить. {e}"),
@@ -560,7 +570,7 @@ impl Editor {
             .gap(px(8.))
             .py(px(6.));
         let mut footer = row();
-        let mut title = "Макросы";
+        let mut title = if self.windows { "Макросы окон" } else { "Макросы" };
         let mut back = "Назад";
         match self.page {
             Page::Error => back = "Закрыть",

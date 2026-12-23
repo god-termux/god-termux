@@ -364,3 +364,88 @@ pub fn icon_backspace(color: Hsla) -> impl IntoElement {
     .h(px(17.))
     .flex_shrink_0()
 }
+
+/// Значки боковой панели окна.
+#[derive(Clone, Copy)]
+pub enum Control {
+    Menu,
+    Keyboard,
+    Keys,
+    Mouse,
+    Fullscreen,
+    Terminal,
+    Window,
+    Scale,
+    Lens,
+    Macro,
+    Hide,
+}
+
+pub fn icon_control(icon: Control, size_px: f32, color: Hsla) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let mut builder = PathBuilder::stroke(px(1.6));
+            let Some(mut pen) = SvgPen::new(&mut builder, bounds) else { return };
+            let mut lines = |lines: &[&[(f32, f32)]]| {
+                for line in lines {
+                    pen.m_abs(line[0].0, line[0].1);
+                    line[1..].iter().for_each(|p| pen.l_abs(p.0, p.1));
+                }
+            };
+            match icon {
+                Control::Menu => lines(&[&[(4., 7.), (20., 7.)], &[(4., 12.), (20., 12.)], &[(4., 17.), (20., 17.)]]),
+                Control::Keyboard => lines(&[
+                    &[(2., 6.), (22., 6.), (22., 18.), (2., 18.), (2., 5.2)],
+                    &[(6., 10.), (8., 10.)],
+                    &[(11., 10.), (13., 10.)],
+                    &[(16., 10.), (18., 10.)],
+                    &[(8., 14.), (16., 14.)],
+                ]),
+                Control::Keys => lines(&[
+                    &[(3., 8.), (10., 8.), (10., 16.), (3., 16.), (3., 7.2)],
+                    &[(14., 8.), (21., 8.), (21., 16.), (14., 16.), (14., 7.2)],
+                ]),
+                Control::Fullscreen => lines(&[
+                    &[(4., 9.), (4., 4.), (9., 4.)],
+                    &[(15., 4.), (20., 4.), (20., 9.)],
+                    &[(20., 15.), (20., 20.), (15., 20.)],
+                    &[(9., 20.), (4., 20.), (4., 15.)],
+                ]),
+                Control::Terminal => lines(&[&[(5., 6.), (11., 12.), (5., 18.)], &[(13., 18.), (20., 18.)]]),
+                Control::Window => lines(&[
+                    &[(3., 4.), (21., 4.), (21., 20.), (3., 20.), (3., 3.2)],
+                    &[(3., 9.), (21., 9.)],
+                ]),
+                Control::Scale => lines(&[
+                    &[(4., 20.), (20., 4.)],
+                    &[(4., 13.), (4., 20.), (11., 20.)],
+                    &[(13., 4.), (20., 4.), (20., 11.)],
+                ]),
+                Control::Macro => lines(&[&[(13., 3.), (5., 13.), (12., 13.), (11., 21.), (19., 11.), (12., 11.), (13., 3.)]]),
+                Control::Hide => lines(&[&[(5., 6.), (12., 13.), (19., 6.)], &[(5., 19.), (19., 19.)]]),
+                Control::Mouse => {
+                    lines(&[&[(12., 3.), (12., 10.)], &[(6., 10.), (18., 10.)]]);
+                    pen.m_abs(6., 9.);
+                    pen.c_abs(6., 1., 18., 1., 18., 9.);
+                    pen.l_abs(18., 15.);
+                    pen.c_abs(18., 23., 6., 23., 6., 15.);
+                    pen.close();
+                }
+                Control::Lens => {
+                    lines(&[&[(15., 15.), (21., 21.)]]);
+                    pen.m_abs(17., 10.);
+                    pen.c_abs(17., 0.7, 3., 0.7, 3., 10.);
+                    pen.c_abs(3., 19.3, 17., 19.3, 17., 10.);
+                    pen.close();
+                }
+            }
+            if let Ok(path) = builder.build() {
+                window.paint_path(path, color);
+            }
+        },
+    )
+    .w(px(size_px))
+    .h(px(size_px))
+    .flex_shrink_0()
+}

@@ -76,6 +76,7 @@ pub struct PaneRenderSpec {
     pub target: Arc<Mutex<Option<SessionSnapshotTarget>>>,
     pub cache: Arc<Mutex<RendererCache>>,
     pub paint_input: TerminalPaintInput,
+    pub window: Option<crate::wayland::Pane>,
 }
 
 /// Входные параметры отрисовки всего мультипанельного контейнера.
@@ -94,6 +95,20 @@ fn rgb_hsla(color: u32, alpha: f32) -> Hsla {
     base.opacity(alpha)
 }
 
+/// Терминал или окно программы.
+fn render_content(
+    window: Option<crate::wayland::Pane>,
+    target: Arc<Mutex<Option<SessionSnapshotTarget>>>,
+    cache: Arc<Mutex<RendererCache>>,
+    input: TerminalPaintInput,
+    on_action: Rc<dyn Fn(CanvasAction, &mut Window, &mut App)>,
+) -> AnyElement {
+    match window {
+        Some(window) => crate::wayland::render(window, cache, input, on_action).into_any_element(),
+        None => render_terminal_canvas(target, cache, input, on_action).into_any_element(),
+    }
+}
+
 /// Рисует корневой контейнер рабочей области (1 панель или 2..4 сплит-панели).
 pub fn render_split_workspace(
     mut props: SplitWorkspaceProps,
@@ -109,7 +124,7 @@ pub fn render_split_workspace(
         let single = props
             .panes
             .pop()
-            .map(|p| render_terminal_canvas(p.target, p.cache, p.paint_input, on_action));
+            .map(|p| render_content(p.window, p.target, p.cache, p.paint_input, on_action));
         return div()
             .size_full()
             .relative()
@@ -404,7 +419,7 @@ fn render_pane(
                 .child(icon_pane_close(13.0, icon_color)),
         );
 
-    let term = render_terminal_canvas(pane.target, pane.cache, pane.paint_input, on_action);
+    let term = render_content(pane.window, pane.target, pane.cache, pane.paint_input, on_action);
 
     div()
         .id(("split-pane", pane_id))

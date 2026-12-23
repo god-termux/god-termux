@@ -13,6 +13,11 @@ use std::sync::{
     Mutex, OnceLock,
 };
 
+/// Виды `nativeServiceAction`, те же числа в `TerminalActivity`.
+pub const SHARED: i32 = 2;
+pub const RELOAD: i32 = 3;
+pub const STORAGE: i32 = 4;
+
 const ACTIVITY_CLASS: &str = "dev/gpui/mobile/TerminalActivity";
 
 static INSET_TOP_PX: AtomicI32 = AtomicI32::new(0);
@@ -61,7 +66,7 @@ pub fn insets_px() -> (i32, i32, i32) {
     )
 }
 
-fn with_env<R>(f: impl FnOnce(&mut JNIEnv<'_>, JClass<'_>) -> Option<R>) -> Option<R> {
+pub(crate) fn with_env<R>(f: impl FnOnce(&mut JNIEnv<'_>, JClass<'_>) -> Option<R>) -> Option<R> {
     let _p = crate::prof::scope("jni.call");
     let vm_ptr = gpui_mobile::android::jni::java_vm();
     if vm_ptr.is_null() {
@@ -107,86 +112,11 @@ pub fn set_editor(text: Option<&str>, token: i32, multiline: bool) {
     });
 }
 
-pub fn set_clipboard(text: &str) {
-    with_env(|env, cls| {
-        let jtext = env.new_string(text).ok()?;
-        env.call_static_method(
-            cls,
-            "setClipboardText",
-            "(Ljava/lang/String;)V",
-            &[JValue::Object(&JObject::from(jtext))],
-        )
-        .ok()?;
-        Some(())
-    });
-}
-
-pub fn get_clipboard() -> String {
-    with_env(|env, cls| {
-        let val = env
-            .call_static_method(cls, "getClipboardText", "()Ljava/lang/String;", &[])
-            .ok()?
-            .l()
-            .ok()?;
-        if val.is_null() {
-            return Some(String::new());
-        }
-        let jstr = JString::from(val);
-        let rust_str: String = env.get_string(&jstr).ok()?.into();
-        Some(rust_str)
-    })
-    .unwrap_or_default()
-}
-
-pub fn open_url(url: &str) {
-    with_env(|env, cls| {
-        let jurl = env.new_string(url).ok()?;
-        env.call_static_method(
-            cls,
-            "openUrl",
-            "(Ljava/lang/String;)V",
-            &[JValue::Object(&JObject::from(jurl))],
-        )
-        .ok()?;
-        Some(())
-    });
-}
-
-pub fn open_dev_settings() {
-    with_env(|env, cls| {
-        env.call_static_method(cls, "openDevSettings", "()V", &[]).ok()?;
-        Some(())
-    });
-}
-
-pub fn share_text(title: &str, text: &str) {
-    with_env(|env, cls| {
-        let jtitle = env.new_string(title).ok()?;
-        let jtext = env.new_string(text).ok()?;
-        env.call_static_method(
-            cls,
-            "shareText",
-            "(Ljava/lang/String;Ljava/lang/String;)V",
-            &[
-                JValue::Object(&JObject::from(jtitle)),
-                JValue::Object(&JObject::from(jtext)),
-            ],
-        )
-        .ok()?;
-        Some(())
-    });
-}
-
-pub fn set_keep_screen_on(on: bool) {
-    with_env(|env, cls| {
-        env.call_static_method(cls, "setKeepScreenOn", "(Z)V", &[JValue::Bool(u8::from(on))])
-            .ok()?;
-        Some(())
-    });
-}
-
 /// Triggers Android haptic feedback: `0` = key tap, `1` = long press, `2` = bell vibration.
 pub fn haptic(kind: i32) {
+    if kind == 2 {
+        return crate::android::vibrate(40);
+    }
     with_env(|env, cls| {
         env.call_static_method(cls, "performHaptic", "(I)V", &[JValue::Int(kind)])
             .ok()?;
@@ -230,33 +160,47 @@ pub fn is_wake_lock_held() -> bool {
     .unwrap_or(false)
 }
 
-pub fn get_termux_env_block() -> Vec<(String, String)> {
-    let raw = with_env(|env, cls| {
-        let val = env
-            .call_static_method(cls, "getTermuxEnvBlock", "()Ljava/lang/String;", &[])
-            .ok()?
-            .l()
-            .ok()?;
-        if val.is_null() {
-            return Some(String::new());
-        }
-        let jstr = JString::from(val);
-        let s: String = env.get_string(&jstr).ok()?.into();
-        Some(s)
+/// Текст, который прислали через «Поделиться».
+pub fn take_shared() -> String {
+    with_env(|env, cls| {
+        let val = env.call_static_method(cls, "takeShared", "()Ljava/lang/String;", &[]).ok()?.l().ok()?;
+        Some(env.get_string(&JString::from(val)).ok()?.into())
     })
-    .unwrap_or_default();
+    .unwrap_or_default()
+}
 
-    raw.lines()
-        .filter_map(|line| {
-            let (k, v) = line.split_once('=')?;
-            let k = k.trim();
-            if k.is_empty() {
-                None
-            } else {
-                Some((k.to_string(), v.to_string()))
-            }
-        })
-        .collect()
+fn call_void(name: &str) {
+    with_env(|env, cls| env.call_static_method(cls, name, "()V", &[]).map(drop).ok());
+}
+
+/// Через Java: `AndroidApp::set_window_flags` ждёт блокировку, которую держит цикл событий.
+pub fn set_keep_screen_on(on: bool) {
+    with_env(|env, cls| {
+        env.call_static_method(cls, "setKeepScreenOn", "(Z)V", &[JValue::Bool(u8::from(on))]).ok()?;
+        Some(())
+    });
+}
+
+/// Прячет строку состояния и кнопки навигации. Свайп от края показывает их ненадолго.
+pub fn set_fullscreen(on: bool) {
+    with_env(|env, cls| {
+        env.call_static_method(cls, "setFullscreen", "(Z)V", &[JValue::Bool(u8::from(on))]).ok()?;
+        Some(())
+    });
+}
+
+/// Короткое сообщение внизу экрана.
+pub fn toast(text: &str) {
+    with_env(|env, cls| {
+        let text = env.new_string(text).ok()?;
+        env.call_static_method(cls, "toast", "(Ljava/lang/String;)V", &[JValue::Object(&text)]).ok()?;
+        Some(())
+    });
+}
+
+/// Спрашивает доступ к памяти телефона. Ответ придёт действием [`STORAGE`].
+pub fn request_storage() {
+    call_void("requestStorage");
 }
 
 pub fn request_shutdown() {

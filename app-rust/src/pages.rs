@@ -19,7 +19,7 @@ use gpui::{
 use crate::{
     config::{parse_relaxed_json, JsonValue},
     ui_chrome::UiCommand,
-    jni_bridge, lock,
+    lock,
     paths::paths,
     theme::argb,
     Shared,
@@ -75,6 +75,9 @@ pub struct SettingsInfo {
     pub toolbar_nav: bool,
     pub show_pane_titles: bool,
     pub profiler: bool,
+    /// Узнаются при открытии страницы, а не в каждом кадре.
+    pub storage: bool,
+    pub background: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -102,6 +105,8 @@ pub enum PageCmd {
     ToggleMod { name: String, builtin: bool, on: bool },
     OpenMod(PageKind),
     CopyModsPath,
+    RequestStorage,
+    RequestBackground,
     SavePrefix,
     ResetPrefix,
     AdbPair,
@@ -111,8 +116,12 @@ pub enum PageCmd {
     AdbDevSettings,
     GlibcToggleShim,
     TermuxShell,
+    /// Новый сеанс с командой, которую вызвала страница пользователя.
+    RunCommand(String),
     ArchShell,
     ArchUpdate,
+    /// Рисовать программы Arch видеокартой или процессором.
+    ArchGpu(bool),
     ArchList,
     ArchSearch,
     ArchInstall,
@@ -125,6 +134,8 @@ pub enum PageEffect {
     None,
     NewSession(crate::pty::SessionKind, Option<String>),
     OpenDevSettings,
+    RequestStorage,
+    RequestBackground,
 }
 
 pub type PageSink = Rc<dyn Fn(PageCmd, &mut Window, &mut App)>;
@@ -144,7 +155,7 @@ const BUILTINS: &[(&str, &str, &str, &str, bool, Option<PageKind>, Option<&str>)
     ("adbfind", "A", "Привилегированный шелл", "Встроенный ADB вместо Shizuku (команда gsh)", true, Some(PageKind::Adb), None),
     ("glibcrt", "G", "Совместимость Linux", "Запуск Linux-программ с glibc Arch, пути FHS", true, Some(PageKind::Glibc), None),
     ("gldemo", "GL", "GL demo", "Окно с EGL-контекстом на GPU", true, None, Some("В версии на GPUI пока нет")),
-    ("wlcomp", "W", "Wayland-композитор", "GTK-программы в окне на GPU без X11 и VNC (команда wlrun)", true, None, Some("В версии на GPUI пока нет")),
+    ("wlcomp", "W", "Wayland-композитор", "Окна программ Linux открываются вкладками рядом с терминалом", true, None, Some("Включён всегда: запустите программу в терминале")),
 ];
 
 /// Имена выключенных встроенных модов из `~/.termux/builtin-mods.disabled`.
@@ -299,6 +310,11 @@ fn arch_glibc_ready(root: &Path) -> bool {
     root.join("usr/lib/ld-linux-aarch64.so.1").is_file() && root.join("usr/lib/libc.so.6").is_file()
 }
 
+/// Включена ли видеокарта для Arch. `None` — не Mali, драйвера для неё нет.
+fn arch_gpu() -> Option<bool> {
+    Path::new("/dev/mali0").exists().then(|| termux_file("var/lib/garch/gpu/on").is_file())
+}
+
 fn arch_status() -> Vec<StatusRow> {
     let root = termux_file("arch");
     let glibc = arch_glibc_ready(&root);
@@ -308,14 +324,19 @@ fn arch_status() -> Vec<StatusRow> {
     let count = fs::read_dir(root.join("var/lib/pacman/local")).map(|entries| {
         entries.flatten().filter(|entry| entry.file_type().is_ok_and(|t| t.is_dir())).count()
     }).unwrap_or(0);
-    vec![
+    let gpu = arch_gpu().map(|on| {
+        row("Видеокарта", if on { "Включена" } else { "Выключена, рисует процессор" }, if on { Tone::Ok } else { Tone::Warn })
+    });
+    let mut rows = vec![
         row("Arch Linux ARM", if ready { format!("Установлено пакетов: {count}") }
             else { "Требуется установка".into() }, if ready { Tone::Ok } else { Tone::Warn }),
         row("glibc Arch", if glibc { "Установлена" } else { "Требуется установка" },
             if glibc { Tone::Ok } else { Tone::Warn }),
         row("Зависимости pacman", if deps { "Готовы" } else { "Устанавливаются через pkg" },
             if deps { Tone::Ok } else { Tone::Warn }),
-    ]
+    ];
+    rows.extend(gpu);
+    rows
 }
 
 fn glibc_status() -> (Vec<StatusRow>, bool) {
@@ -432,7 +453,13 @@ pub fn refresh(core: &Shared) {
     std::thread::spawn(move || {
         let _p = crate::prof::scope("page.load");
         match kind {
-            PageKind::Settings | PageKind::Prefix => {}
+            PageKind::Prefix => {}
+            PageKind::Settings => {
+                let (storage, background) = (crate::state::storage_ready(), crate::android::is_unrestricted());
+                let mut c = lock(&core);
+                c.pages.settings.storage = storage;
+                c.pages.settings.background = background;
+            }
             PageKind::Mods => {
                 let mods = load_mods();
                 let mut c = lock(&core);
@@ -580,7 +607,7 @@ pub fn handle(core: &Shared, cmd: PageCmd) -> PageEffect {
             c.pages.output = result.unwrap_or_else(|e| e.to_string());
         }
         PageCmd::CopyModsPath => {
-            jni_bridge::set_clipboard(&format!("{}/mods", paths().config));
+            crate::android::set_clipboard(&format!("{}/mods", paths().config));
             lock(core).pages.output = format!("Путь скопирован: {}/mods", paths().config);
         }
         PageCmd::AdbPair => {
@@ -607,6 +634,8 @@ pub fn handle(core: &Shared, cmd: PageCmd) -> PageEffect {
             }
         }
         PageCmd::AdbDevSettings => return PageEffect::OpenDevSettings,
+        PageCmd::RequestStorage => return PageEffect::RequestStorage,
+        PageCmd::RequestBackground => return PageEffect::RequestBackground,
         PageCmd::GlibcToggleShim => {
             let f = home_file(".termux/fhs.off");
             let msg = if f.exists() {
@@ -621,8 +650,13 @@ pub fn handle(core: &Shared, cmd: PageCmd) -> PageEffect {
             refresh(core);
         }
         PageCmd::TermuxShell => return PageEffect::NewSession(crate::pty::SessionKind::Termux, None),
+        PageCmd::RunCommand(c) => return PageEffect::NewSession(crate::pty::SessionKind::Default, Some(c)),
         PageCmd::ArchShell => return PageEffect::NewSession(crate::pty::SessionKind::Arch, None),
         PageCmd::ArchUpdate => return PageEffect::NewSession(crate::pty::SessionKind::Termux, Some("garch update".into())),
+        PageCmd::ArchGpu(on) => {
+            let command = format!("garch gpu {}", if on { "on" } else { "off" });
+            return PageEffect::NewSession(crate::pty::SessionKind::Termux, Some(command));
+        }
         PageCmd::ArchList => run_command(core, "garch list".into(), vec!["garch".into(), "list".into()]),
         PageCmd::ArchSearch | PageCmd::ArchInstall | PageCmd::ArchRemove => {
             if !valid_arch_package(&field) {
@@ -973,6 +1007,15 @@ pub fn render_page(
                         .child(toggle_row(&p, "st-wake", "Wake lock", "Не давать процессору засыпать", st.wake_lock, ui(UiCommand::ToggleWakeLock), on.clone()))
                         .child(toggle_row(&p, "st-keep", "Keep screen on", "Не гасить экран", st.keep_screen, ui(UiCommand::ToggleKeepScreenOn), on.clone())),
                 )
+                .when(paths().standalone(), |col| col
+                    .child(section(&p, "ДОСТУП"))
+                    .child(card(&p)
+                        .child(nav_row(&p, "st-storage", "Память телефона",
+                            if st.storage { "Доступ есть, папки в ~/storage" } else { "Нет доступа. Нажмите, чтобы разрешить" },
+                            PageCmd::RequestStorage, on.clone()))
+                        .child(nav_row(&p, "st-background", "Работа в фоне",
+                            if st.background { "Без ограничений" } else { "Android может закрывать сеансы. Нажмите, чтобы разрешить" },
+                            PageCmd::RequestBackground, on.clone()))))
                 .child(section(&p, "ВНЕШНИЙ ВИД"))
                 .child(
                     card(&p)
@@ -1109,6 +1152,10 @@ pub fn render_page(
                 .when(ready, |c| c
                     .child(button("arch-shell", "Открыть сессию Arch", true, &p, PageCmd::ArchShell, on.clone()))
                     .child(button("arch-update", "Обновить систему Arch", false, &p, PageCmd::ArchUpdate, on.clone()))
+                    .children(arch_gpu().map(|gpu| {
+                        let label = if gpu { "Выключить видеокарту" } else { "Включить видеокарту" };
+                        button("arch-gpu", label, false, &p, PageCmd::ArchGpu(!gpu), on.clone())
+                    }))
                     .child(button("arch-list", "Установленные пакеты", false, &p, PageCmd::ArchList, on.clone()))
                     .child(field(&p, d, "Имя пакета Arch", on.clone()))
                     .child(button("arch-search", "Найти пакет", false, &p, PageCmd::ArchSearch, on.clone()))

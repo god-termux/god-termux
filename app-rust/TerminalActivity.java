@@ -1,21 +1,12 @@
 package dev.gpui.mobile;
 
-import android.app.ActivityManager;
-import android.content.ActivityNotFoundException;
-import android.content.ClipData;
-import android.content.ClipboardManager;
-import android.content.Context;
+import android.Manifest;
 import android.content.Intent;
-import android.content.pm.ApplicationInfo;
-import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Insets;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.Looper;
-import android.os.VibrationEffect;
-import android.os.Vibrator;
 import android.text.Editable;
 import android.text.TextWatcher;
 import android.view.HapticFeedbackConstants;
@@ -23,17 +14,14 @@ import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.Toast;
 
 import java.util.HashSet;
-import java.util.List;
 import java.util.Set;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicReference;
 
 /** Thin Android shell hosting the GPUI NativeActivity surface, IME bridge, insets, clipboard, intents and TerminalService. */
 public final class TerminalActivity extends GpuiInputActivity {
@@ -46,10 +34,13 @@ public final class TerminalActivity extends GpuiInputActivity {
     private boolean syncingDraft;
     private static native boolean nativeHardwareKey(int keyCode, int unicodeChar, boolean ctrl, boolean alt, boolean shift);
     static native void nativeServiceAction(int kind);
+    /** Kinds of nativeServiceAction, besides 0 (exit) and 1 (paused). */
+    static final int SHARED = 2, RELOAD = 3, STORAGE = 4;
+    private static final int STORAGE_REQUEST = 7;
+    private static final StringBuilder sShared = new StringBuilder();
 
     private static volatile TerminalActivity sInstance;
     private final Set<Integer> consumedHardwareKeys = new HashSet<>();
-    private ClipboardManager clipboard;
 
     static void commit(String s) {
         if (s == null || s.isEmpty()) return;
@@ -154,7 +145,6 @@ public final class TerminalActivity extends GpuiInputActivity {
     protected void onCreate(Bundle savedInstanceState) {
         sInstance = this;
         super.onCreate(savedInstanceState);
-        clipboard = getSystemService(ClipboardManager.class);
         TerminalService.start(this);
 
         View decor = getWindow().getDecorView();
@@ -163,6 +153,7 @@ public final class TerminalActivity extends GpuiInputActivity {
             return v.onApplyWindowInsets(insets);
         });
         decor.requestApplyInsets();
+        if (fullscreen) setFullscreen(true);
     }
 
     @Override
@@ -170,6 +161,57 @@ public final class TerminalActivity extends GpuiInputActivity {
         super.onResume();
         sInstance = this;
         getWindow().getDecorView().requestApplyInsets();
+    }
+
+    /** Keeps text for the prompt until Rust takes it: the native library may not be loaded yet. */
+    static void share(String text) {
+        synchronized (sShared) {
+            sShared.append(text);
+        }
+        onServiceAction(SHARED);
+    }
+
+    @SuppressWarnings("unused")
+    public static String takeShared() {
+        synchronized (sShared) {
+            String text = sShared.toString();
+            sShared.setLength(0);
+            return text;
+        }
+    }
+
+    @SuppressWarnings("unused")
+    public static void toast(String text) {
+        TerminalActivity act = sInstance;
+        if (act != null) act.runOnUiThread(() -> Toast.makeText(act, text, Toast.LENGTH_LONG).show());
+    }
+
+    @SuppressWarnings("unused")
+    public static void requestStorage() {
+        TerminalActivity act = sInstance;
+        if (act == null) return;
+        act.runOnUiThread(() -> {
+            if (act.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED) {
+                onServiceAction(STORAGE);
+            } else {
+                act.requestPermissions(new String[]{Manifest.permission.READ_EXTERNAL_STORAGE,
+                        Manifest.permission.WRITE_EXTERNAL_STORAGE}, STORAGE_REQUEST);
+            }
+        });
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int code, String[] names, int[] results) {
+        super.onRequestPermissionsResult(code, names, results);
+        if (code != STORAGE_REQUEST || results.length == 0) return;
+        if (checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED) {
+            onServiceAction(STORAGE);
+        } else if (!shouldShowRequestPermissionRationale(Manifest.permission.WRITE_EXTERNAL_STORAGE)) {
+            // Android no longer shows the question after two refusals.
+            Toast.makeText(this, "Включите доступ к файлам в разрешениях приложения", Toast.LENGTH_LONG).show();
+            startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.fromParts("package", getPackageName(), null)));
+        }
     }
 
     @Override
@@ -193,7 +235,8 @@ public final class TerminalActivity extends GpuiInputActivity {
         int bottomPx;
         int imeBottomPx;
         if (Build.VERSION.SDK_INT >= 30) {
-            Insets sys = insets.getInsets(WindowInsets.Type.systemBars());
+            // Вырез камеры нужен отдельно: в полном экране строки состояния нет.
+            Insets sys = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
             Insets ime = insets.getInsets(WindowInsets.Type.ime());
             topPx = sys.top;
             bottomPx = sys.bottom;
@@ -262,6 +305,15 @@ public final class TerminalActivity extends GpuiInputActivity {
             if (draftEditor.handleDelete(e)) return true;
             return super.dispatchKeyEvent(e);
         }
+        if (code == KeyEvent.KEYCODE_BACK && fullscreen) {
+            if (e.getAction() == KeyEvent.ACTION_UP && !e.isCanceled()) {
+                try {
+                    nativeHardwareKey(code, 0, false, false, false);
+                } catch (UnsatisfiedLinkError ignored) {
+                }
+            }
+            return true;
+        }
         if (code == KeyEvent.KEYCODE_VOLUME_UP
                 || code == KeyEvent.KEYCODE_VOLUME_DOWN
                 || code == KeyEvent.KEYCODE_VOLUME_MUTE
@@ -296,96 +348,31 @@ public final class TerminalActivity extends GpuiInputActivity {
         return super.dispatchKeyEvent(e);
     }
 
-    @SuppressWarnings("unused")
-    public static void setClipboardText(String text) {
-        TerminalActivity act = sInstance;
-        if (act == null || text == null) return;
-        act.runOnUiThread(() -> {
-            ClipboardManager cm = act.clipboard != null ? act.clipboard : act.getSystemService(ClipboardManager.class);
-            if (cm != null) {
-                cm.setPrimaryClip(ClipData.newPlainText("Terminal", text));
-            }
-        });
-    }
+    private static volatile boolean fullscreen;
 
-    @SuppressWarnings("unused")
-    public static String getClipboardText() {
-        TerminalActivity act = sInstance;
-        if (act == null) return "";
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            return readClipboardOnMain(act);
-        }
-        AtomicReference<String> out = new AtomicReference<>("");
-        CountDownLatch latch = new CountDownLatch(1);
-        act.runOnUiThread(() -> {
-            try {
-                out.set(readClipboardOnMain(act));
-            } finally {
-                latch.countDown();
-            }
-        });
-        try {
-            latch.await(500, TimeUnit.MILLISECONDS);
-        } catch (InterruptedException ignored) {
-            Thread.currentThread().interrupt();
-        }
-        String res = out.get();
-        return res != null ? res : "";
-    }
-
-    private static String readClipboardOnMain(TerminalActivity act) {
-        try {
-            ClipboardManager cm = act.clipboard != null ? act.clipboard : act.getSystemService(ClipboardManager.class);
-            if (cm == null) return "";
-            ClipData clip = cm.getPrimaryClip();
-            if (clip == null || clip.getItemCount() == 0) return "";
-            CharSequence seq = clip.getItemAt(0).coerceToText(act);
-            return seq != null ? seq.toString() : "";
-        } catch (RuntimeException ignored) {
-            return "";
-        }
-    }
-
-    @SuppressWarnings("unused")
-    public static void openDevSettings() {
+    @SuppressWarnings({"unused", "deprecation"})
+    public static void setFullscreen(boolean on) {
+        fullscreen = on;
         TerminalActivity act = sInstance;
         if (act == null) return;
         act.runOnUiThread(() -> {
-            try {
-                act.startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS));
-            } catch (RuntimeException ex) {
-                Toast.makeText(act, "Не удалось открыть настройки", Toast.LENGTH_SHORT).show();
+            View decor = act.getWindow().getDecorView();
+            if (Build.VERSION.SDK_INT >= 30) {
+                WindowInsetsController bars = decor.getWindowInsetsController();
+                if (bars == null) return;
+                if (on) {
+                    bars.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                    bars.hide(WindowInsets.Type.systemBars());
+                } else {
+                    bars.show(WindowInsets.Type.systemBars());
+                }
+            } else {
+                int flags = View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_FULLSCREEN
+                        | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION;
+                int now = decor.getSystemUiVisibility();
+                decor.setSystemUiVisibility(on ? now | flags : now & ~flags);
             }
-        });
-    }
-
-    @SuppressWarnings("unused")
-    public static void openUrl(String url) {
-        TerminalActivity act = sInstance;
-        if (act == null || url == null || url.isEmpty()) return;
-        act.runOnUiThread(() -> {
-            try {
-                Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
-                act.startActivity(intent);
-            } catch (ActivityNotFoundException | IllegalArgumentException ex) {
-                Toast.makeText(act, "Нет браузера", Toast.LENGTH_SHORT).show();
-            }
-        });
-    }
-
-    @SuppressWarnings("unused")
-    public static void shareText(String title, String text) {
-        TerminalActivity act = sInstance;
-        if (act == null || text == null || text.isEmpty()) return;
-        String safeTitle = (title != null && !title.isEmpty()) ? title : "Share";
-        act.runOnUiThread(() -> {
-            try {
-                Intent send = new Intent(Intent.ACTION_SEND)
-                        .setType("text/plain")
-                        .putExtra(Intent.EXTRA_TEXT, text);
-                act.startActivity(Intent.createChooser(send, safeTitle));
-            } catch (RuntimeException ignored) {
-            }
+            decor.requestApplyInsets();
         });
     }
 
@@ -406,16 +393,6 @@ public final class TerminalActivity extends GpuiInputActivity {
     public static void performHaptic(int kind) {
         TerminalActivity act = sInstance;
         if (act == null) return;
-        if (kind == 2) {
-            try {
-                Vibrator vib = act.getSystemService(Vibrator.class);
-                if (vib != null && vib.hasVibrator()) {
-                    vib.vibrate(VibrationEffect.createOneShot(40L, VibrationEffect.DEFAULT_AMPLITUDE));
-                }
-            } catch (RuntimeException ignored) {
-            }
-            return;
-        }
         int feedback = kind == 1
                 ? HapticFeedbackConstants.LONG_PRESS
                 : HapticFeedbackConstants.KEYBOARD_TAP;
@@ -440,90 +417,6 @@ public final class TerminalActivity extends GpuiInputActivity {
     @SuppressWarnings("unused")
     public static boolean isWakeLockHeld() {
         return TerminalService.isWakeLockHeld();
-    }
-
-    @SuppressWarnings({"unused", "deprecation"})
-    public static String getTermuxEnvBlock() {
-        TerminalActivity act = sInstance;
-        if (act == null) return "";
-        StringBuilder sb = new StringBuilder();
-        PackageManager pm = act.getPackageManager();
-        if (pm == null) return "";
-
-        String pkg = "dev.godtermux.rust".equals(act.getPackageName()) ? "com.termux" : act.getPackageName();
-        try {
-            PackageInfo pi = pm.getPackageInfo(pkg, 0);
-            ApplicationInfo ai = pi.applicationInfo;
-            if (pi.versionName != null) {
-                appendEnv(sb, "TERMUX_VERSION", pi.versionName);
-                appendEnv(sb, "TERMUX_APP__VERSION_NAME", pi.versionName);
-            }
-            long code = Build.VERSION.SDK_INT >= 28 ? pi.getLongVersionCode() : pi.versionCode;
-            appendEnv(sb, "TERMUX_APP__VERSION_CODE", String.valueOf(code));
-            appendEnv(sb, "TERMUX_APP__PACKAGE_NAME", pkg);
-
-            String pid = findProcessPid(act, pkg);
-            if (pid != null) {
-                appendEnv(sb, "TERMUX_APP__PID", pid);
-            }
-
-            if (ai != null) {
-                appendEnv(sb, "TERMUX_APP__UID", String.valueOf(ai.uid));
-                appendEnv(sb, "TERMUX_APP__TARGET_SDK", String.valueOf(ai.targetSdkVersion));
-                appendEnv(sb, "TERMUX_APP__IS_DEBUGGABLE_BUILD",
-                        String.valueOf((ai.flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0));
-                if (ai.sourceDir != null) {
-                    appendEnv(sb, "TERMUX_APP__APK_PATH", ai.sourceDir);
-                }
-                appendEnv(sb, "TERMUX_APP__IS_INSTALLED_ON_EXTERNAL_STORAGE",
-                        String.valueOf((ai.flags & ApplicationInfo.FLAG_EXTERNAL_STORAGE) != 0));
-            }
-
-            String filesDir = "/data/data/" + pkg + "/files";
-            try {
-                Context termuxCtx = act.createPackageContext(pkg, 0);
-                if (termuxCtx != null && termuxCtx.getFilesDir() != null) {
-                    filesDir = termuxCtx.getFilesDir().getAbsolutePath();
-                }
-            } catch (PackageManager.NameNotFoundException | SecurityException ignored) {
-            }
-            appendEnv(sb, "TERMUX_APP__FILES_DIR", filesDir);
-            appendEnv(sb, "TERMUX_APP__PACKAGE_MANAGER", "apt");
-            appendEnv(sb, "TERMUX_APP__PACKAGE_VARIANT", "apt-android-7");
-        } catch (PackageManager.NameNotFoundException ignored) {
-        }
-
-        if (!"com.termux".equals(pkg)) return sb.toString();
-        try {
-            PackageInfo apiPi = pm.getPackageInfo("com.termux.api", 0);
-            if (apiPi.applicationInfo != null && apiPi.applicationInfo.enabled && apiPi.versionName != null) {
-                appendEnv(sb, "TERMUX_API_APP__VERSION_NAME", apiPi.versionName);
-            }
-        } catch (PackageManager.NameNotFoundException ignored) {
-        }
-
-        return sb.toString();
-    }
-
-    private static void appendEnv(StringBuilder sb, String key, String value) {
-        if (value == null || value.contains("\n") || value.contains("\r")) return;
-        sb.append(key).append('=').append(value).append('\n');
-    }
-
-    private static String findProcessPid(Context ctx, String processName) {
-        try {
-            ActivityManager am = (ActivityManager) ctx.getSystemService(Context.ACTIVITY_SERVICE);
-            if (am == null) return null;
-            List<ActivityManager.RunningAppProcessInfo> procs = am.getRunningAppProcesses();
-            if (procs == null) return null;
-            for (ActivityManager.RunningAppProcessInfo p : procs) {
-                if (processName.equals(p.processName)) {
-                    return String.valueOf(p.pid);
-                }
-            }
-        } catch (RuntimeException ignored) {
-        }
-        return null;
     }
 
     @SuppressWarnings("unused")

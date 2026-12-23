@@ -23,7 +23,7 @@ const MIN_PANE_HEIGHT_DP: f32 = HEADER_HEIGHT_DP + 2. * PANE_BORDER_DP + 2. + 38
 pub const PANE_COLORS: [u32; 4] = [0x4FC3F7, 0x81C784, 0xFFB74D, 0xBA68C8];
 
 /// Ориентация ветви дерева сплитов.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SplitOrientation {
     /// Панели рядом по горизонтали (`a | b`), разделитель — вертикальная полоса.
     Horizontal = 0,
@@ -165,7 +165,7 @@ impl DividerLayout {
 }
 
 /// Узел бинарного дерева сплитов.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum SplitNode {
     Leaf(u32),
     Branch {
@@ -194,6 +194,19 @@ impl SplitNode {
 
     pub fn is_leaf(&self) -> bool {
         matches!(self, Self::Leaf(_))
+    }
+
+    /// То же дерево с другими номерами в листьях.
+    pub fn map_leaves(&self, f: &dyn Fn(u32) -> Option<u32>) -> Option<Self> {
+        Some(match self {
+            Self::Leaf(id) => Self::Leaf(f(*id)?),
+            Self::Branch { orientation, ratio, a, b } => Self::Branch {
+                orientation: *orientation,
+                ratio: *ratio,
+                a: a.map_leaves(f)?.into(),
+                b: b.map_leaves(f)?.into(),
+            },
+        })
     }
 
     pub fn leaf_count(&self) -> usize {
@@ -579,6 +592,15 @@ impl PaneManager {
             focused_id: 0,
             next_id: 1,
         }
+    }
+
+    /// Собирает сохранённую раскладку: `sessions` задаёт сеанс каждого листа `tree`.
+    pub fn restore(tree: SplitNode, sessions: Vec<(u32, u64)>, focused: u32) -> Self {
+        let panes: Vec<_> =
+            sessions.into_iter().map(|(pane_id, session_id)| PaneEntry { pane_id, session_id }).collect();
+        let focused_id = panes.iter().find(|p| p.pane_id == focused).or(panes.first()).map_or(0, |p| p.pane_id);
+        let next_id = panes.iter().map(|p| p.pane_id + 1).max().unwrap_or(1);
+        Self { tree, panes, focused_id, next_id }
     }
 
     pub fn count(&self) -> usize {

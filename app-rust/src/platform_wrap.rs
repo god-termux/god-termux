@@ -26,6 +26,7 @@ pub struct PinchFilter {
     pinching: bool,
     suppress_until_all_up: bool,
     last_distance: f32,
+    last_center: Point<Pixels>,
 }
 
 impl PinchFilter {
@@ -36,6 +37,7 @@ impl PinchFilter {
             pinching: false,
             suppress_until_all_up: false,
             last_distance: 0.0,
+            last_center: Point { x: px(0.0), y: px(0.0) },
         }
     }
 
@@ -65,16 +67,19 @@ impl PinchFilter {
                 if !self.pinching {
                     self.pinching = true;
                     self.last_distance = dist.max(MIN_PINCH_SPAN_PX);
+                    self.last_center = center;
                     let _ = emit(PlatformInput::Pinch(PinchEvent {
                         position: center,
                         delta: 0.0,
                         modifiers: Modifiers::default(),
                         phase: TouchPhase::Started,
                     }));
-                } else if dist >= MIN_PINCH_SPAN_PX && self.last_distance >= MIN_PINCH_SPAN_PX {
-                    let delta = (dist - self.last_distance) / self.last_distance;
-                    self.last_distance = dist;
-                    if delta.abs() > 1e-4 {
+                } else {
+                    // Сдвиг без изменения расстояния тоже нужен: так прокручивают окна программ.
+                    let delta = if dist >= MIN_PINCH_SPAN_PX { dist / self.last_distance - 1.0 } else { 0.0 };
+                    if delta.abs() > 1e-4 || center != self.last_center {
+                        self.last_distance = self.last_distance * (1.0 + delta);
+                        self.last_center = center;
                         let _ = emit(PlatformInput::Pinch(PinchEvent {
                             position: center,
                             delta,
@@ -297,7 +302,7 @@ impl Platform for TerminalPlatform {
         self.inner.button_layout()
     }
     fn open_url(&self, url: &str) {
-        jni_bridge::open_url(url);
+        crate::android::open_url(url);
     }
     fn on_open_urls(&self, callback: Box<dyn FnMut(Vec<String>)>) {
         self.inner.on_open_urls(callback);
@@ -424,7 +429,7 @@ impl Platform for TerminalPlatform {
         self.inner.should_auto_hide_scrollbars()
     }
     fn read_from_clipboard(&self) -> Option<ClipboardItem> {
-        let s = jni_bridge::get_clipboard();
+        let s = crate::android::get_clipboard();
         if s.is_empty() {
             self.inner.read_from_clipboard()
         } else {
@@ -433,7 +438,7 @@ impl Platform for TerminalPlatform {
     }
     fn write_to_clipboard(&self, item: ClipboardItem) {
         if let Some(s) = item.text() {
-            jni_bridge::set_clipboard(&s);
+            crate::android::set_clipboard(&s);
         }
         self.inner.write_to_clipboard(item);
     }
@@ -721,6 +726,14 @@ mod tests {
         out.clear();
         send(&mut filter, &mut out, touch(2, TouchPhase::Moved, 300.0, 200.0));
         assert!(out.iter().any(|e| matches!(e, PlatformInput::Pinch(p) if p.phase == TouchPhase::Moved && p.delta > 0.9)));
+
+        // Оба пальца сдвинуты на одно расстояние: масштаб не меняется, центр меняется.
+        out.clear();
+        send(&mut filter, &mut out, touch(1, TouchPhase::Moved, 100.0, 180.0));
+        send(&mut filter, &mut out, touch(2, TouchPhase::Moved, 300.0, 180.0));
+        let zoom: f32 = out.iter().map(|e| if let PlatformInput::Pinch(p) = e { 1.0 + p.delta } else { panic!() }).product();
+        assert!(out.len() == 2 && (zoom - 1.0).abs() < 1e-3);
+        assert!(matches!(&out[1], PlatformInput::Pinch(p) if p.position == point(px(200.0), px(180.0))));
 
         // Lift finger 2, move remaining finger 1 -> must NOT leak touch move/tap!
         out.clear();

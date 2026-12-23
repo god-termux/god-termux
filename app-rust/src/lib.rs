@@ -1,6 +1,7 @@
 //! Корень приложения: сеансы, состояние интерфейса и сборка GPUI-вида из модулей
 //! `renderer` (терминал и жесты), `ui_chrome` (шторка, тулбар, меню), `session`, `config`.
 
+mod android;
 mod bootstrap;
 mod config;
 mod fastcard;
@@ -8,6 +9,7 @@ mod icons;
 mod jni_bridge;
 mod keymap;
 mod line_cache;
+mod packages;
 mod macros;
 mod macro_player;
 mod macro_editor;
@@ -21,14 +23,18 @@ mod renderer;
 mod session;
 mod split;
 mod split_ui;
+mod highlight;
+mod state;
+mod suggest;
 #[cfg(test)]
 mod split_test;
 mod theme;
 mod ui_chrome;
+mod wayland;
 
 use std::{
     collections::HashMap,
-    path::PathBuf,
+    path::{Path, PathBuf},
     rc::Rc,
     sync::{Arc, Mutex, MutexGuard},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -54,7 +60,7 @@ use pages::{PageCmd, PageData, PageEffect, PageSink};
 use radial::{render_radial, RadialState};
 use theme::ThemePalette;
 use ui_chrome::{
-    render_drawer, render_drawer_handle, render_modal, render_selection_bar, render_toolbar,
+    render_drawer, render_drawer_handle, render_window_handle, render_modal, render_selection_bar, render_show_strip, render_toolbar,
     ChromeProps, CommandSink, ModalState, ToolbarPage, UiCommand, UiExtraKey, UiMacroItem,
 };
 
@@ -87,6 +93,13 @@ struct Core {
     wake_lock: bool,
     quit: bool,
     pages: PageData,
+    ui: state::Ui,
+    /// Окно программы развёрнуто на весь экран. В терминале не действует.
+    fullscreen: bool,
+    saved: Option<state::State>,
+    /// Пришёл текст из «Поделиться» или просьба перечитать настройки.
+    shared: bool,
+    reload: bool,
 }
 
 type Shared = Arc<Mutex<Core>>;
@@ -112,6 +125,41 @@ impl Core {
         self.sessions
             .active()
             .is_some_and(|s| s.parser.screen().application_cursor())
+    }
+
+    /// Записывает вид и сеансы, если они изменились.
+    fn save_state(&mut self) {
+        // При выходе сеансы закрываются по одному, эту раскладку сохранять нельзя.
+        // Тесты не должны менять настройки телефона, на котором запущены.
+        if cfg!(test) || self.quit || self.sessions.is_empty() {
+            return;
+        }
+        // Окна не сохраняются: их программы закрываются вместе с приложением.
+        let mut ids = self.sessions.session_ids();
+        ids.retain(|&id| self.sessions.by_id(id).is_some_and(|s| s.window.is_none()));
+        if ids.is_empty() {
+            return;
+        }
+        let index = |sid: u64| ids.iter().position(|&id| id == sid);
+        let tabs = ids
+            .iter()
+            .filter_map(|&id| self.sessions.by_id(id))
+            .map(|s| state::Tab { name: s.custom_name.clone(), kind: s.kind, cwd: state::cwd(s.pid) })
+            .collect();
+        let panes = self.panes.as_ref().filter(|p| p.is_multi());
+        let state = state::State {
+            ui: self.ui,
+            tabs,
+            active: self.sessions.active().and_then(|s| index(s.id)).unwrap_or(0),
+            panes: panes.and_then(|p| p.tree.map_leaves(&|pane| Some(index(p.session_of(pane)?)? as u32))),
+        };
+        if self.saved.as_ref() == Some(&state) {
+            return;
+        }
+        match state.save() {
+            Ok(()) => self.saved = Some(state),
+            Err(e) => log::error!("god-ui.json: {e}"),
+        }
     }
 
     fn notify_service(&self) {
@@ -149,6 +197,7 @@ impl Core {
             self.quit = true;
             jni_bridge::request_shutdown();
         }
+        self.save_state();
         self.repaint();
     }
 
@@ -276,7 +325,7 @@ impl Core {
     }
 
     fn paste_clipboard(&mut self) {
-        let text = jni_bridge::get_clipboard();
+        let text = crate::android::get_clipboard();
         if let Some(s) = self.sessions.active_mut() {
             s.paste_text(&text);
         }
@@ -287,7 +336,7 @@ impl Core {
         if let Some(s) = self.sessions.active_mut() {
             let text = s.selected_text();
             if !text.is_empty() {
-                jni_bridge::set_clipboard(&text);
+                crate::android::set_clipboard(&text);
             }
             s.selection = None;
         }
@@ -295,8 +344,23 @@ impl Core {
     }
 
     /// Аппаратная клавиатура: `(keyCode, unicode, ctrl, alt, shift)`.
+    /// Кнопки макросов для того, что сейчас открыто: окна или терминала.
+    fn macros(&self) -> &Arc<macros::Book> {
+        if self.active_window().is_some() { &self.config.window_macros } else { &self.config.macros }
+    }
+
+    fn set_macros(&mut self, windows: bool, book: macros::Book) {
+        let slot = if windows { &mut self.config.window_macros } else { &mut self.config.macros };
+        *slot = book.into();
+    }
+
     fn hardware_key(&mut self, code: i32, unicode: i32, ctrl: bool, alt: bool, shift: bool) -> bool {
     let _p = prof::scope("core.hwkey");
+        // «Назад» приходит сюда только в полном экране.
+        if code == 4 {
+            self.repaint();
+            return std::mem::take(&mut self.fullscreen);
+        }
         if self.route == Route::Macro { return true; }
         let mut mods: ModifiersState = self.mods;
         if ctrl && mods.ctrl == ModState::Off {
@@ -358,6 +422,13 @@ impl Core {
             }
         }
         let ch = u32::try_from(unicode).ok().and_then(char::from_u32).filter(|c| *c != '\0');
+        if let (Some(ch), Some(id), true) = (ch, self.active_window(), ctrl && shift) {
+            // В байтах терминала Ctrl+Shift+T и Ctrl+T одинаковы, а окну важна разница.
+            let mods = wayland::Mods { shift, ctrl, alt };
+            let key = wayland::Key::Char(ch.to_ascii_lowercase());
+            wayland::send(wayland::Command::Keys(id, vec![wayland::Stroke { key, mods }]));
+            return true;
+        }
         if ctrl && shift {
             match ch {
                 Some('c') | Some('C') => {
@@ -387,10 +458,43 @@ impl Core {
 
 /// Создаёт сеанс и запускает для него PTY.
 fn start_session(core: &Shared, rows: u16, cols: u16) -> bool {
-    spawn_session_inner(core, rows, cols, true, pty::SessionKind::Default).is_some()
+    spawn_session_inner(core, rows, cols, true, pty::SessionKind::Default, None).is_some()
 }
 
-fn spawn_session_inner(core: &Shared, rows: u16, cols: u16, activate: bool, kind: pty::SessionKind) -> Option<u64> {
+/// Открывает сеансы прошлого запуска в их папках или один новый.
+fn restore_sessions(core: &Shared) {
+    let state = state::State::load();
+    let ids: Vec<_> = state
+        .tabs
+        .iter()
+        .map(|tab| {
+            let id = spawn_session_inner(core, 24, 80, false, tab.kind, tab.cwd.as_deref())?;
+            if let Some(s) = lock(core).sessions.by_id_mut(id) {
+                s.custom_name = tab.name.clone();
+            }
+            Some(id)
+        })
+        .collect();
+    let Some(panes) = state.restore_panes(&ids) else {
+        start_session(core, 24, 80);
+        return;
+    };
+    let mut c = lock(core);
+    if let Some(sid) = panes.focused_session_id() {
+        c.sessions.switch_to_id(sid);
+    }
+    c.panes = Some(panes);
+    c.repaint();
+}
+
+fn spawn_session_inner(
+    core: &Shared,
+    rows: u16,
+    cols: u16,
+    activate: bool,
+    kind: pty::SessionKind,
+    cwd: Option<&Path>,
+) -> Option<u64> {
     let _p = prof::scope("pty.spawn");
     let (id, home) = {
         let mut c = lock(core);
@@ -400,6 +504,9 @@ fn spawn_session_inner(core: &Shared, rows: u16, cols: u16, activate: bool, kind
         } else {
             c.sessions.add_session_inactive(rows, cols, scroll)?
         };
+        if let Some(s) = c.sessions.by_id_mut(id) {
+            s.kind = kind;
+        }
         if activate {
             if let Some(panes) = c.panes.as_mut() {
                 let focused = panes.focused_id();
@@ -410,7 +517,8 @@ fn spawn_session_inner(core: &Shared, rows: u16, cols: u16, activate: bool, kind
         }
         (id, c.home.clone())
     };
-    let env = jni_bridge::get_termux_env_block();
+    let mut env = crate::android::termux_env();
+    env.extend(wayland::env());
     let out_core = core.clone();
     let exit_core = core.clone();
     let callbacks = pty::PtyCallbacks {
@@ -430,7 +538,7 @@ fn spawn_session_inner(core: &Shared, rows: u16, cols: u16, activate: bool, kind
                 jni_bridge::haptic(2);
             }
             if let Some(text) = clip {
-                jni_bridge::set_clipboard(&text);
+                crate::android::set_clipboard(&text);
             }
         }),
         on_exit: Box::new(move |code| {
@@ -442,7 +550,7 @@ fn spawn_session_inner(core: &Shared, rows: u16, cols: u16, activate: bool, kind
             c.repaint();
         }),
     };
-    match pty::spawn_session(rows, cols, id, &home, &env, kind, callbacks) {
+    match pty::spawn_session(rows, cols, id, &home, &env, kind, cwd, callbacks) {
         Ok(spawned) => {
             let mut c = lock(core);
             if let Some(s) = c.sessions.by_id_mut(id) {
@@ -467,6 +575,16 @@ fn spawn_session_inner(core: &Shared, rows: u16, cols: u16, activate: bool, kind
 struct Root {
     core: Shared,
     setup: Option<bootstrap::Setup>,
+    /// Окно, у которого фокус клавиатуры.
+    window_focus: Option<wayland::WindowId>,
+    /// Окно, которое занимает весь экран.
+    window_full: Option<wayland::WindowId>,
+    /// Сеанс последнего окна: к нему возвращает язычок в терминале.
+    last_window: Option<u64>,
+    /// Что открыто над кнопками окна.
+    window_panel: wayland::Panel,
+    /// Кнопки окна спрятаны в полоску. Как и `toolbar_visible`, не сохраняется: после запуска всё на месте.
+    bar_hidden: bool,
     pane_caches: HashMap<u32, Arc<Mutex<RendererCache>>>,
     pane_targets: HashMap<u32, Arc<Mutex<Option<SessionSnapshotTarget>>>>,
     split_bounds: Arc<Mutex<SplitRect>>,
@@ -476,9 +594,12 @@ struct Root {
     show_pane_titles: bool,
     drawer_open: bool,
     drawer_drag: Option<f32>,
+    /// Клавиши терминала. У окон своя панель.
     toolbar_visible: bool,
     nav_visible: bool,
     page: ToolbarPage,
+    /// Страница окна, пока открыт терминал, и наоборот.
+    other_page: ToolbarPage,
     /// Пользователь коснулся терминала: страница ввода открыта, но печать идёт в оболочку.
     draft_blurred: bool,
     modal: ModalState,
@@ -503,14 +624,16 @@ struct Root {
     input_at: Option<Instant>,
     last_render: Option<Instant>,
     last_gap_ms: f32,
+    /// Запись состояния уже запланирована.
+    saving: bool,
 }
 
 impl Root {
     fn new(core: Shared) -> Self {
-        let (font_size, custom_font, split_bounds) = {
+        let (ui, custom_font, split_bounds) = {
             let c = lock(&core);
             (
-                c.config.default_font_size,
+                c.ui,
                 c.config.custom_font.clone().map(Arc::new),
                 c.split_bounds.clone(),
             )
@@ -518,25 +641,31 @@ impl Root {
         Self {
             core,
             setup: None,
+            window_focus: None,
+            window_full: None,
+            last_window: None,
+            window_panel: Default::default(),
+            bar_hidden: false,
             pane_caches: HashMap::new(),
             pane_targets: HashMap::new(),
             split_bounds,
             pane_drag: None,
             selection_scroll: None,
             divider_preview: None,
-            show_pane_titles: true,
+            show_pane_titles: ui.pane_titles,
             drawer_open: false,
             drawer_drag: None,
             toolbar_visible: true,
-            nav_visible: true,
+            nav_visible: ui.toolbar_nav,
             page: ToolbarPage::ExtraKeys,
+            other_page: ToolbarPage::ExtraKeys,
             draft_blurred: false,
             modal: ModalState::None,
-            dark: true,
-            font_size,
+            dark: ui.dark,
+            font_size: ui.font_size,
             font_gen: 1,
             custom_font,
-            keep_screen_on: false,
+            keep_screen_on: ui.keep_screen_on,
             keyboard_shown: false,
             blink_on: true,
             radial: None,
@@ -551,6 +680,64 @@ impl Root {
             input_at: None,
             last_render: None,
             last_gap_ms: 1000.0,
+            saving: false,
+        }
+    }
+
+    /// Запоминает вид. Запись чуть позже: щипок меняет шрифт десятки раз в секунду.
+    fn remember(&mut self, cx: &mut Context<Self>) {
+        let mut c = lock(&self.core);
+        c.ui = state::Ui {
+            dark: self.dark,
+            font_size: self.font_size,
+            toolbar_nav: self.nav_visible,
+            pane_titles: self.show_pane_titles,
+            keep_screen_on: self.keep_screen_on,
+            ..c.ui
+        };
+        drop(c);
+        if std::mem::replace(&mut self.saving, true) {
+            return;
+        }
+        cx.spawn(async move |weak, cx| {
+            cx.background_executor().timer(Duration::from_millis(700)).await;
+            let _ = weak.update(cx, |root: &mut Root, _| {
+                root.saving = false;
+                lock(&root.core).save_state();
+            });
+        })
+        .detach();
+    }
+
+    /// Сеансы запущены: применяет сохранённое и один раз просит не ограничивать работу в фоне.
+    fn started(&mut self) {
+        if self.keep_screen_on {
+            jni_bridge::set_keep_screen_on(true);
+        }
+        let mut c = lock(&self.core);
+        if paths::paths().standalone() && !std::mem::replace(&mut c.ui.asked_background, true) {
+            c.save_state();
+            drop(c);
+            if !crate::android::is_unrestricted() {
+                crate::android::request_unrestricted();
+            }
+        }
+    }
+
+    /// Вставляет присланное из «Поделиться», как только оболочка ждёт команду. Enter не нажимает.
+    fn take_shared(&mut self) {
+        {
+            let mut c = lock(&self.core);
+            if !c.shared || !c.sessions.active().is_some_and(|s| s.at_prompt()) {
+                return;
+            }
+            c.shared = false;
+        }
+        let text = state::clean_shared(&jni_bridge::take_shared());
+        if text.contains('\n') {
+            self.modal = ModalState::ConfirmPaste { text };
+        } else if let Some(s) = lock(&self.core).sessions.active_mut() {
+            s.paste_text(&text);
         }
     }
 
@@ -563,11 +750,20 @@ impl Root {
         }
     }
 
+    fn toolbar_shown(&self) -> bool {
+        if self.window_focus.is_some() {
+            !self.bar_hidden && self.window_panel == wayland::Panel::Keys
+        } else {
+            self.toolbar_visible
+        }
+    }
+
     fn sync_route(&mut self) {
-        let draft_page = self.toolbar_visible && self.page == ToolbarPage::TextInput;
+        let draft_page = self.toolbar_shown() && self.page == ToolbarPage::TextInput;
         self.draft_blurred &= draft_page;
+        let toolbar = self.toolbar_shown();
         let mut c = lock(&self.core);
-        if self.page != ToolbarPage::Macros || !self.toolbar_visible || c.pages.kind.is_some() || self.drawer_open || !matches!(self.modal, ModalState::None) {
+        if self.page != ToolbarPage::Macros || !toolbar || c.pages.kind.is_some() || self.drawer_open || !matches!(self.modal, ModalState::None) {
             c.player.stop_repeats();
         }
         let was_draft = c.route == Route::TextInput;
@@ -663,7 +859,7 @@ impl Root {
             CanvasAction::OpenUrlPrompt(url) => self.modal = ModalState::SelectUrlAction { url },
             CanvasAction::ShowIme => {
                 // Сначала сменить получателя ввода, затем показать клавиатуру уже для него.
-                self.draft_blurred = self.toolbar_visible && self.page == ToolbarPage::TextInput;
+                self.draft_blurred = self.toolbar_shown() && self.page == ToolbarPage::TextInput;
                 self.sync_route();
                 self.set_keyboard(true);
             }
@@ -715,10 +911,11 @@ impl Root {
                 // The first tap on an inactive pane consumes the click before ShowIme.
                 // Rebind an open keyboard via sync_route without opening one on a swipe.
                 lock(&self.core).focus_pane(pane_id);
-                self.draft_blurred = self.toolbar_visible && self.page == ToolbarPage::TextInput;
+                self.draft_blurred = self.toolbar_shown() && self.page == ToolbarPage::TextInput;
             }
         }
         self.sync_route();
+        self.remember(cx);
         cx.notify();
     }
 
@@ -803,6 +1000,7 @@ impl Root {
             }
         }
         self.sync_route();
+        self.remember(cx);
         cx.notify();
     }
 
@@ -836,7 +1034,7 @@ impl Root {
             Some(sid) => sid,
             None => {
                 let (rows, cols) = self.grid_size();
-                let Some(sid) = spawn_session_inner(&self.core, rows, cols, false, pty::SessionKind::Default) else { return };
+                let Some(sid) = spawn_session_inner(&self.core, rows, cols, false, pty::SessionKind::Default, None) else { return };
                 sid
             }
         };
@@ -996,11 +1194,20 @@ impl Root {
                     self.drawer_open = false;
                 }
             }
+            UiCommand::OpenNewSession => {
+                self.drawer_open = false;
+                self.modal = ModalState::NewSession;
+            }
+            UiCommand::StartSession { kind, named } => {
+                self.modal = ModalState::None;
+                let (rows, cols) = self.grid_size();
+                if spawn_session_inner(&self.core, rows, cols, true, kind, None).is_some() && named {
+                    let index = lock(&self.core).sessions.active_index();
+                    self.handle(UiCommand::StartRenameSession(index), cx);
+                }
+            }
             UiCommand::CloseSession(i) => {
-                let mut c = lock(&self.core);
-                let closed_id = c.sessions.get(i).map(|s| s.id);
-                c.sessions.close_at(i);
-                c.after_close(closed_id);
+                lock(&self.core).close_session(i);
                 self.modal = ModalState::None;
             }
             UiCommand::OpenSessionMenu(i) => self.modal = ModalState::SessionMenu { session_index: i },
@@ -1032,6 +1239,8 @@ impl Root {
                 let show = !self.keyboard_shown;
                 self.set_keyboard(show);
             }
+            UiCommand::Window(command) => self.window_command(command, cx),
+            UiCommand::ShowToolbar => self.toolbar_visible = true,
             UiCommand::ToggleToolbarNav => self.nav_visible = !self.nav_visible,
             UiCommand::SetToolbarPage(p) => self.page = p,
             UiCommand::PressExtraKey { row, col, use_popup } => self.press_extra_key(row, col, use_popup),
@@ -1067,7 +1276,7 @@ impl Root {
             }
             UiCommand::CopySelection => lock(&self.core).copy_selection(),
             UiCommand::PasteRequest => {
-                let text = jni_bridge::get_clipboard();
+                let text = crate::android::get_clipboard();
                 if text.contains('\n') {
                     self.modal = ModalState::ConfirmPaste { text };
                 } else if let Some(s) = lock(&self.core).sessions.active_mut() {
@@ -1107,15 +1316,15 @@ impl Root {
             }
             UiCommand::PickUrl(url) => self.modal = ModalState::SelectUrlAction { url },
             UiCommand::UrlCopy(url) => {
-                jni_bridge::set_clipboard(&url);
+                crate::android::set_clipboard(&url);
                 self.modal = ModalState::None;
             }
             UiCommand::UrlOpen(url) => {
-                jni_bridge::open_url(&url);
+                crate::android::open_url(&url);
                 self.modal = ModalState::None;
             }
             UiCommand::UrlShare(url) => {
-                jni_bridge::share_text("", &url);
+                crate::android::share_text("", &url);
                 self.modal = ModalState::None;
             }
             UiCommand::ShareTranscript => {
@@ -1124,7 +1333,7 @@ impl Root {
                     .active_mut()
                     .map(|s| s.extract_transcript())
                     .unwrap_or_default();
-                jni_bridge::share_text("Transcript", &text);
+                crate::android::share_text("Transcript", &text);
                 self.modal = ModalState::None;
             }
             UiCommand::ShareSelection => {
@@ -1134,7 +1343,7 @@ impl Root {
                     .map(|s| s.selected_text())
                     .unwrap_or_default();
                 if !text.is_empty() {
-                    jni_bridge::share_text("", &text);
+                    crate::android::share_text("", &text);
                 }
                 self.modal = ModalState::None;
             }
@@ -1237,11 +1446,16 @@ impl Root {
                 self.show_pane_titles = !self.show_pane_titles;
             }
             UiCommand::QuitApp => {
-                lock(&self.core).sessions.kill_all();
+                let mut c = lock(&self.core);
+                c.save_state();
+                c.quit = true;
+                c.sessions.kill_all();
+                drop(c);
                 jni_bridge::request_shutdown();
             }
         }
         self.sync_route();
+        self.remember(cx);
         cx.notify();
     }
 
@@ -1255,11 +1469,13 @@ impl Root {
         let focus = matches!(cmd, PageCmd::FocusField);
         match pages::handle(&self.core, cmd) {
             PageEffect::None => {}
-            PageEffect::OpenDevSettings => jni_bridge::open_dev_settings(),
+            PageEffect::OpenDevSettings => crate::android::open_dev_settings(),
+            PageEffect::RequestStorage => jni_bridge::request_storage(),
+            PageEffect::RequestBackground => crate::android::request_unrestricted(),
             PageEffect::NewSession(kind, command) => {
                 pages::close(&self.core);
                 let (rows, cols) = self.grid_size();
-                if spawn_session_inner(&self.core, rows, cols, true, kind).is_some() {
+                if spawn_session_inner(&self.core, rows, cols, true, kind, None).is_some() {
                     if let Some(command) = command {
                         lock(&self.core).send_input(format!("{command}\r").as_bytes());
                     }
@@ -1344,13 +1560,13 @@ impl Root {
             drawer_open: self.drawer_open,
             drawer_drag_offset: self.drawer_drag,
             sessions,
-            toolbar_visible: self.toolbar_visible,
+            toolbar_visible: self.toolbar_shown(),
             toolbar_nav_visible: self.nav_visible,
             toolbar_page: self.page,
             extra_keys,
             macros: c
-                .config
-                .macros.items
+                .macros()
+                .items
                 .iter().enumerate()
                 .map(|(i, m)| UiMacroItem { name: m.name.clone(), active: c.player.active(i) })
                 .collect(),
@@ -1359,7 +1575,7 @@ impl Root {
                 && !self.draft_blurred
                 && jni_bridge::insets_px().2 > 0,
             has_selection: c.sessions.active().is_some_and(|s| s.selection.is_some()),
-            current_pid: c.sessions.active().filter(|s| s.running).map(|s| s.pid),
+            current_pid: c.sessions.active().filter(|s| s.running && s.pid > 0).map(|s| s.pid),
             font_size: self.font_size,
             keep_screen_on: self.keep_screen_on,
             wake_lock_held: c.wake_lock,
@@ -1376,6 +1592,15 @@ impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(state) = &self.setup {
             return self.setup_view(state, cx);
+        }
+        if !cfg!(test) {
+            wayland::start(&self.core, window.scale_factor());
+        }
+        wayland::free_unused(window);
+        let full = self.sync_windows();
+        self.take_shared();
+        if std::mem::take(&mut lock(&self.core).reload) {
+            self.handle(UiCommand::ReloadConfig, cx);
         }
         let weak = cx.entity().downgrade();
         let w1 = weak.clone();
@@ -1505,6 +1730,7 @@ impl Render for Root {
                 toolbar_nav: self.nav_visible,
                 show_pane_titles: self.show_pane_titles,
                 profiler: self.hud,
+                ..page_data.settings
             };
         }
         let props = self.props();
@@ -1568,7 +1794,11 @@ impl Render for Root {
                     let c = lock(&self.core);
                     let palette = c.config.palette.clone();
                     let bg = palette.bg;
-                    let tree = c.panes.as_ref().map(|p| p.tree.clone()).unwrap_or(SplitNode::leaf(0));
+                    let tree = match &c.panes {
+                        Some(panes) if full => SplitNode::leaf(panes.focused_id()),
+                        Some(panes) => panes.tree.clone(),
+                        None => SplitNode::leaf(0),
+                    };
                     let meta: Vec<_> = tree.leaf_ids().into_iter().map(|pane_id| {
                         let (sess, color, focused) = if let Some(panes) = &c.panes {
                             (panes.session_of(pane_id).and_then(|id| c.sessions.by_id(id)),
@@ -1579,7 +1809,10 @@ impl Render for Root {
                         let title = sess.and_then(|s| props.sessions.iter().find(|e| e.id == s.id))
                             .map(|e| format!("{}  {}", e.index + 1, e.name))
                             .unwrap_or_else(|| "bash".to_string());
-                        (pane_id, title, color, focused, c.config.cursor_style)
+                        (pane_id, title, color, focused, c.config.cursor_style, sess.and_then(|s| s.window.clone()).map(|mut w| {
+                            w.settings = c.ui.windows;
+                            w
+                        }))
                     }).collect();
                     (palette, bg, c.config.split_screen_disabled, meta, tree)
                 };
@@ -1590,8 +1823,30 @@ impl Render for Root {
                     tree.set_ratio_at_path(path, *ratio);
                 }
                 let can_split = pane_meta.len() < MAX_PANES && !split_disabled;
+                let focused_window = pane_meta.iter().find_map(|(_, _, _, focused, _, w)| w.as_ref().filter(|_| *focused));
+                let bottom_bar = match focused_window {
+                    _ if page_open => None,
+                    Some(_) if self.bar_hidden => {
+                        let show = UiCommand::Window(wayland::WindowCommand::Bar);
+                        Some(render_show_strip("▲  Показать кнопки", show, &theme, on_cmd.clone()).into_any_element())
+                    }
+                    Some(w) => {
+                        let open = wayland::Open {
+                            panel: self.window_panel,
+                            macros: self.page == ToolbarPage::Macros,
+                            keyboard: jni_bridge::insets_px().2 > 0,
+                            full,
+                        };
+                        Some(wayland::window_bar(w, open, &theme, &on_cmd).into_any_element())
+                    }
+                    None if !self.toolbar_visible => {
+                        let strip = render_show_strip("▲  Показать клавиши", UiCommand::ShowToolbar, &theme, on_cmd.clone());
+                        Some(strip.into_any_element())
+                    }
+                    None => None,
+                };
                 let mut pane_specs = Vec::with_capacity(pane_meta.len());
-                for (pane_id, title, color, focused, cursor_style) in pane_meta {
+                for (pane_id, title, color, focused, cursor_style, app_window) in pane_meta {
                     let (cache, target) = self.ensure_pane_handles(pane_id);
                     pane_specs.push(PaneRenderSpec {
                         pane_id,
@@ -1614,6 +1869,7 @@ impl Render for Root {
                             modal_open,
                             theme: theme.clone(),
                         },
+                        window: app_window,
                     });
                 }
 
@@ -1632,6 +1888,8 @@ impl Render for Root {
                     on_split,
                 );
 
+                let hidden_window = lock(&self.core).hidden_window();
+                let margin = if full { 0.0 } else { 3.0 };
                 root.bg(rgb(bg))
                     .child(
                         div()
@@ -1640,16 +1898,20 @@ impl Render for Root {
                             .flex_col()
                             .pt(ins.safe_area.top)
                             .pb(eff.bottom)
-                            .pl(eff.left.max(px(3.0)))
-                            .pr(eff.right.max(px(3.0)))
+                            .pl(eff.left.max(px(margin)))
+                            .pr(eff.right.max(px(margin)))
                             .child(div().flex_1().min_h_0().w_full().when(!page_open, |d| d.child(workspace)))
                             .when(props.has_selection && !props.toolbar_visible, |d| {
                                 d.child(render_selection_bar(&theme, px(0.0), on_cmd.clone()))
                             })
-                            .child(render_toolbar(&props, &theme, on_cmd.clone())),
+                            .child(render_toolbar(&props, &theme, on_cmd.clone()))
+                            .children(bottom_bar),
                     )
-                    .when(!props.drawer_open && !props.has_selection, |d| {
+                    .when(!props.drawer_open && !props.has_selection && !full, |d| {
                         d.child(render_drawer_handle(&theme, ins.safe_area.top, eff.bottom, on_cmd.clone()))
+                    })
+                    .when(!props.drawer_open && !props.has_selection && hidden_window, |d| {
+                        d.child(render_window_handle(&theme, ins.safe_area.top, eff.bottom, on_cmd.clone()))
                     })
                     .child(render_drawer(
                         &props,
@@ -1727,6 +1989,11 @@ fn android_main(app: android_activity::AndroidApp) {
         wake_lock: false,
         quit: false,
         pages: PageData::default(),
+        ui: state::State::load().ui,
+        saved: None,
+        shared: true,
+        reload: false,
+        fullscreen: false,
     }));
 
     {
@@ -1744,9 +2011,20 @@ fn android_main(app: android_activity::AndroidApp) {
                 if kind == 1 {
                     let mut c = lock(&c_service);
                     c.player.stop();
+                    c.save_state();
                     c.repaint();
+                } else if kind == jni_bridge::SHARED || kind == jni_bridge::RELOAD {
+                    let mut c = lock(&c_service);
+                    if kind == jni_bridge::SHARED { c.shared = true } else { c.reload = true }
+                    c.repaint();
+                } else if kind == jni_bridge::STORAGE {
+                    if let Err(e) = state::link_storage(Path::new(&paths::paths().home)) {
+                        log::error!("~/storage: {e}");
+                    }
+                    pages::refresh(&c_service);
                 } else if kind == 0 {
                     let mut c = lock(&c_service);
+                    c.save_state();
                     c.sessions.kill_all();
                     c.quit = true;
                     c.repaint();
@@ -1765,7 +2043,7 @@ fn android_main(app: android_activity::AndroidApp) {
             lock(&sink).commit_text(s);
         })));
         if !standalone {
-            start_session(&run_core, 24, 80);
+            restore_sessions(&run_core);
         }
         let window_core = run_core.clone();
         cx.open_window(WindowOptions::default(), move |_, cx| {

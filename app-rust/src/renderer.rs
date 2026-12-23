@@ -30,7 +30,7 @@ use crate::{
 };
 
 const DEFAULT_MONO_FAMILY: &str = "Droid Sans Mono";
-const EDGE_SWIPE_GUTTER_DP: f32 = 22.0;
+pub const EDGE_SWIPE_GUTTER_DP: f32 = 22.0;
 const DRAWER_SPAN_DP: f32 = 304.0;
 const HANDLE_HIT_RADIUS_DP: f32 = 28.0;
 const SCROLLBAR_WIDTH_DP: f32 = 4.0;
@@ -440,6 +440,8 @@ fn paint_session_grid(
         }
     }
 
+    let typed = if scroll_off == 0 { session.input_colours() } else { Vec::new() };
+
     for r in 0..rows {
         let y = origin_y + f32::from(r) * ch;
         // Проход B: псевдографика/блоки U+2500..=U+259F и сегментированный шейпинг текста.
@@ -475,6 +477,10 @@ fn paint_session_grid(
                 && cursor_pos == (r, c);
             let is_selected = selection.is_some_and(|(a, b)| a <= idx && idx <= b);
             let (fg_rgb, _) = resolve_cell_colors(cell, &input.palette, is_selected, is_block_cursor);
+            let fg_rgb = match typed.binary_search_by_key(&(r, c), |t| t.0) {
+                Ok(i) if !is_selected && !is_block_cursor => typed[i].1,
+                _ => fg_rgb,
+            };
             let fg_hsla = apply_dim(rgb_u32(fg_rgb), cell.dim() && !is_block_cursor);
 
             let contents = cell.contents();
@@ -563,6 +569,29 @@ fn paint_session_grid(
             cw,
             ch,
         );
+    }
+
+    // Серая подсказка правее курсора.
+    if let Some(((row, col), rest)) = session.suggestion().filter(|_| scroll_off == 0) {
+        let block = show_cursor && effective_cursor_style == CursorStyle::Block;
+        let (text, under) = ghost_text(&rest, usize::from(cols.saturating_sub(col)), block);
+        if !text.is_empty() {
+            let run = |len, rgb| TextRun {
+                len,
+                font: build_font(font_family, false, false),
+                color: rgb_u32(rgb),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            // Буква под блочным курсором — цветом фона, как у обычного текста.
+            let runs = [run(under, input.palette.bg), run(text.len() - under, 0x6c7086)];
+            let runs: Vec<_> = runs.into_iter().filter(|r| r.len > 0).collect();
+            let shaped = lines.shape(window, &text, &runs, input.font_size, cw);
+            let x = origin_x + f32::from(col) * cw;
+            let y = origin_y + f32::from(row) * ch;
+            let _ = shaped.paint(point(px(x), px(y)), px(ch), TextAlign::Left, None, window, cx);
+        }
     }
 
     // Курсор `Underline` / `Bar`.
@@ -706,6 +735,13 @@ fn apply_dim(mut c: Hsla, dim: bool) -> Hsla {
     c
 }
 
+/// Видимая часть подсказки и длина в байтах её буквы под блочным курсором.
+fn ghost_text(rest: &str, room: usize, block: bool) -> (String, usize) {
+    let text: String = rest.chars().take(room).collect();
+    let under = text.chars().next().filter(|_| block).map_or(0, char::len_utf8);
+    (text, under)
+}
+
 /// Вычисляет пару `(fg_rgb, bg_rgb)` ячейки с учётом 256-цветной палитры, `bold->bright`, `inverse`, выделения и курсора.
 pub fn resolve_cell_colors(
     cell: &vt100::Cell,
@@ -812,6 +848,58 @@ fn selection_target(
     (cache.point_to_cell(adjusted, rows, cols).0, step)
 }
 
+/// Wait for a horizontal pan before opening the drawer. Claiming touch-down
+/// would prevent long-press selection in the first columns.
+pub fn register_drawer_swipe(
+    window: &mut Window,
+    bounds: Bounds<Pixels>,
+    hitbox: gpui::Hitbox,
+    focused: bool,
+    cache: Arc<Mutex<RendererCache>>,
+    action: Rc<dyn Fn(CanvasAction, &mut Window, &mut gpui::App)>,
+) {
+    window.on_mouse_event(move |ev: &ScrollEvent, phase, window, cx| {
+        if phase != DispatchPhase::Capture || !focused || ev.source != gpui::ScrollSource::Touch
+        {
+            return;
+        }
+        let ScrollDelta::Pixels(delta) = ev.delta else {
+            return;
+        };
+        let mut state = cache.lock().unwrap();
+        if ev.touch_phase == TouchPhase::Started {
+            state.drawer_offset = None;
+            if !hitbox.is_hovered(window)
+                || bounds.origin.x > px(32.)
+                || ev.position.x - bounds.origin.x > px(EDGE_SWIPE_GUTTER_DP)
+                || delta.x <= delta.y.abs()
+            {
+                return;
+            }
+            state.drawer_offset = Some(0.);
+        }
+        let Some(offset) = state.drawer_offset else {
+            return;
+        };
+        let offset = (offset + delta.x.as_f32()).clamp(0., DRAWER_SPAN_DP);
+        let ended = matches!(ev.touch_phase, TouchPhase::Ended | TouchPhase::Cancelled);
+        state.drawer_offset = (!ended).then_some(offset);
+        drop(state);
+        if ended {
+            action(
+                CanvasAction::SetDrawerOpen(
+                    ev.touch_phase == TouchPhase::Ended && offset >= 76.,
+                ),
+                window,
+                cx,
+            );
+        } else {
+            action(CanvasAction::DrawerDrag(Some(offset)), window, cx);
+        }
+        cx.stop_propagation();
+    });
+}
+
 #[allow(clippy::too_many_arguments)]
 fn register_canvas_gestures(
     window: &mut Window,
@@ -852,53 +940,7 @@ fn register_canvas_gestures(
         })
     };
 
-    // Wait for a horizontal pan before opening the drawer. Claiming touch-down
-    // here would prevent long-press selection in the first columns.
-    {
-        let cache = cache_arc.clone();
-        let hitbox = hitbox.clone();
-        let action = on_action.clone();
-        window.on_mouse_event(move |ev: &ScrollEvent, phase, window, cx| {
-            if phase != DispatchPhase::Capture || !focused || ev.source != gpui::ScrollSource::Touch
-            {
-                return;
-            }
-            let ScrollDelta::Pixels(delta) = ev.delta else {
-                return;
-            };
-            let mut state = cache.lock().unwrap();
-            if ev.touch_phase == TouchPhase::Started {
-                state.drawer_offset = None;
-                if !hitbox.is_hovered(window)
-                    || bounds.origin.x > px(32.)
-                    || ev.position.x - bounds.origin.x > px(EDGE_SWIPE_GUTTER_DP)
-                    || delta.x <= delta.y.abs()
-                {
-                    return;
-                }
-                state.drawer_offset = Some(0.);
-            }
-            let Some(offset) = state.drawer_offset else {
-                return;
-            };
-            let offset = (offset + delta.x.as_f32()).clamp(0., DRAWER_SPAN_DP);
-            let ended = matches!(ev.touch_phase, TouchPhase::Ended | TouchPhase::Cancelled);
-            state.drawer_offset = (!ended).then_some(offset);
-            drop(state);
-            if ended {
-                action(
-                    CanvasAction::SetDrawerOpen(
-                        ev.touch_phase == TouchPhase::Ended && offset >= 76.,
-                    ),
-                    window,
-                    cx,
-                );
-            } else {
-                action(CanvasAction::DrawerDrag(Some(offset)), window, cx);
-            }
-            cx.stop_propagation();
-        });
-    }
+    register_drawer_swipe(window, bounds, hitbox.clone(), focused, cache_arc.clone(), on_action.clone());
 
     // Let the first swipe scroll the touched pane, even if it was inactive.
     {
@@ -1705,6 +1747,14 @@ pub fn extract_ttf_family_name(data: &[u8]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn suggestion_keeps_the_letter_under_the_cursor() {
+        assert_eq!(ghost_text("ir", 10, true), ("ir".into(), 1));
+        assert_eq!(ghost_text("ir", 10, false), ("ir".into(), 0));
+        assert_eq!(ghost_text("їжак", 2, true), ("їж".into(), 2));
+        assert_eq!(ghost_text("ir", 0, true), (String::new(), 0));
+    }
 
     #[test]
     fn bold_ansi_maps_to_bright_and_box_arms_cover_double_and_rounded() {

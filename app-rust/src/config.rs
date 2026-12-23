@@ -137,6 +137,8 @@ pub struct TermuxConfig {
     pub palette: ColorPalette,
     pub custom_font: Option<Vec<u8>>,
     pub macros: std::sync::Arc<crate::macros::Book>,
+    /// Отдельный набор кнопок для окон программ.
+    pub window_macros: std::sync::Arc<crate::macros::Book>,
     pub split_screen_disabled: bool,
 }
 
@@ -155,6 +157,7 @@ impl Default for TermuxConfig {
             palette: ColorPalette::default_dark(),
             custom_font: None,
             macros: Default::default(),
+            window_macros: Default::default(),
             split_screen_disabled: false,
         }
     }
@@ -189,6 +192,9 @@ impl TermuxConfig {
 
         if let Ok(book) = crate::macros::Book::load(&dir.join("god-macros.json")) {
             cfg.macros = book.into();
+        }
+        if let Ok(book) = crate::macros::Book::load_windows(&dir.join("god-window-macros.json")) {
+            cfg.window_macros = book.into();
         }
 
         cfg

@@ -86,9 +86,11 @@ pub enum ModalState {
         session_index: usize,
         buffer: String,
     },
+    NewSession,
     StyleDialog,
     HelpDialog,
     SplitMenu,
+    WindowMenu(crate::wayland::Menu),
     ChooseSplit {
         pane_id: u32,
         orientation: SplitOrientation,
@@ -102,6 +104,11 @@ pub enum UiCommand {
     ShowOnly(u64),
     SwapWithActive(u64),
     NewSession,
+    OpenNewSession,
+    StartSession {
+        kind: crate::pty::SessionKind,
+        named: bool,
+    },
     CloseSession(usize),
     OpenSessionMenu(usize),
     StartRenameSession(usize),
@@ -111,7 +118,9 @@ pub enum UiCommand {
     CloseDrawer,
     ToggleDrawer,
     ToggleKeyboard,
+    Window(crate::wayland::WindowCommand),
     ToggleToolbarNav,
+    ShowToolbar,
     SetToolbarPage(ToolbarPage),
     PressExtraKey {
         row: usize,
@@ -235,6 +244,42 @@ pub fn render_drawer_handle(
         .child(handle)
 }
 
+/// Язычок у правого края терминала: возвращает к окну программы.
+pub fn render_window_handle(
+    theme: &ThemePalette,
+    safe_top: Pixels,
+    safe_bottom: Pixels,
+    on_cmd: CommandSink,
+) -> impl IntoElement {
+    let handle = div()
+        .id("window-return")
+        .w(px(26.0))
+        .h(px(72.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .occlude()
+        .active(|s| s.opacity(0.75))
+        .on_click(move |_: &ClickEvent, window, cx| {
+            cx.stop_propagation();
+            on_cmd(UiCommand::Window(crate::wayland::WindowCommand::Window), window, cx);
+        })
+        .rounded_l(px(12.))
+        .bg(theme.surface2)
+        .border_1()
+        .border_color(theme.outline)
+        .child(crate::icons::icon_control(crate::icons::Control::Window, 18., theme.accent));
+    div()
+        .absolute()
+        .right_0()
+        .top(safe_top)
+        .bottom(safe_bottom)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(handle)
+}
+
 /// Левая выдвижная шторка сеансов шириной `288dp` с затемнением фона.
 pub fn render_drawer(
     props: &ChromeProps,
@@ -256,6 +301,7 @@ pub fn render_drawer(
     let cmd_settings = on_cmd.clone();
     let cmd_kb = on_cmd.clone();
     let cmd_new = on_cmd.clone();
+    let cmd_new_menu = on_cmd.clone();
     let full = props.sessions.len() >= MAX_SESSIONS;
     let active_pane = props
         .sessions
@@ -477,7 +523,29 @@ pub fn render_drawer(
                 } else {
                     "Новый сеанс"
                 }),
-        );
+        )
+        .when(!full, |row| {
+            row.child(
+                div()
+                    .id("drawer-new-session-menu")
+                    .w(px(44.0))
+                    .h(px(56.0))
+                    .bg(theme.surface2)
+                    .rounded(px(14.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(theme.text)
+                    .text_size(px(18.0))
+                    .occlude()
+                    .active(|s| s.opacity(0.78))
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        cmd_new_menu(UiCommand::OpenNewSession, window, cx);
+                    })
+                    .child("…"),
+            )
+        });
 
     let panel = div()
         .id("drawer-panel")
@@ -840,6 +908,29 @@ pub fn render_selection_bar(theme: &ThemePalette, lift: Pixels, on_cmd: CommandS
         .flex()
         .justify_center()
         .child(bar)
+}
+
+/// Полоска на месте спрятанной панели: по ней панель возвращается.
+pub fn render_show_strip(label: &'static str, command: UiCommand, theme: &ThemePalette, on_cmd: CommandSink) -> impl IntoElement {
+    div()
+        .id("show-strip")
+        .w_full()
+        .h(px(32.0))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(10.0))
+        .bg(theme.surface2)
+        .text_size(px(13.0))
+        .text_color(theme.accent)
+        .occlude()
+        .active(|s| s.opacity(0.7))
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            on_cmd(command.clone(), window, cx);
+        })
+        .child(label)
 }
 
 /// Нижний тулбар: полоса навигации `toolbar_nav` (`34dp`) и страницы (`Macros` / `ExtraKeys` / `TextInput`).
@@ -1469,14 +1560,33 @@ pub fn render_modal(
             session_index,
             buffer,
         } => render_rename_session_modal(*session_index, buffer, theme, on_cmd),
+        ModalState::NewSession => render_new_session_modal(theme, on_cmd),
         ModalState::StyleDialog => render_style_modal(props, theme, on_cmd),
         ModalState::HelpDialog => render_help_modal(theme, on_cmd),
         ModalState::SplitMenu => render_split_menu_modal(props, theme, on_cmd),
+        ModalState::WindowMenu(menu) => render_window_menu(menu, theme, on_cmd),
         ModalState::ChooseSplit {
             pane_id,
             orientation,
         } => render_split_chooser(*pane_id, *orientation, props, theme, on_cmd),
     }
+}
+
+fn render_new_session_modal(theme: &ThemePalette, on_cmd: CommandSink) -> AnyElement {
+    use crate::pty::SessionKind::*;
+    let item = |id: &'static str, label: &'static str, kind, named| {
+        let cmd = Some(UiCommand::StartSession { kind, named });
+        modal_menu_item(id, label, None, theme.text, false, theme, cmd, on_cmd.clone())
+    };
+    let list = div()
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .child(item("new-named", "С именем…", Default, true))
+        .when(crate::paths::paths().standalone(), |d| d.child(item("new-arch", "Arch Linux", Arch, false)))
+        .child(item("new-termux", "Termux", Termux, false))
+        .child(item("new-failsafe", "Аварийный (оболочка Android)", Failsafe, false));
+    modal_shell("new-session-modal", "Новый сеанс", 300.0, theme, on_cmd.clone(), list, Vec::new())
 }
 
 fn render_split_chooser(
@@ -1559,6 +1669,42 @@ fn render_split_chooser(
             on_cmd,
         )],
     )
+}
+
+fn render_window_menu(menu: &crate::wayland::Menu, theme: &ThemePalette, on_cmd: CommandSink) -> AnyElement {
+    use crate::wayland::WindowCommand;
+    let settings = menu.settings;
+    let on = |on: bool| Some(if on { "вкл" } else { "выкл" });
+    let item = |id: &'static str, label: &str, badge, enabled: bool, command| {
+        let color = if enabled { theme.text } else { theme.text2 };
+        let command = enabled.then_some(UiCommand::Window(command));
+        modal_menu_item(id, label.to_string(), badge, color, !enabled, theme, command, on_cmd.clone())
+    };
+    let list = div()
+        .id("window-menu-list")
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .child(item("window-terminal", "К терминалу", None, true, WindowCommand::Terminal))
+        .child(item("window-next", "Следующее окно", None, menu.windows > 1, WindowCommand::Next))
+        .child(item("window-full", "Полный экран", on(menu.fullscreen), true, WindowCommand::Fullscreen))
+        .child(item("window-scale", "Масштаб", None, true, WindowCommand::ScaleBar))
+        .child(item("window-mode", "Мышь с курсором", on(settings.touchpad), true, WindowCommand::Touchpad))
+        .when(settings.touchpad, |el| {
+            el.child(item("window-buttons", "Кнопки мыши", on(settings.buttons), true, WindowCommand::Buttons))
+        })
+        .child(modal_menu_item(
+            "window-close",
+            if menu.closing { "Завершить принудительно" } else { "Закрыть окно" },
+            None,
+            theme.danger,
+            false,
+            theme,
+            Some(UiCommand::Window(WindowCommand::Close)),
+            on_cmd.clone(),
+        ));
+    let cancel = modal_button("window-menu-cancel", "Готово", theme.surface2, theme.text, UiCommand::CancelModal, on_cmd.clone());
+    modal_shell("modal-window-menu", menu.title.clone(), 320.0, theme, on_cmd, list, vec![cancel])
 }
 
 fn render_split_menu_modal(

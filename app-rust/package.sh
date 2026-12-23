@@ -42,14 +42,20 @@ esac
 mkdir -p "$out"/{dex,lib/arm64-v8a}
 bash compile-java.sh "$out" "${variant[@]}"
 if ! $repackage; then
-    d8 --min-api 28 --lib "$sdk" --output "$out/dex" "$out"/classes/dev/gpui/mobile/*.class "$out"/classes/dev/godtermux/rust/*.class
+    mapfile -d '' classes < <(find "$out/classes" -name '*.class' -print0)
+    d8 --min-api 28 --lib "$sdk" --output "$out/dex" "${classes[@]}"
     cp "$out/dex/classes.dex" "$out/"
     if [[ ${1:-} == --java-only ]]; then exit 0; fi
     cp "$native" "$out/lib/arm64-v8a/libterminal_demo.so"
+    # The Wayland compositor links it for keyboard layouts.
+    cp -L "${GPUI_XKB_LIB:-$PREFIX/lib/libxkbcommon.so}" "$out/lib/arm64-v8a/libxkbcommon.so"
+    rm -f "$out/lib/arm64-v8a/libwlshot.so"
+    # Android unpacks and allows running only files named like libraries.
+    if [[ ${GODTTY_TEST:-} == 1 ]]; then cp "${native%/*}/examples/wlshot" "$out/lib/arm64-v8a/libwlshot.so"; fi
 fi
 cd "$out"
 cp base.apk unsigned.apk
-zip -q unsigned.apk classes.dex lib/arm64-v8a/libterminal_demo.so
+zip -q unsigned.apk classes.dex lib/arm64-v8a/*.so
 if [[ ${1:-} == --standalone ]]; then
     zip -q unsigned.apk assets/termux/{manifest.json,bootstrap.bin,runtime.bin}
     # A separate key keeps this clean-install build away from the companion's public test key.
