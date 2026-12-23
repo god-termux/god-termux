@@ -1,0 +1,336 @@
+# The combinators + and ~
+p + p	p2
+h1 + p	p1
+h1+p	p1
+#h1~p	p1 p2 p3
+p ~ div	d1 d2 d3
+div ~ p	p3
+.text + .box + .text	p3
+.text ~ .box ~ .text	p3
+.first ~ .box + .last	p3
+h1 + p ~ .last	p3
+.item + .item	l2 l3 l6 l7
+.on ~ :not(.item)	l4
+.on ~ .on	l6
+.a .b + .b	n6
+.a > .b + .b	n6
+.b ~ .c .c	n8
+.outer .b ~ .c > .c	n8
+.outer > .b ~ .c > .c	
+.a + .b .c	n5
+.a + .b > .c	n5
+.b + .c .c	n8
+.b .c	n5
+main > p ~ p	p2 p3
+main p + div + p	p3
+head + body	body
+html > head ~ body	body
+p +	invalid
++ p	invalid
+p + + p	invalid
+p ~ > p	invalid
+p ~~ p	invalid
+# :not(), :is() and :where()
+p:not(.first)	p2 p3 g13
+p:not( .first , .last )	p2 g13
+.box:not(.empty)	d1 d3
+.box:not(:not(.empty))	d2
+:not(:not(p))	p1 p2 p3 g13
+li:not(.item)	l4
+li:not(:first-child):not(:last-child)	l2 l3 l4 l5 l6
+li:not(ul > .on)	l1 l3 l4 l5 l7
+li:not(.on + li)	l1 l2 l4 l5 l6
+.a:not(.outer > .a)	n3
+.c:not(.a .b .c)	n7 n8
+p:not(p + p, h1 + p)	p3 g13
+section :not(*)	
+p:not(#p1)	p2 p3 g13
+main :not(p, div)	h1 b1 i1
+:is(h1, .last)	h1 p3
+:is(h1,.last,#l3)	h1 p3 l3
+:IS(h1):Not(.x)	h1
+:is(.outer, .list) > :is(.a, .on)	l2 l6 n1
+:is(.a .b) .c	n5
+:is(.a > .b) > .c	
+:is(.outer .b) + .c	n7
+:where(h1, .last)	h1 p3
+:where(.list) .on	l2 l6
+:where(:is(h1, h2), p):not(:where(.text))	h1 g13
+p:is(.first, .last)	p1 p3
+p:is(.first).text	p1
+:is()	
+p:is()	
+:is(,h1)	h1
+:is(h1,)	h1
+:is(h1, ::before)	h1
+:is(h1, ::foo)	h1
+:is(h1, :foo)	h1
+:is(h1, > p)	h1
+:is(h1, p +)	h1
+:is(h1, 5)	h1
+:where(:foo, .last)	p3
+:where()	
+:is(:not(:foo), h1)	h1
+:not()	invalid
+:not(:foo)	invalid
+:not(p, :foo)	invalid
+:not(p,)	invalid
+:not(::before)	invalid
+:not(> p)	invalid
+:not (p)	invalid
+: not(p)	invalid
+:not	invalid
+:is	invalid
+::is(p)	invalid
+:not(:is())	html head title body main h1 p1 p2 b1 i1 d1 p3 d2 d3 list l1 l2 l3 l4 l5 l6 l7 deep n1 n2 n3 n4 n5 n6 n7 n8 form f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 f11 f12 f13 f14 f15 f16 g1 g2 g3 g4 g5 g6 g7 g8 g9 g11 g12 g13 p4 p5
+p:not(:is(:foo))	p1 p2 p3 g13
+p:not(:is(.first, :foo))	p2 p3 g13
+.item:not(.on)::before	
+.item:not(:foo)::before	invalid
+:is(h1, p)::before	
+p, .item:not(:foo)	invalid
+p:not(.first	p2 p3 g13
+:is(h1, :not(p	html head title body main h1 b1 i1 d1 d2 d3 list l1 l2 l3 l4 l5 l6 l7 deep n1 n2 n3 n4 n5 n6 n7 n8 form f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 f11 f12 f13 f14 f15 f16 g1 g2 g3 g4 g5 g6 g7 g8 g9 g11 g12 p4 p5
+:is(h1)p	invalid
+p:not(.first).last	p3
+*:not(.x):root	html
+# :host
+:host	
+:host(p)	
+:host(p.a)	
+:host(:not([a=b])), h1	h1
+:not(:host)	html head title body main h1 p1 p2 b1 i1 d1 p3 d2 d3 list l1 l2 l3 l4 l5 l6 l7 deep n1 n2 n3 n4 n5 n6 n7 n8 form f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 f11 f12 f13 f14 f15 f16 g1 g2 g3 g4 g5 g6 g7 g8 g9 g11 g12 g13 p4 p5
+p:not(:host, .first)	p2 p3 g13
+:is(:host, h1)	h1
+:is(:host(.a), h1)	h1
+p:not(:host(.a))	p1 p2 p3 g13
+:host()	invalid
+:host(p q), h1	invalid
+:host(p, q), h1	invalid
+:host(:foo), h1	invalid
+:host(::before), h1	invalid
+:host(p) h1	
+# Positions
+p:first-child	
+h1:first-child	h1
+li:first-child	l1
+li:last-child	l7
+li:only-child	
+span:only-child	n5 n8
+main > :last-child	d3
+:root:first-child	html
+:root:last-child	html
+:root:only-child	html
+:root:nth-child(1)	html
+:root:nth-last-of-type(1)	html
+b:first-child	b1
+b + i:last-child	i1
+div:first-of-type	d1 n1 n2 n3 g11
+p:first-of-type	p1 g13
+p:last-of-type	p3 g13
+div:last-of-type	d3 n1 n4 n7 g11
+b:only-of-type	b1
+h1:only-of-type	h1
+main > :only-of-type	h1
+li:nth-child(1)	l1
+li:nth-child(3)	l3
+li:nth-child(0)	
+li:nth-child(-1)	
+li:nth-child(+3)	l3
+li:nth-child(odd)	l1 l3 l5 l7
+li:nth-child(EVEN)	l2 l4 l6
+li:nth-child(2n)	l2 l4 l6
+li:nth-child(2n+1)	l1 l3 l5 l7
+li:nth-child(2n + 1)	l1 l3 l5 l7
+li:nth-child(2n +1)	l1 l3 l5 l7
+li:nth-child(2n+ 1)	l1 l3 l5 l7
+li:nth-child(2n-1)	l1 l3 l5 l7
+li:nth-child(n5)	invalid
+li:nth-child(2n5)	invalid
+li:nth-child(n55)	invalid
+li:nth-child(4294967297)	
+li:nth-child(3 of)	invalid
+li:nth-child(2n - 1)	l1 l3 l5 l7
+li:nth-child(2n- 1)	l1 l3 l5 l7
+li:nth-child(+2n+1)	l1 l3 l5 l7
+li:nth-child(3N+2)	l2 l5
+li:nth-child(n)	l1 l2 l3 l4 l5 l6 l7
+li:nth-child(+n)	l1 l2 l3 l4 l5 l6 l7
+li:nth-child(n+3)	l3 l4 l5 l6 l7
+li:nth-child(n-3)	l1 l2 l3 l4 l5 l6 l7
+li:nth-child(n- 3)	l1 l2 l3 l4 l5 l6 l7
+li:nth-child(-n+3)	l1 l2 l3
+li:nth-child( -n + 3 )	l1 l2 l3
+li:nth-child(-n-3)	
+li:nth-child(-2n+5)	l1 l3 l5
+li:nth-child(-3n + 7)	l1 l4 l7
+li:nth-child(0n+4)	l4
+li:nth-child(0n)	
+li:nth-child(-0n+2)	l2
+li:nth-child(100n+2)	l2
+li:nth-child(n+2):nth-child(-n+5)	l2 l3 l4 l5
+li:nth-child(99999999999)	
+li:nth-child(n + 0)	l1 l2 l3 l4 l5 l6 l7
+li:nth-child(/**/2n/**/+1/**/)	l1 l3 l5 l7
+li:nth-last-child(1)	l7
+li:nth-last-child(-n+2)	l6 l7
+li:nth-last-child(odd)	l1 l3 l5 l7
+li:nth-last-child(3) ~ li	l6 l7
+main > :nth-child(3)	p2
+main > p:nth-child(3)	p2
+main > :nth-child(even)	p1 d1 d2
+main > :nth-last-child(2)	d2
+p:nth-of-type(2)	p2
+p:nth-of-type(odd)	p1 p3 g13
+div:nth-of-type(n+2)	d2 d3 n4 n6 n7
+main > :nth-of-type(2)	p2 d2
+p:nth-last-of-type(1)	p3 g13
+div:nth-last-of-type(-n+2)	d2 d3 n1 n3 n4 n6 n7 g11
+:is(li:nth-child(2), li:nth-child(4))	l2 l4
+li:not(:nth-child(2n))	l1 l3 l5 l7
+li:nth-child()	invalid
+li:nth-child(foo)	invalid
+li:nth-child(2 n)	invalid
+li:nth-child(2n 1)	invalid
+li:nth-child(2n + -1)	invalid
+li:nth-child(2n + +1)	invalid
+li:nth-child(+ n)	invalid
+li:nth-child(+ 2n)	invalid
+li:nth-child(- n)	invalid
+li:nth-child(1.5)	invalid
+li:nth-child(1.0)	invalid
+li:nth-child(2.0n)	invalid
+li:nth-child(1e1)	invalid
+li:nth-child(2n+1.5)	invalid
+li:nth-child(n+)	invalid
+li:nth-child(n1)	invalid
+li:nth-child(2n1)	invalid
+li:nth-child(n-3 + 2)	invalid
+li:nth-child(2,3)	invalid
+li:nth-child(--n)	invalid
+li:nth-child(-+n)	invalid
+li:nth-child(+-n)	invalid
+li:nth-child(2n-)	invalid
+li:nth-child(n-a)	invalid
+li:nth-child(n--3)	invalid
+li:nth-child(odd 1)	invalid
+li:nth-child(2/**/n)	invalid
+li:nth-child(+ 3)	invalid
+li:nth-child	invalid
+li:first-child()	invalid
+li:nth-of-type(2 of .on)	invalid
+li:empty()	invalid
+# :empty
+main > :empty	d2 d3
+:empty	i1 d2 d3 n3 n6 f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 f11 f12 g1 g2 g3 g4 g5 g6 g7 g12 g13 p4 p5
+.box:empty	d2 d3
+.box:not(:empty)	d1
+i:empty	i1
+input:empty	f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 f11 f12 g1 g2 g3 g4 g5 g6 g7
+# Attributes
+[data-side^=bottom]	main
+[data-side^="bottom"]	main
+[data-side^=BOTTOM]	
+[data-side^=BOTTOM i]	main
+[data-side^=""]	
+[data-side$=start]	main
+[data-side$="-START" i]	main
+[data-side$=""]	
+[data-side*=tom-st]	main
+[data-side*="TOM" i]	main
+[data-side*=""]	
+[data-side*=bottom-start-x]	
+[data-words~=beta]	main
+[data-words~=gamma]	main
+[data-words~=BETA i]	main
+[data-words~=bet]	
+[data-words~="alpha beta"]	
+[data-words~=""]	
+[lang|=en]	html p3
+[lang|=EN i]	html p3
+[lang|=e]	
+[lang|=en-US]	html
+[lang|=""]	
+[title|=""]	main
+[title=""]	main
+[title^=""]	
+[class^=text]	p1 p2 p3
+[class$=last]	p3
+[class~=text][class~=last]	p3
+[class*=" "]	p1 p3 d2 list l2 l6
+[id^=f][type]	f1 f2 f4 f5 f6 f7 f8 f9 f10 f11 f12 f15
+[type^=check]	f6 f7 f8 f12
+[type^=CHECK]	f6 f7 f8 f12
+[type$=Box s]	invalid
+[type=checkbox]	f6 f7 f8 f12
+[type=checkbox s]	invalid
+[type=CheckBox s]	invalid
+[type=CheckBox S]	invalid
+[type*=eckB]	f6 f7 f8 f12
+[type~=checkbox]	f6 f7 f8 f12
+[type|=checkbox]	f6 f7 f8 f12
+[ data-side ^= bottom ]	main
+[data-side ^=bottom]	main
+[data-side^ =bottom]	invalid
+[data-side^= bottom]	main
+[data-side^/**/=bottom]	invalid
+[data-side^=bottom x]	invalid
+[data-side^=]	invalid
+[data-side^=5]	invalid
+[data-side^bottom]	invalid
+[data-side!=bottom]	invalid
+[data-side==bottom]	invalid
+[data-side^^=bottom]	invalid
+[^=bottom]	invalid
+[data-side^=bottom i i]	invalid
+[data-side i]	invalid
+p[class$="last"] ~ [class*=emp]	d2
+[lang=EN]	p3
+[lang^=EN]	html p3
+# Form states
+:required	f1 f2 f5 f6 f7 f10 f12 g1 g7
+:optional	f3 f4 f8 f9 f11 f13 f14 f15 g2 g3 g4 g5 g6 g8 g9
+:read-only	html head title body main h1 p1 p2 b1 i1 d1 p3 d2 d3 list l1 l2 l3 l4 l5 l6 l7 deep n1 n2 n3 n4 n5 n6 n7 n8 form f4 f5 f6 f7 f8 f9 f10 f11 f12 f13 f14 f15 f16 g2 g3 g4 g5 g8 g9 g11 g12 g13 p4 p5
+input:read-only	f4 f5 f6 f7 f8 f9 f10 f11 f12 g2 g3 g4 g5
+:read-write	f1 f2 f3 g1 g6 g7
+:placeholder-shown	f1 f3 f5 g6 g7
+:indeterminate	p4
+:valid	f2 f3 f7 f8 f9 f13 g3 g6 g9
+:invalid	f1 f6 g1 g7
+:checked	f7
+:enabled	f1 f2 f3 f4 f6 f7 f8 f9 f10 f11 f12 f13 f15 g1 g2 g3 g4 g5 g6 g7 g8 g9
+:disabled	f5 f14
+input:not(:required)	f3 f4 f8 f9 f11 g2 g3 g4 g5 g6
+:required:invalid	f1 f6 g1 g7
+:REQUIRED:Valid	f2 f7
+:valid ~ label	f16
+:invalid + input	f2 f7 g2
+:required()	invalid
+# States that no element has at the load
+:hover	
+:active	
+:focus	
+:focus-visible	
+:focus-within	
+:not(:focus):not(p):not(li):not(div):not(input):not(button)	html head title body main h1 b1 i1 list deep n5 n8 form f16 g12 p4 p5
+label:not(:hover)	f16
+# Pseudo-elements with a state
+::file-selector-button:focus-visible	
+::file-selector-button:focus-within	
+::before:not(:hover)	invalid
+::file-selector-button:first-child	invalid
+::-webkit-slider-thumb:disabled	invalid
+::-webkit-slider-thumb:enabled	invalid
+::-webkit-slider-thumb:empty	invalid
+::file-selector-button:is(:hover, :active)	
+::file-selector-button:is([type]:not([type=a])):focus	
+::file-selector-button:where(:FOCUS):hover	
+::file-selector-button:is()	
+::file-selector-button:is(p	
+::before:is(:hover)	
+::file-selector-button:is(:hover) p	invalid
+::file-selector-button:is(:hover)p	invalid
+::file-selector-button:nth-child(1)	invalid
+::file-selector-button:not([type])	invalid
+link + p	g13
+link ~ p:first-child	

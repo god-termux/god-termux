@@ -1,0 +1,5 @@
+@font-face { font-family: Noto Sans; src: url(fonts/NotoSans-Regular.ttf) format("truetype"); }
+@font-face { font-family: Noto Sans; src: url(fonts/NotoSans-Bold.ttf); font-weight: bold; }
+@font-face { font-family: Noto Sans; src: url(fonts/NotoSans-Italic.ttf); font-style: italic; }
+@font-face { font-family: Letters; src: url(fonts/Letters-Italic.ttf); }
+body { font-family: "Noto Sans"; }

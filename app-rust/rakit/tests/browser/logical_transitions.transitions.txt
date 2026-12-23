@@ -1,0 +1,9 @@
+times 0 0.25 0.5 0.75 1 1.5
+properties named margin-left margin-inline-start width inline-size
+properties pairs padding-left padding-right padding-inline-end margin-top margin-block-end
+properties physical-name margin-inline-start margin-inline-end
+properties last width inline-size
+properties corner border-top-right-radius border-start-end-radius border-end-end-radius
+properties edge border-left-width border-inline-end-width border-inline-start-color border-bottom-color border-block-end-color
+properties still padding-inline-start padding-block-start padding-block-end
+properties placed left inset-inline-start inset-block-start

@@ -1,0 +1,61 @@
+body { margin: 0; font-size: 16px; line-height: 20px; }
+.outer { width: 200px; margin: 0 0 6px; }
+.grid { display: grid; }
+.outer div { background-color: silver; }
+.grid { grid-auto-rows: 10px; }
+#automatic { grid-template-columns: repeat(3, 1fr) }
+#lines { grid-template-columns: repeat(4, 1fr) }
+#lines-1 { grid-column: 2 / 4 }
+#lines-2 { grid-column: 3; grid-row: 2 }
+#lines-3 { grid-row: 1 / 3 }
+#lines-4 { grid-column-start: 4; grid-row-end: 4 }
+#negative { grid-template-columns: repeat(4, 1fr); grid-template-rows: 10px 10px }
+#negative-1 { grid-column: 1 / -1 }
+#negative-2 { grid-column: -2; grid-row: -2 }
+#negative-3 { grid-column: -3 / -1 }
+#negative-4 { grid-row: -1 }
+#spans { grid-template-columns: repeat(4, 1fr) }
+#spans-1 { grid-column: span 3 }
+#spans-2 { grid-column: span 2; grid-row: span 2 }
+#spans-3 { grid-row: span 3 }
+#spans-5 { grid-column: span 4 }
+#span-end { grid-template-columns: repeat(4, 1fr) }
+#span-end-1 { grid-column: span 2 / 4 }
+#span-end-2 { grid-column: span 3 / -1 }
+#span-end-3 { grid-row: span 2 / 6 }
+#swapped { grid-template-columns: repeat(4, 1fr) }
+#swapped-1 { grid-column: 4 / 2 }
+#swapped-2 { grid-column: 3 / 3 }
+#swapped-3 { grid-column: span 2 / span 3 }
+#before { grid-template-columns: 40px 40px; grid-auto-columns: 15px }
+#before-1 { grid-column: -5 }
+#before-2 { grid-column: span 2 / 1 }
+#after { grid-template-columns: 40px; grid-auto-columns: 15px 25px }
+#after-1 { grid-column: 3 / 5 }
+#row-only { grid-template-columns: repeat(3, 1fr) }
+#row-only-1 { grid-row: 2 }
+#row-only-2 { grid-row: 2; grid-column: span 2 }
+#row-only-5 { grid-row: 1 }
+#row-full { grid-template-columns: 30px 30px; grid-auto-columns: 20px }
+#row-full-1 { grid-row: 1 }
+#row-full-2 { grid-row: 1 }
+#row-full-3 { grid-row: 1 }
+#column-only { grid-template-columns: repeat(3, 1fr) }
+#column-only-1 { grid-column: 2 }
+#column-only-2 { grid-column: 2 }
+#column-only-4 { grid-column: 1 }
+#no-dense { grid-template-columns: repeat(3, 1fr) }
+#no-dense-1 { grid-column: span 2 }
+#no-dense-2 { grid-column: span 2 }
+#wide-span { grid-template-columns: 50px 50px; grid-auto-columns: 10px }
+#wide-span-1 { grid-column: span 4 }
+#area { grid-template-columns: repeat(3, 1fr) }
+#area-1 { grid-area: 2 / 2 / 4 / 4 }
+#area-2 { grid-area: 1 / 3 }
+#hidden { grid-template-columns: repeat(3, 1fr) }
+#hidden-2 { display: none }
+#hidden-3 { position: absolute; width: 5px; height: 5px }
+#overlap { grid-template-columns: repeat(3, 1fr) }
+#overlap-1 { grid-area: 1 / 1 / 3 / 3 }
+#overlap-2 { grid-area: 2 / 2 / 4 / 4 }
+#text-items { grid-template-columns: 1fr 1fr; grid-auto-rows: auto }

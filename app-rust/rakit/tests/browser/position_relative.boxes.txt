@@ -1,0 +1,12 @@
+viewport 800 513
+body 8 8 784 230
+frame 8 8 210 110
+moved 24 20 20 10
+moved-child 24 20 5 5
+after 13 23 20 10
+frame-2 8 118 210 110
+right-bottom 6 120 20 10
+both 17 135 20 10
+percent 33 153 20 10
+auto-frame 8 228 100 10
+auto-percent 18 228 20 10

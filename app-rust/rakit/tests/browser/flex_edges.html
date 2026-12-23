@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="flex_edges.css">
+</head>
+<body id="body">
+  <div id="baseline" class="row tall baseline">
+    <div id="baseline-a" class="w50 h20"></div>
+    <div id="baseline-b" class="w50 h40"></div>
+  </div>
+  <div id="last-baseline" class="row tall last-baseline">
+    <div id="last-baseline-a" class="w50 h20 m-bottom"></div>
+    <div id="last-baseline-b" class="w50 h40"></div>
+    <div id="last-baseline-c" class="w50 h10 first"></div>
+  </div>
+  <div id="empty-flex" class="row empty"></div>
+  <div id="after-empty" class="h10"></div>
+  <div id="stretch-limits" class="row tall">
+    <div id="stretch-max" class="w50 max30"></div>
+    <div id="stretch-min" class="w50 min80"></div>
+  </div>
+  <div id="column-min" class="column h50">
+    <div id="column-min-a" class="content-60"><div class="h60"></div></div>
+    <div id="column-min-b" class="h40"></div>
+  </div>
+  <div id="percent-items" class="row tall">
+    <div id="percent-a" class="w25 h50p"></div>
+    <div id="percent-b" class="grow"><div id="percent-child" class="h50p"></div></div>
+  </div>
+  <div id="column-percent" class="column">
+    <div id="column-percent-a" class="basis-50"></div>
+    <div id="column-percent-b" class="h20"></div>
+  </div>
+  <div id="row-in-column" class="column h100">
+    <div id="row-in-column-row" class="row grow center-items">
+      <div id="row-in-column-a" class="w50 h20"></div>
+      <div id="row-in-column-b" class="w50 grow-self"></div>
+    </div>
+  </div>
+  <div id="margins" class="row tall">
+    <div id="margins-a" class="w50 h20 m10p"></div>
+    <div id="margins-b" class="w50 h20 bottom"></div>
+  </div>
+  <div id="borders" class="row bordered">
+    <div id="borders-a" class="grow bordered-item"></div>
+    <div id="borders-b" class="grow border-box-item"></div>
+  </div>
+</body>
+</html>

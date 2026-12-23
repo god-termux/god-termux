@@ -33,6 +33,8 @@ pub enum PageKind {
     Adb,
     Arch,
     Glibc,
+    /// Страница пользователя на HTML и CSS.
+    Rakit,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -454,6 +456,7 @@ pub fn refresh(core: &Shared) {
         let _p = crate::prof::scope("page.load");
         match kind {
             PageKind::Prefix => {}
+            PageKind::Rakit => crate::rakit_page::watch(core.clone()),
             PageKind::Settings => {
                 let (storage, background) = (crate::state::storage_ready(), crate::android::is_unrestricted());
                 let mut c = lock(&core);
@@ -974,6 +977,11 @@ pub fn render_page(
     let kind = d.kind?;
     let _p = crate::prof::scope("ui.page");
     let p = pal(dark);
+    if kind == PageKind::Rakit {
+        let look = crate::rakit_page::Look { bg: p.bg, text: p.text, accent: p.accent, err: p.err };
+        let info = crate::rakit_page::Info { sessions: d.settings.sessions, font_size: d.settings.font_size, dark };
+        return Some(crate::rakit_page::render(look, info, safe_top, safe_bottom, on));
+    }
     let (title, subtitle) = match kind {
         PageKind::Prefix => ("Путь окружения", "Программы и библиотеки терминала"),
         PageKind::Settings => ("Настройки", "Интерфейс, режимы работы, моды и инструменты"),
@@ -981,9 +989,11 @@ pub fn render_page(
         PageKind::Adb => ("Привилегированный шелл", "Встроенный ADB вместо Shizuku · команда gsh"),
         PageKind::Arch => ("Arch Linux ARM", "Оболочка по умолчанию и пакеты"),
         PageKind::Glibc => ("Совместимость Linux", "glibc Arch Linux ARM и пути FHS"),
+        PageKind::Rakit => ("Своя страница", ""),
     };
     let mut col = div().flex().flex_col().px(px(16.0)).pb(safe_bottom + px(32.0));
     match kind {
+        PageKind::Rakit => {}
         PageKind::Settings => {
             let st = &d.settings;
             let ui = |c: UiCommand| PageCmd::Ui(c);
@@ -1040,6 +1050,7 @@ pub fn render_page(
                         .when(paths().standalone(), |c| c.child(
                             nav_row(&p, "st-prefix", "Путь окружения", paths().prefix(),
                                 PageCmd::OpenMod(PageKind::Prefix), on.clone())))
+                        .child(nav_row(&p, "st-rakit", "Своя страница", "Экран на HTML и CSS из ~/.config/god-termux/rakit", PageCmd::OpenMod(PageKind::Rakit), on.clone()))
                         .child(nav_row(&p, "st-mods", "Моды", "Встроенные модули и ваши плагины", PageCmd::OpenMod(PageKind::Mods), on.clone()))
                         .child(nav_row(&p, "st-adb", "Привилегированный шелл", "Встроенный ADB вместо Shizuku (dsu)", PageCmd::OpenMod(PageKind::Adb), on.clone()))
                         .when(paths().standalone(), |c| c.child(

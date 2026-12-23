@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Страница God Terminal</title>
+  <link rel="stylesheet" href="style.css">
+  <template id="setting-row">
+    <div class="row"><span class="name"><slot name="name">Настройка</slot></span><slot></slot></div>
+  </template>
+</head>
+<body data-model="app" data-class-dark="dark">
+  <div class="hero">
+    <div class="logo"><div class="mark" data-class-spin="motion"></div></div>
+    <h1>God Terminal</h1>
+    <p>Эта страница свёрстана на HTML и CSS. Сеансов открыто: {{sessions}}</p>
+  </div>
+
+  <div class="card">
+    <h2>Команды</h2>
+    <div class="grid">
+      <button data-on-click="run('uname -a')">Ядро</button>
+      <button data-on-click="run('df -h ~')">Место</button>
+      <button data-on-click="run('uptime')">Нагрузка</button>
+      <button data-on-click="settings()">Настройки</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Поля</h2>
+    <setting-row><span slot="name">Уровень: {{level}}</span><input type="range" id="level" data-value="level"></setting-row>
+    <setting-row><span slot="name">Анимация</span><input type="checkbox" id="motion" data-value="motion"></setting-row>
+    <input type="text" id="name" placeholder="Команда для терминала" data-value="command">
+    <button class="wide" data-on-click="run(command)">Выполнить</button>
+  </div>
+
+  <div class="card strip">
+    <div class="pill" data-for="item in list">{{item}}</div>
+  </div>
+
+  <div class="card">
+    <h2>Правка</h2>
+    <p>Нажмите «Создать файлы», чтобы получить свою копию этой страницы. Изменения в ней видны сразу после сохранения.</p>
+    <p class="path">{{path}}</p>
+    <button class="wide" data-on-click="create()">Создать файлы</button>
+  </div>
+</body>
+</html>

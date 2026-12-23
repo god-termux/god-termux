@@ -1,0 +1,14 @@
+.wrap { display: flex; flex-wrap: wrap; width: 700px; margin-bottom: 6px; }
+.wrap-reverse { display: flex; flex-wrap: wrap-reverse; width: 700px; margin-bottom: 6px; }
+.gaps { column-gap: 20px; row-gap: 7px; }
+.start { align-items: flex-start; }
+.tall { height: 100px; }
+.between { align-content: space-between; }
+.center { align-content: center; }
+.grow { flex-grow: 1; }
+.w150 { width: 150px; }
+.w300 { width: 300px; }
+.w500 { width: 500px; }
+.h5 { height: 5px; }
+.h10 { height: 10px; }
+.h20 { height: 20px; }

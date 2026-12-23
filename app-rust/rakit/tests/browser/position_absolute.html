@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="fonts.css">
+  <link rel="stylesheet" href="position_absolute.css">
+</head>
+<body id="body">
+  <div id="frame" class="frame">
+    <div id="top-left" class="abs w20 h10 top-left"></div>
+  </div>
+  <div id="frame-2" class="frame">
+    <div id="bottom-right" class="abs w20 h10 bottom-right"></div>
+  </div>
+  <div id="frame-3" class="frame">
+    <div id="stretch" class="abs stretch"></div>
+  </div>
+  <div id="frame-4" class="frame">
+    <div id="shrink" class="abs shrink"><div id="shrink-inner" class="w37 h10"></div></div>
+    <div id="shrink-right" class="abs shrink-right"><div class="w37 h10"></div><div class="w20 h10"></div></div>
+  </div>
+  <div id="frame-5" class="frame">
+    <div id="static-before" class="w20 h10 m6"></div>
+    <div id="static" class="abs w20 h10 m4"></div>
+    <div id="static-left" class="abs w20 h10 static-left"></div>
+    <div id="static-after" class="w20 h10 m6"></div>
+  </div>
+  <div id="auto-frame" class="auto-frame">
+    <div id="auto-abs" class="abs w20 h10"></div>
+    <div id="auto-shrink" class="abs auto-shrink"><div class="w37 h10"></div><div class="abs w100 h10"></div></div>
+  </div>
+  <div id="flex-frame" class="flex-frame">
+    <div id="flex-a" class="w20 h10"></div>
+    <div id="flex-abs" class="abs w20 h10"></div>
+    <div id="flex-b" class="w20 h10"></div>
+  </div>
+  <div id="frame-6" class="frame">
+    <div id="centered" class="abs w20 h10 centered"></div>
+    <div id="percent-inset" class="abs w20 h10 percent-inset"></div>
+  </div>
+  <div id="viewport-abs" class="abs w20 h10 viewport-abs"></div>
+  <div id="frame-7" class="frame">
+    <div id="outer-abs" class="abs outer-abs">
+      <div id="inner-static" class="w20 h10"></div>
+      <div id="inner-abs" class="abs w20 h10 inner-abs"></div>
+    </div>
+    <div id="mid"><div id="mid-block" class="w20 h10"></div><div id="deep-abs" class="abs w20 h10 m4"></div></div>
+  </div>
+  <div id="frame-8" class="frame">
+    <div id="inset-short" class="abs inset-short"></div>
+    <div id="limited" class="abs limited"></div>
+  </div>
+  <div id="turned-holder" class="turned-holder">
+    <div id="turned-abs" class="abs w20 h10 bottom-right"></div>
+  </div>
+  <div id="flex-reverse" class="flex-frame reverse">
+    <div id="reverse-abs" class="abs w20 h10 centered-self"></div>
+  </div>
+  <div id="run-frame" class="frame narrow">aaaa bbbb<div id="run-abs" class="abs w20 h10"></div> cccc</div>
+</body>
+</html>

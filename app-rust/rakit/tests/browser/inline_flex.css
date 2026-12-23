@@ -1,0 +1,38 @@
+body { margin: 0; font-size: 16px; line-height: 24px; }
+.line { width: 300px; margin: 0 0 8px; }
+.line > span { display: inline-flex; }
+#small { font-size: 10px; line-height: 12px; gap: 4px }
+#padded { align-items: center; gap: 6px; padding: 5px 9px; border: 2px solid }
+#icon { width: 14px; height: 14px }
+#center-tall { align-items: center; height: 50px }
+#center-b { height: 30px; width: 8px }
+#first-line { flex-wrap: wrap; width: 30px }
+#wrap-a { width: 30px }
+#wrap-b { width: 30px }
+#column { flex-direction: column }
+#column-back { flex-direction: column-reverse }
+#aligned { align-items: baseline }
+#big { font-size: 28px; line-height: 40px }
+#little { font-size: 10px }
+#not { padding-top: 20px }
+#yes { align-self: baseline }
+#no-items { width: 20px; height: 10px; margin: 0 0 4px }
+#empty-item { height: 12px }
+#box { width: 9px }
+#scroll { overflow: hidden; height: 10px; align-items: flex-start }
+#scroll-end { overflow: hidden; height: 12px; align-items: flex-end }
+#visible { height: 10px }
+#outer { border: 1px solid }
+#inner { display: inline-flex; padding: 3px }
+#holds-flex { display: inline-block; padding: 2px }
+#block-flex { display: flex; flex-direction: column }
+#shrink { width: 120px }
+#percent { width: 50%; box-sizing: border-box; padding: 0 5px }
+#grow { flex: 1 }
+#left { margin: 0 7px }
+#auto-margin { margin: 0 auto }
+#row { display: flex }
+#blockified-b { flex: 1; justify-content: end }
+#raised { position: relative; height: 40px }
+#absolute { position: absolute; right: 5px; bottom: 3px }
+#relative { position: relative; top: 4px }

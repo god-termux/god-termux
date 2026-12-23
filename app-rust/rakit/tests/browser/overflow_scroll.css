@@ -1,0 +1,12 @@
+.panel { width: 100px; height: 50px; padding: 5px 7px 9px 3px; border: 2px solid; margin-bottom: 10px; }
+.scroll { overflow: scroll; }
+.item { height: 30px; margin-bottom: 4px; }
+.wide-tall { height: 200px; width: 300px; margin-bottom: 20px; margin-right: 30px; }
+.rel { position: relative; }
+.abs-far { position: absolute; left: 10px; top: 100px; width: 20px; height: 20px; margin: 6px; }
+.h20 { height: 20px; }
+.deep { height: 300px; width: 10px; margin-bottom: 11px; }
+.moved { position: relative; top: 100px; }
+.nowrap { white-space: nowrap; font: 16px "Noto Sans"; }
+.card { display: inline-block; width: 80px; height: 30px; }
+.long { font: 16px "Noto Sans"; }

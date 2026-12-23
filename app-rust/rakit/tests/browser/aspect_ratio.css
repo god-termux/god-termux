@@ -1,0 +1,46 @@
+body { margin: 0; font-size: 16px; line-height: 20px; }
+.outer { width: 200px; margin: 0 0 6px; }
+.outer > div { background-color: silver; }
+#wide { aspect-ratio: 16 / 9 }
+#square { width: 50px; aspect-ratio: 1 }
+#tall { width: 25%; aspect-ratio: .5 }
+#centered { width: 40px; margin: 0 auto; aspect-ratio: 2 }
+#from-height { height: 30px; aspect-ratio: 2 }
+#both { width: 30px; height: 10px; aspect-ratio: 1 }
+#percent { height: 50%; width: 30px; aspect-ratio: 3 }
+#from-height-long { height: 20px; aspect-ratio: 1 }
+#content-box { width: 40px; padding: 5px; aspect-ratio: 2 }
+#border-box { width: 40px; padding: 5px; box-sizing: border-box; aspect-ratio: 2 }
+#border-auto { width: 40px; padding: 5px; box-sizing: border-box; aspect-ratio: auto 2 }
+#border-height { height: 40px; border: 5px solid; box-sizing: border-box; aspect-ratio: 2 }
+#max-height { max-height: 20px; aspect-ratio: 2 }
+#min-height { width: 20px; min-height: 30px; aspect-ratio: 2 }
+#max-width { max-width: 60px; aspect-ratio: 3 }
+#min-width { height: 10px; min-width: 50px; aspect-ratio: 1 }
+#grows { width: 40px; aspect-ratio: 2 }
+#clips { width: 40px; aspect-ratio: 2; overflow: hidden }
+#no-minimum { width: 40px; aspect-ratio: 2; min-height: 0 }
+#row-box { display: flex; width: 40px; aspect-ratio: 2 }
+#zero { width: 40px; aspect-ratio: 0 / 1 }
+#image-ratio { width: 30px; aspect-ratio: 1 }
+#image-auto { width: 30px; aspect-ratio: auto 1 }
+#image-height { height: 30px; aspect-ratio: 1 / 2 }
+#image-small { aspect-ratio: 3 / 2 }
+#image-max { max-width: 100%; height: 60px }
+#row { display: flex; height: 40px; gap: 4px }
+#item-stretch { aspect-ratio: 1 }
+#item-start { aspect-ratio: 1; align-self: start; width: 20px }
+#item-grow { aspect-ratio: 1; flex: 1; align-self: start; min-height: 0 }
+#item-image { aspect-ratio: 1; align-self: center }
+#stack { display: flex; flex-direction: column; align-items: start; gap: 2px }
+#stack-width { width: 50px; aspect-ratio: 5 }
+#stack-text { aspect-ratio: 3 }
+#stack-stretch { align-self: stretch; aspect-ratio: 10 }
+#stack-image { width: 60px; aspect-ratio: 4 }
+#frame { position: relative; height: 80px }
+#abs-inset { position: absolute; top: 5px; bottom: 15px; right: 0; aspect-ratio: 1 / 2 }
+#abs-width { position: absolute; left: 0; width: 25%; aspect-ratio: 1 }
+#abs-both { position: absolute; left: 60px; right: 80px; aspect-ratio: 3 }
+#inline-square { display: inline-block; width: 30px; aspect-ratio: 1 }
+#inline-flex { display: inline-flex; height: 24px; aspect-ratio: 1; align-items: center; justify-content: center }
+#no-inline { aspect-ratio: 1 }

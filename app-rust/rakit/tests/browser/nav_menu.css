@@ -1,0 +1,8 @@
+body { margin: 0; display: flex; align-items: flex-start; font-family: "Noto Sans"; font-size: 16px; }
+button, .tile { font-family: inherit; border: 0; padding: 0; }
+.menu { display: flex; flex-direction: column; gap: 12px; width: 200px; margin: 40px; }
+button { height: 44px; }
+.levels { display: flex; flex-wrap: wrap; gap: 10px; width: 330px; margin-top: 40px; }
+.tile { width: 70px; height: 70px; }
+.wide { width: 150px; }
+.tall { height: 150px; }

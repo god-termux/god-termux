@@ -1,0 +1,23 @@
+#frame { width: 400px; position: relative }
+#frame > div { height: 10px }
+#named { margin-inline-start: 0px; inline-size: 100px;
+  transition: margin-inline-start 1s linear, inline-size 1s ease-in }
+#named.on { margin-inline-start: 40px; inline-size: 50% }
+#pairs { padding-inline: 2px 4px; margin-block: 0px;
+  transition: padding-inline 1s linear, margin-block 1s linear 0.25s }
+#pairs.on { padding-inline: 12px 24px; margin-block: 8px 16px }
+#physical-name { margin-inline: 0px; transition: margin-left 1s linear }
+#physical-name.on { margin-inline: 20px }
+#last { width: 100px; transition: width 2s linear, inline-size 1s linear }
+#last.on { width: 200px }
+#corner { border-start-end-radius: 0px; border-end-end-radius: 2px;
+  transition: border-start-end-radius 1s linear }
+#corner.on { border-start-end-radius: 10px; border-end-end-radius: 8px }
+#edge { border-inline: 1px solid red; border-block-end: 3px solid black;
+  transition: border-inline 1s linear, border-block-end-color 1s linear }
+#edge.on { border-inline: 9px solid blue; border-block-end-color: white }
+#still { padding-inline-start: 1px; transition: padding-block 1s linear }
+#still.on { padding-inline-start: 9px; padding-block: 5px }
+#placed { position: absolute; inset-inline-start: 0px; inset-block: 10px auto;
+  transition: inset 1s linear }
+#placed.on { inset-inline-start: 30px; inset-block-start: 50px }

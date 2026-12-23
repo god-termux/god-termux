@@ -1,0 +1,37 @@
+.box { width: 40px; height: 10px; margin: 2px 0px }
+#colors { background-color: #000; color: #0000ff80; border: 2px solid #f00;
+  transition: background-color 1s linear, color 1s linear, border-top-color 1s ease-in }
+#colors.on { background-color: #fff; color: transparent; border-top-color: #0f0 }
+#faded { opacity: 1; transition: opacity 1s ease }
+#faded.on { opacity: 0.2 }
+#frame { width: 400px }
+#sized { padding-left: 4px; border-left-width: 1px; border-left-style: solid;
+  transition: width 1s linear, padding-left 1s ease-out, border-left-width 1s linear }
+#sized.on { width: 50%; padding-left: 10%; border-left-width: 9px }
+#moved { transform: translate(0px, 0px) rotate(0deg);
+  transition: transform 1s linear }
+#moved.on { transform: translate(40px, 50%) rotate(90deg) }
+#matrix { transform: scale(1); transition: transform 1s linear }
+#matrix.on { transform: rotate(10deg) scale(1.1) }
+#turned { transition: transform 1s ease-in-out }
+#turned.on { transform: rotate(45deg) translateX(10px) }
+#shadow { box-shadow: 0px 0px 0px #000; transition: box-shadow 1s linear }
+#shadow.on { box-shadow: 10px 20px 4px #fff, 2px 2px 2px 1px #f00 }
+#round { border-top-left-radius: 0px; transition: border-top-left-radius 1s linear }
+#round.on { border-top-left-radius: 50% }
+#placed { background-position: right 10px top 0px; transition: background-position 1s linear }
+#placed.on { background-position: 0% 25% }
+#title { font-size: 10px; padding-left: 2em; letter-spacing: 0px;
+  transition: font-size 1s linear, letter-spacing 1s linear }
+#title.on { font-size: 20px; letter-spacing: 4px }
+#inner { height: 4px; padding-left: 1em }
+#bounce { transition: width 1s cubic-bezier(0.5, -0.5, 0.5, 1.5) }
+#bounce.on { width: 80px }
+#stepped { transition: width 1s steps(3, jump-both) }
+#stepped.on { width: 80px }
+#curve { transition: width 1s linear(0, 0.8 30%, 0.5 60%, 1) }
+#curve.on { width: 80px }
+#late { transition: margin-left 0.5s linear 0.25s }
+#late.on { margin-left: 20px }
+#early { transition: margin-left 1s linear -0.5s }
+#early.on { margin-left: 20px }

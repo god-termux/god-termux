@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="fonts.css">
+  <link rel="stylesheet" href="aspect_ratio.css">
+</head>
+<body id="body">
+  <div id="widths" class="outer"><div id="wide"></div><div id="square"></div><div id="tall"></div><div id="centered"></div></div>
+  <div id="heights" class="outer"><div id="from-height"></div><div id="both"></div><div id="percent"></div><div id="from-height-long">longer</div></div>
+  <div id="edges" class="outer"><div id="content-box"></div><div id="border-box"></div><div id="border-auto"></div><div id="border-height"></div></div>
+  <div id="limits" class="outer"><div id="max-height"></div><div id="min-height"></div><div id="max-width"></div><div id="min-width"></div></div>
+  <div id="content" class="outer"><div id="grows">ab cd ef</div><div id="clips">ab cd ef</div><div id="no-minimum">ab</div><div id="row-box">ab cd ef</div><div id="zero">ab</div></div>
+  <div id="images" class="outer"><img id="image-plain" src="images/wide.png"><img id="image-ratio" src="images/wide.png"><img id="image-auto" src="images/wide.png"><img id="image-height" src="images/wide.png"><img id="image-small" src="images/check.png"><img id="image-max" src="images/wide.png"></div>
+  <div id="row" class="outer"><div id="item-stretch"></div><div id="item-start"></div><div id="item-grow"></div><img id="item-image" src="images/wide.png"></div>
+  <div id="stack" class="outer"><div id="stack-width"></div><div id="stack-text">ab</div><div id="stack-stretch"></div><img id="stack-image" src="images/wide.png"></div>
+  <div id="frame" class="outer"><div id="abs-inset"></div><div id="abs-width"></div><div id="abs-both"></div></div>
+  <div id="inline" class="outer">a<span id="inline-square"></span><span id="inline-flex">x</span><span id="no-inline">b</span></div>
+</body>
+</html>

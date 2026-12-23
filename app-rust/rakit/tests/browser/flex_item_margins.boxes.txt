@@ -1,0 +1,7 @@
+viewport 800 513
+body 8 8 784 55
+row 8 8 784 35
+row-item 8 8 0 35
+col 8 43 784 20
+col-item 8 43 784 20
+after 8 63 784 0

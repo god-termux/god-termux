@@ -1,0 +1,8 @@
+/* Checkboxes and ranges at part pixels, for the image test of the edge
+   coverage of their looks (scripts/record-browser-images.py). The accent
+   color is gray, so that one gray channel holds the image. */
+body { margin: 0; display: flex; align-items: flex-start; gap: 10px; padding: 20.5px 10.25px;
+       background-color: #ffffff; accent-color: #404040; }
+input { flex-shrink: 0; }
+.big { width: 27px; height: 27px; margin-top: 0.4px; }
+.moved { margin-top: 0.3px; margin-left: 0.6px; }

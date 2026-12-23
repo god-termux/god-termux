@@ -1,0 +1,11 @@
+times 0 0.1 0.25 0.4 0.5 0.6 0.75 0.9 1
+properties lengths width
+properties to-px width height
+properties from-px width
+properties to-sum width
+properties scaled width
+properties negative width padding-left
+properties spaced margin-left
+properties numbers opacity font-size
+properties timed width
+properties to-auto width

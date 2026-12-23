@@ -1,0 +1,11 @@
+/* Boxes with round corners, for the image test of the rounded box material
+   (scripts/record-browser-images.py). The text color is black, so a border
+   with no width has a dark color: on the light box with no border it must
+   not show at the round edge. All colors are gray, so that one gray channel
+   holds the image. */
+body { margin: 0; display: flex; gap: 20px; padding: 10px; color: #000000;
+       background-color: #ffffff; }
+.box { width: 100px; height: 100px; background-color: #808080; }
+.plain { border-radius: 30px; background-color: #e0e0e0; }
+.framed { border-radius: 40px / 20px; border: 6px solid #404040; }
+.side { border-radius: 24px; border-left: 8px solid #202020; }

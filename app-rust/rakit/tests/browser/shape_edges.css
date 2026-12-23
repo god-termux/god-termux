@@ -1,0 +1,20 @@
+/* Shape edges for the image test of the edge coverage
+   (scripts/record-browser-images.py). A box with a transform has soft
+   edges at part pixels, a box with no transform or a move by whole pixels
+   has its edges on whole pixels, and the colors of two border sides blend
+   at their join. All colors are gray, so that one gray channel holds the
+   image. The boxes fit in the 400 px window of the image. */
+body { margin: 0; display: flex; gap: 10px; padding: 20px 6px; color: #000000;
+       background-color: #ffffff; align-items: flex-start; }
+.box { width: 40px; height: 32px; background-color: #404040; flex-shrink: 0; }
+.scaled { transform: scale(1.13); }
+.moved { transform: translate(0.3px, 0.4px); }
+.turned { transform: rotate(12deg); }
+.joined { width: 60px; height: 46px; background-color: #e0e0e0; border-style: solid;
+          border-width: 2px 8px 12px 4px; border-color: #000000 #606060 #a0a0a0 #303030;
+          border-radius: 26px / 13px; }
+.mitered { width: 32px; height: 22px; background-color: #e0e0e0; border-style: solid;
+           border-width: 3px 9px 6px 12px; border-color: #000000 #606060 #a0a0a0 #303030; }
+.half { margin-left: 0.5px; margin-top: 0.25px; width: 32.5px; height: 24.5px; }
+.shifted { margin-left: 0.5px; margin-top: 0.25px; width: 24.5px; height: 24.5px;
+           transform: translate(3px, 1px); }

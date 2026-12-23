@@ -3231,6 +3231,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [[package]]
+name = "rakit"
+version = "0.1.0"
+dependencies = [
+ "harfrust",
+ "skrifa 0.40.0",
+ "taffy",
+ "tiny-skia",
+]
+
+[[package]]
 name = "rand"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4151,6 +4161,7 @@ dependencies = [
  "libc",
  "log",
  "md-5",
+ "rakit",
  "serde",
  "serde_json",
  "sha2",

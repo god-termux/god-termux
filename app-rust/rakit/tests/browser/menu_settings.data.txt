@@ -1,0 +1,32 @@
+page samples/menu/menu.html
+model game
+value screen "settings"
+value started true
+value player "Player One"
+value version "Rakit UI 0.1.0"
+value volume 70
+value music 50
+value effects 80
+value fullscreen false
+value vsync true
+value brightness 50
+value subtitles true
+value vibration false
+value language "de"
+text settings.title Einstellungen
+text settings.back Zurück
+text settings.audio Audio
+text settings.volume Lautstärke
+text settings.music Musik
+text settings.effects Effekte
+text settings.video Video
+text settings.fullscreen Vollbild
+text settings.game Spiel
+text settings.subtitles Untertitel
+text settings.vibration Vibration
+text settings.name Spielername
+text settings.language Sprache
+text hint.change ändern
+text hint.back zurück
+text settings.vsync Vertikale Synchronisation
+text settings.brightness Helligkeit

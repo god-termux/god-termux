@@ -1,0 +1,18 @@
+viewport 800 513
+body 8 8 784 401.640625
+panel 77 8 646 294
+fill 115 21 570 22
+centered 250 49 300 10
+right 580 65 120 8
+percent 100 73 510 140
+half-height 175 103 135 40
+border-box 100 213 200 40
+limited 325 253 150 30
+at-least 100 283 150 4
+negative 90 282 620 7
+units 8 302 784 107.640625
+em 58 312 200 30
+rem 18 342 160 32
+viewport 18 374 200 25.640625
+hidden none
+inside-hidden none

@@ -1,0 +1,199 @@
+viewport 800 513
+0 colors background-color rgb(0, 0, 0)
+0 colors color rgba(0, 0, 255, 0.5)
+0 colors border-top-color rgb(255, 0, 0)
+0 faded opacity 1
+0 sized width 40px
+0 sized padding-left 4px
+0 sized border-left-width 1px
+0 moved transform matrix(1, 0, 0, 1, 0, 0)
+0 matrix transform matrix(1, 0, 0, 1, 0, 0)
+0 turned transform matrix(1, 0, 0, 1, 0, 0)
+0 shadow box-shadow rgb(0, 0, 0) 0px 0px 0px 0px, rgba(0, 0, 0, 0) 0px 0px 0px 0px
+0 round border-top-left-radius 0%
+0 placed background-position calc(100% - 10px) 0%
+0 title font-size 10px
+0 title padding-left 20px
+0 title letter-spacing normal
+0 inner padding-left 10px
+0 bounce width 40px
+0 stepped width 50px
+0 curve width 40px
+0 late margin-left 0px
+0 early margin-left 10px
+0.1 colors background-color rgb(26, 26, 26)
+0.1 colors color rgba(0, 0, 255, 0.45)
+0.1 colors border-top-color rgb(251, 4, 0)
+0.1 faded opacity 0.924163
+0.1 sized width 56px
+0.1 sized padding-left 9.76562px
+0.1 sized border-left-width 1px
+0.1 moved transform matrix(0.987688, 0.156434, -0.156434, 0.987688, 4, 0.5)
+0.1 matrix transform matrix(1.00985, 0.0176269, -0.0176269, 1.00985, 0, 0)
+0.1 turned transform matrix(0.99988, 0.0154894, -0.0154894, 0.99988, 0.197201, 0.00305488)
+0.1 shadow box-shadow rgb(26, 26, 26) 1px 2px 0.4px 0px, rgba(255, 0, 0, 0.1) 0.2px 0.2px 0.2px 0.1px
+0.1 round border-top-left-radius 5%
+0.1 placed background-position calc(90% - 9px) 2.5%
+0.1 title font-size 11px
+0.1 title padding-left 22px
+0.1 title letter-spacing 0.4px
+0.1 inner padding-left 11px
+0.1 bounce width 37.1562px
+0.1 stepped width 50px
+0.1 curve width 50.6562px
+0.1 late margin-left 0px
+0.1 early margin-left 12px
+0.25 colors background-color rgb(64, 64, 64)
+0.25 colors color rgba(0, 0, 255, 0.376)
+0.25 colors border-top-color rgb(231, 24, 0)
+0.25 faded opacity 0.673192
+0.25 sized width 80px
+0.25 sized padding-left 17.6094px
+0.25 sized border-left-width 3px
+0.25 moved transform matrix(0.92388, 0.382683, -0.382683, 0.92388, 10, 1.25)
+0.25 matrix transform matrix(1.02402, 0.0447099, -0.0447099, 1.02402, 0, 0)
+0.25 turned transform matrix(0.994859, 0.10127, -0.10127, 0.994859, 1.28498, 0.130802)
+0.25 shadow box-shadow rgb(64, 64, 64) 2.5px 5px 1px 0px, rgba(255, 0, 0, 0.25) 0.5px 0.5px 0.5px 0.25px
+0.25 round border-top-left-radius 12.5%
+0.25 placed background-position calc(75% - 7.5px) 6.25%
+0.25 title font-size 12.5px
+0.25 title padding-left 25px
+0.25 title letter-spacing 1px
+0.25 inner padding-left 12.5px
+0.25 bounce width 38.4688px
+0.25 stepped width 50px
+0.25 curve width 66.6562px
+0.25 late margin-left 0px
+0.25 early margin-left 15px
+0.4 colors background-color rgb(102, 102, 102)
+0.4 colors color rgba(0, 0, 255, 0.3)
+0.4 colors border-top-color rgb(200, 55, 0)
+0.4 faded opacity 0.453968
+0.4 sized width 104px
+0.4 sized padding-left 24.5469px
+0.4 sized border-left-width 4px
+0.4 moved transform matrix(0.809017, 0.587785, -0.587785, 0.809017, 16, 2)
+0.4 matrix transform matrix(1.03747, 0.0725467, -0.0725467, 1.03747, 0, 0)
+0.4 turned transform matrix(0.96622, 0.257719, -0.257719, 0.96622, 3.20673, 0.855329)
+0.4 shadow box-shadow rgb(102, 102, 102) 4px 8px 1.6px 0px, rgba(255, 0, 0, 0.4) 0.8px 0.8px 0.8px 0.4px
+0.4 round border-top-left-radius 20%
+0.4 placed background-position calc(60% - 6px) 10%
+0.4 title font-size 14px
+0.4 title padding-left 28px
+0.4 title letter-spacing 1.6px
+0.4 inner padding-left 14px
+0.4 bounce width 48.7031px
+0.4 stepped width 60px
+0.4 curve width 68px
+0.4 late margin-left 6px
+0.4 early margin-left 18px
+0.5 colors background-color rgb(128, 128, 128)
+0.5 colors color rgba(0, 0, 255, 0.25)
+0.5 colors border-top-color rgb(175, 80, 0)
+0.5 faded opacity 0.358077
+0.5 sized width 120px
+0.5 sized padding-left 28.6406px
+0.5 sized border-left-width 5px
+0.5 moved transform matrix(0.707107, 0.707107, -0.707107, 0.707107, 20, 2.5)
+0.5 matrix transform matrix(1.046, 0.0915135, -0.0915135, 1.046, 0, 0)
+0.5 turned transform matrix(0.92388, 0.382683, -0.382683, 0.92388, 4.6194, 1.91342)
+0.5 shadow box-shadow rgb(128, 128, 128) 5px 10px 2px 0px, rgba(255, 0, 0, 0.5) 1px 1px 1px 0.5px
+0.5 round border-top-left-radius 25%
+0.5 placed background-position calc(50% - 5px) 12.5%
+0.5 title font-size 15px
+0.5 title padding-left 30px
+0.5 title letter-spacing 2px
+0.5 inner padding-left 15px
+0.5 bounce width 60px
+0.5 stepped width 60px
+0.5 curve width 64px
+0.5 late margin-left 10px
+0.5 early margin-left 20px
+0.6 colors background-color rgb(153, 153, 153)
+0.6 colors color rgba(0, 0, 255, 0.2)
+0.6 colors border-top-color rgb(146, 109, 0)
+0.6 faded opacity 0.291817
+0.6 sized width 136px
+0.6 sized padding-left 32.25px
+0.6 sized border-left-width 5px
+0.6 moved transform matrix(0.587785, 0.809017, -0.809017, 0.587785, 24, 3)
+0.6 matrix transform matrix(1.05419, 0.1108, -0.1108, 1.05419, 0, 0)
+0.6 turned transform matrix(0.865456, 0.500986, -0.500986, 0.865456, 5.78225, 3.34717)
+0.6 shadow box-shadow rgb(153, 153, 153) 6px 12px 2.4px 0px, rgba(255, 0, 0, 0.6) 1.2px 1.2px 1.2px 0.6px
+0.6 round border-top-left-radius 30%
+0.6 placed background-position calc(40% - 4px) 15%
+0.6 title font-size 16px
+0.6 title padding-left 32px
+0.6 title letter-spacing 2.4px
+0.6 inner padding-left 16px
+0.6 bounce width 71.2812px
+0.6 stepped width 60px
+0.6 curve width 60px
+0.6 late margin-left 14px
+0.6 early margin-left 20px
+0.75 colors background-color rgb(191, 191, 191)
+0.75 colors color rgba(0, 0, 255, 0.125)
+0.75 colors border-top-color rgb(96, 159, 0)
+0.75 faded opacity 0.231633
+0.75 sized width 160px
+0.75 sized padding-left 36.625px
+0.75 sized border-left-width 7px
+0.75 moved transform matrix(0.382683, 0.92388, -0.92388, 0.382683, 30, 3.75)
+0.75 matrix transform matrix(1.0658, 0.140316, -0.140316, 1.0658, 0, 0)
+0.75 turned transform matrix(0.77508, 0.631863, -0.631863, 0.77508, 6.74969, 5.5025)
+0.75 shadow box-shadow rgb(191, 191, 191) 7.5px 15px 3px 0px, rgba(255, 0, 0, 0.75) 1.5px 1.5px 1.5px 0.75px
+0.75 round border-top-left-radius 37.5%
+0.75 placed background-position calc(25% - 2.5px) 18.75%
+0.75 title font-size 17.5px
+0.75 title padding-left 35px
+0.75 title letter-spacing 3px
+0.75 inner padding-left 17.5px
+0.75 bounce width 81.5156px
+0.75 stepped width 70px
+0.75 curve width 67.5px
+0.75 late margin-left 20px
+0.75 early margin-left 20px
+0.9 colors background-color rgb(230, 230, 230)
+0.9 colors color rgba(0, 0, 255, 0.05)
+0.9 colors border-top-color rgb(41, 214, 0)
+0.9 faded opacity 0.204547
+0.9 sized width 184px
+0.9 sized padding-left 39.375px
+0.9 sized border-left-width 8px
+0.9 moved transform matrix(0.156434, 0.987688, -0.987688, 0.156434, 36, 4.5)
+0.9 matrix transform matrix(1.07658, 0.170514, -0.170514, 1.07658, 0, 0)
+0.9 turned transform matrix(0.717975, 0.696069, -0.696069, 0.717975, 7.03814, 6.82341)
+0.9 shadow box-shadow rgb(230, 230, 230) 9px 18px 3.6px 0px, rgba(255, 0, 0, 0.9) 1.8px 1.8px 1.8px 0.9px
+0.9 round border-top-left-radius 45%
+0.9 placed background-position calc(10% - 1px) 22.5%
+0.9 title font-size 19px
+0.9 title padding-left 38px
+0.9 title letter-spacing 3.6px
+0.9 inner padding-left 19px
+0.9 bounce width 82.8281px
+0.9 stepped width 70px
+0.9 curve width 75px
+0.9 late margin-left 20px
+0.9 early margin-left 20px
+1 colors background-color rgb(255, 255, 255)
+1 colors color rgba(0, 0, 0, 0)
+1 colors border-top-color rgb(0, 255, 0)
+1 faded opacity 0.2
+1 sized width 200px
+1 sized padding-left 40px
+1 sized border-left-width 9px
+1 moved transform matrix(0, 1, -1, 0, 40, 5)
+1 matrix transform matrix(1.08329, 0.191013, -0.191013, 1.08329, 0, 0)
+1 turned transform matrix(0.707107, 0.707107, -0.707107, 0.707107, 7.07107, 7.07107)
+1 shadow box-shadow rgb(255, 255, 255) 10px 20px 4px 0px, rgb(255, 0, 0) 2px 2px 2px 1px
+1 round border-top-left-radius 50%
+1 placed background-position 0% 25%
+1 title font-size 20px
+1 title padding-left 40px
+1 title letter-spacing 4px
+1 inner padding-left 20px
+1 bounce width 80px
+1 stepped width 80px
+1 curve width 80px
+1 late margin-left 20px
+1 early margin-left 20px

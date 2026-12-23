@@ -1,0 +1,28 @@
+viewport 800 513
+body 8 8 784 614
+list 8 8 114 68
+item-1 13 -5 100 30
+item-2 13 29 100 30
+item-3 13 63 100 30
+margins 8 86 114 68
+margins-child -217 -77 300 200
+absolute 8 164 114 68
+absolute-child 26 272 20 20
+nested 8 242 114 68
+nested-deep 13 249 10 300
+relative 8 320 114 68
+relative-child 13 427 100 20
+text 8 398 114 68
+cards 8 476 114 68
+wrapped 8 554 114 68
+#scroll list 0 20 110 116
+#scroll margins 230 170 340 234
+#scroll absolute 0 0 110 126
+#scroll nested 0 0 110 305
+#scroll relative 0 0 110 125
+#scroll text 40 0 302 64
+#scroll cards 0 0 250 64
+#scroll wrapped 0 0 333 64
+#text -27 405 291.765625 22
+#text 13 561 323.140625 22
+#text 13 583 19.6875 22

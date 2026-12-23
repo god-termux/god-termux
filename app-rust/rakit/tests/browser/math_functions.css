@@ -1,0 +1,58 @@
+body { margin: 0px }
+#page { width: 400px; font-size: 20px }
+.bar { height: 5px }
+#sum { width: calc(100% - 2em + 3px) }
+#shorter { width: min(100%, 300px) }
+#longer { width: max(10%, 25px, 1em) }
+#between { width: clamp(100px, 60%, 220px) }
+#nested { width: calc((min(50%, 300px) + 10px) / 2) }
+#negative { width: calc(10% - 100px); margin-left: calc(-1 * min(5%, 12px)) }
+#rounded { width: round(up, 33%, 50px) }
+#rest { width: mod(100%, 150px) }
+#distance { width: hypot(30%, 160px); height: abs(-7px) }
+#switch { width: calc(50px * (2 + sign(100% - 401px))) }
+#ratio { width: calc(100% * sin(30deg) + 1px * pow(2, 5)) }
+#limits { width: 100%; min-width: min(10%, 90px); max-width: max(30%, 90px) }
+#padded { width: 50%; padding: calc(1% + 2px) min(10%, 15px) calc(1px - 1%) max(10%, 15px) }
+#pushed { width: 50px; margin-left: calc(100% - 50px - min(10%, 9px)) }
+#centered { width: calc(100% / 3); margin: calc(1px + 2%) auto }
+#tall { width: 100px; height: 80px }
+#part-height { height: calc(25% + 3px) }
+#lowered { position: relative; top: 20%; width: 9px }
+#full-height { height: min(50%, 100px) }
+#low-height { height: calc(10% - 20px) }
+#no-height { width: 200px }
+#no-height-child { height: min(50%, 100px); min-height: calc(10% + 4px); max-height: min(10%, 2px) }
+#zero-height { height: calc(10px - 10px); margin: 6px 0px 9px 0px }
+#row { display: flex; width: 400px; height: 40px; column-gap: min(5%, 30px) }
+#row-a { flex-basis: calc(25% + 10px) }
+#row-b { flex: calc(1 / 2) calc(2 - 1) min(10%, 50px); height: calc(50% + 1px) }
+#row-c { flex: 1 1 0px; min-width: max(20%, 10px); margin-top: calc(1% + 1px) }
+#wrap { display: flex; flex-wrap: wrap; width: 300px; gap: calc(1% + 2px) min(3%, 20px) }
+.item { width: calc(100% / 2 - 3%); height: 11px }
+#column { display: flex; flex-direction: column; height: 100px; width: 60px; row-gap: calc(5% + 1px) }
+#column-a { flex-basis: min(30%, 40px) }
+#column-b { flex-basis: calc(100% - 95px); flex-shrink: 0 }
+#place { position: relative; width: 300px; height: 150px }
+#corner { position: absolute; right: min(10%, 12px); bottom: calc(10% + 2px); width: 20px; height: 20px }
+#stretched { position: absolute; left: calc(10% + 5px); right: max(10%, 5px); top: min(50%, 7px);
+  bottom: calc(100% - 20px) }
+#middle { position: absolute; left: calc(50% - 15px); top: calc(50% - 10px); width: 30px; height: 20px }
+#fitted { position: absolute; left: 0px; top: 30px; padding: min(5%, 4px) }
+#fitted-a { width: 50px; height: 5px; margin-left: calc(10% + 7px) }
+#fitted-b { width: min(50%, 30px); height: 5px; padding-left: calc(20% + 3px) }
+#fitted-row { display: flex; position: absolute; left: 0px; top: 60px; column-gap: calc(10% + 6px) }
+#fitted-row-a { width: 40px; height: 5px }
+#fitted-row-b { width: 30px; height: 5px }
+#least { position: absolute; left: 100px; top: 100px }
+#least-child { min-width: max(40px, 10%); height: 5px }
+#least-row { display: flex; position: absolute; left: 100px; top: 120px; width: 60px }
+#least-row-child { min-width: calc(50% + 30px); height: 5px }
+#around { position: absolute; left: 400px; top: 0px; font-size: 0px }
+#inline { padding: 0px calc(10% - 7px) 0px calc(10% - 5px) }
+#inline-child { display: inline-block; width: 40px; height: 5px }
+#open-sum { min-height: calc(50% + 11px) }
+#open-larger { min-height: max(50%, 12px) }
+#open-less { min-height: calc(13px - 50%); max-height: min(50%, 5px) }
+#open-column { display: flex; flex-direction: column }
+#open-column-a { min-height: clamp(14px, 50%, 60px) }

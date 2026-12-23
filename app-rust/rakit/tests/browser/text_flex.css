@@ -1,0 +1,14 @@
+body { margin: 8px; font-size: 16px; }
+.menu { display: flex; flex-direction: column; align-items: center; gap: 8px; width: 300px; }
+.item { font: bold 20px "Noto Sans"; padding: 6px 24px; border: 2px solid; background-color: #333; }
+.row { display: flex; }
+.baseline { align-items: baseline; }
+.small { font-size: 12px; }
+.large { font-size: 32px; }
+.box { width: 20px; height: 20px; }
+.narrow { width: 200px; }
+.cell { padding: 0 4px; }
+.column { display: flex; flex-direction: column; width: 160px; }
+.center { text-align: center; }
+.grow { flex-grow: 1; }
+.ellipsis { width: 120px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

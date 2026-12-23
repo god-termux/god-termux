@@ -1,0 +1,4 @@
+scroll list 0 20
+scroll margins 9999 9999
+scroll text 40 0
+scroll nested 0 -50

@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="fonts.css">
+  <link rel="stylesheet" href="inline_grid.css">
+</head>
+<body id="body">
+  <div id="text" class="outer">ab<span id="text-grid"><div id="text-1">a</div><div id="text-2">b</div><div id="text-3">c</div></span>cd</div>
+  <div id="empty" class="outer">ab<span id="empty-grid"></span>cd</div>
+  <div id="sized" class="outer">ab<span id="sized-grid"><div id="sized-1">a</div><div id="sized-2">b</div></span>cd</div>
+  <div id="wraps" class="outer">some words<span id="wraps-grid"><div id="wraps-1"></div><div id="wraps-2"></div><div id="wraps-3"></div></span>more</div>
+  <div id="narrow" class="outer"><span id="narrow-grid"><div id="narrow-1">some long words here</div><div id="narrow-2">and more words</div></span></div>
+  <div id="shares" class="outer"><span id="shares-grid"><div id="shares-1">abcd</div><div id="shares-2">c</div></span>x</div>
+  <div id="fills" class="outer">ab<span id="fills-grid"><div id="fills-1"></div><div id="fills-2"></div><div id="fills-3"></div><div id="fills-4"></div></span>cd</div>
+  <div id="baseline" class="outer">ab<span id="baseline-grid"><div id="baseline-1">a</div><div id="baseline-2">b</div></span>cd</div>
+  <div id="last-baseline" class="outer">ab<span id="last-grid"><div id="last-1">a</div><div id="last-2">b</div></span>cd</div>
+  <div id="row-baseline" class="outer">ab<span id="row-grid"><div id="row-1"></div><div id="row-2">b</div><div id="row-3">c</div></span>cd</div>
+  <div id="column-baseline" class="outer">ab<span id="column-grid"><div id="column-1"></div><div id="column-2">b</div></span>cd</div>
+  <div id="in-block" class="outer">a<span id="block"><div id="block-grid"><div id="block-1">a</div><div id="block-2">b</div><div id="block-3">c</div></div></span>b</div>
+  <div id="blockified" class="outer"><span id="blockified-grid"><div id="blockified-1">a</div><div id="blockified-2">b</div></span><span id="blockified-rest">c</span></div>
+</body>
+</html>

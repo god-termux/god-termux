@@ -1,0 +1,56 @@
+body { margin: 0; font-size: 16px; line-height: 20px; }
+.outer { width: 200px; margin: 0 0 6px; }
+.grid { display: grid; }
+.outer div { background-color: silver; }
+#percent { grid-template-columns: 50px 1fr; grid-auto-rows: 40px }
+#percent-1 { width: 50%; height: 50% }
+#percent-2 { width: 50%; padding: 10% }
+#percent-3 { height: 100%; margin-left: 10% }
+#sizes { grid-template-columns: 1fr 1fr }
+#sizes-1 { width: max-content }
+#sizes-2 { width: min-content }
+#sizes-3 { max-width: 40px; min-height: 30px }
+#sizes-4 { min-width: 120px }
+#nested { grid-template-columns: 1fr 2fr }
+#nested-1 { display: grid; grid-template-columns: 1fr 1fr }
+#nested-2 { display: flex; gap: 4px }
+#nested-e { flex: 1 }
+#scrolls { grid-template-columns: 1fr 1fr }
+#scrolls-1 { overflow: hidden }
+#scrolls-2 { height: 10px }
+#shrinks { grid-template-columns: 1fr 1fr }
+#shrinks-1 { min-width: 0 }
+#shrinks-2 { height: 10px }
+#images { grid-template-columns: 60px 1fr 1fr }
+#image-b { width: 100% }
+#images-3 { height: 10px }
+#image-items { grid-template-columns: repeat(3, 60px); grid-auto-rows: 50px }
+#image-stretch { justify-self: stretch }
+#image-center { place-self: center }
+#image-full { width: 100%; height: 100% }
+#ratio { grid-template-columns: repeat(3, 1fr); gap: 5px }
+#ratio-1 { aspect-ratio: 1 }
+#ratio-2 { aspect-ratio: 2; align-self: start }
+#ratio-3 { aspect-ratio: 1; width: 30px }
+#ratio-height { grid-template-columns: auto 1fr; grid-auto-rows: 40px }
+#ratio-height-1 { aspect-ratio: 1; align-self: stretch; justify-self: start }
+#absolute { position: relative; grid-template-columns: 1fr 1fr; grid-auto-rows: 20px; padding: 5px; width: 190px }
+#absolute-2 { position: absolute; right: 2px; bottom: 3px; width: 10px; height: 10px }
+#absolute-3 { position: absolute; width: 10px; height: 10px; justify-self: end }
+#relative { grid-template-columns: 1fr 1fr }
+#relative-1 { height: 10px; position: relative; top: 3px; left: 4px }
+#relative-2 { height: 10px }
+#margins { grid-template-columns: 1fr }
+#margins-1 { margin: 5px 0 }
+#margins-a { margin: 7px 0 }
+#margins-2 { margin: 5px 0 }
+#float-row { display: flex; gap: 5px }
+#in-flex { display: grid; grid-template-columns: auto auto; gap: 2px }
+#in-flex-rest { flex: 1; height: 10px }
+#fit-width { display: grid; width: fit-content; grid-template-columns: repeat(2, 1fr) }
+#fit-min { display: grid; width: min-content; grid-template-columns: 1fr minmax(20px, auto) }
+#stretch-column { display: flex; flex-direction: column; height: 80px }
+#fills { display: grid; flex: 1; grid-template-rows: 1fr 1fr }
+#fills-rest { height: 10px }
+#tall { height: 100px; grid-template-rows: auto 1fr auto }
+#tall-2 { display: grid; align-content: center }

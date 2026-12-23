@@ -1,0 +1,7 @@
+body { margin: 8px; font-family: "Noto Sans"; font-size: 20px; }
+input { font-family: inherit; }
+.small { width: 60px; }
+.flex { display: flex; gap: 4px; width: 400px; }
+.grow { flex-grow: 1; }
+.wide { width: 300px; font-size: 16px; }
+.border { box-sizing: border-box; padding: 4px; border-width: 3px; }

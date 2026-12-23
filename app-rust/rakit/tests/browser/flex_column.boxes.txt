@@ -1,0 +1,24 @@
+viewport 800 513
+body 8 8 784 911
+menu 8 8 784 200
+menu-header 8 8 784 40
+menu-body 8 48 784 130
+menu-footer 164.796875 178 470.390625 30
+auto 8 213 784 86
+auto-a 8 213 784 20
+auto-b 8 241 100 30
+auto-c 692 279 100 20
+reverse 8 304 784 200
+reverse-a 8 409 100 20
+reverse-b 8 379 100 30
+nested 8 509 784 200
+nested-side 8 509 200 195
+nested-top 8 509 200 155
+nested-bottom 8 664 200 40
+nested-main 208 509 584 200
+nested-percent 218 519 564 90
+limited 8 714 784 150
+limited-a 8 714 784 75
+limited-b 8 789 784 75
+content 8 869 300 50
+content-block 8 869 300 50

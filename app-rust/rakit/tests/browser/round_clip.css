@@ -1,0 +1,7 @@
+/* Children of panels with overflow: hidden and round corners, for the image
+   test of shape clips (scripts/record-browser-images.py). All colors are
+   gray, so that one gray channel holds the image. */
+body { margin: 0; display: flex; gap: 20px; padding: 10px; background-color: #ffffff; }
+.round { width: 120px; height: 120px; border-radius: 40px; overflow: hidden; }
+.ellipse { width: 200px; border-radius: 60px / 30px; }
+.fill { width: 400px; height: 200px; background-color: #000000; }

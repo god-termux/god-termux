@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="fonts.css">
+  <link rel="stylesheet" href="templates.css">
+  <template id="menu-button">
+    <span class="icon"><slot name="icon">&gt;</slot></span>
+    <span class="label"><slot>No label</slot></span>
+  </template>
+  <template id="setting-row">
+    <div class="name"><slot name="name"></slot></div>
+    <div class="control"><slot></slot></div>
+  </template>
+  <template id="menu-panel">
+    <div class="title"><slot name="title">Menu</slot></div>
+    <menu-frame><slot></slot></menu-frame>
+  </template>
+  <template id="menu-frame">
+    <div class="frame"><slot>No items</slot></div>
+  </template>
+</head>
+<body id="body">
+  <menu-panel id="main">
+    <span slot="title" id="title">Main menu</span>
+    <menu-button id="play"><b slot="icon" id="star">*</b>Play</menu-button>
+    <menu-button id="options" class="wide">Options</menu-button>
+    <menu-button id="empty">
+    </menu-button>
+  </menu-panel>
+  <menu-panel id="bare"></menu-panel>
+  <setting-row id="volume"><span slot="name" id="volume-name">Volume</span>
+    <input type="range" id="volume-range"></setting-row>
+</body>
+</html>

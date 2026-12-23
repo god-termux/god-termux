@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="flex_column.css">
+</head>
+<body id="body">
+  <div id="menu" class="column fixed-height">
+    <div id="menu-header" class="h40"></div>
+    <div id="menu-body" class="grow"></div>
+    <div id="menu-footer" class="h30 narrow center"></div>
+  </div>
+  <div id="auto" class="column gap">
+    <div id="auto-a" class="h20"></div>
+    <div id="auto-b" class="h30 w100"></div>
+    <div id="auto-c" class="h20 end w100"></div>
+  </div>
+  <div id="reverse" class="column reverse fixed-height justify-center">
+    <div id="reverse-a" class="h20 w100"></div>
+    <div id="reverse-b" class="h30 w100"></div>
+  </div>
+  <div id="nested" class="row fixed-height">
+    <div id="nested-side" class="column w200">
+      <div id="nested-top" class="grow"></div>
+      <div id="nested-bottom" class="h40"></div>
+    </div>
+    <div id="nested-main" class="grow padded">
+      <div id="nested-percent" class="half"></div>
+    </div>
+  </div>
+  <div id="limited" class="column limited">
+    <div id="limited-a" class="h100"></div>
+    <div id="limited-b" class="h100"></div>
+  </div>
+  <div id="content" class="column w300">
+    <div id="content-block"><div class="h20"></div><div class="h30"></div></div>
+  </div>
+</body>
+</html>

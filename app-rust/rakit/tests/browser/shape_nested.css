@@ -1,0 +1,13 @@
+/* Overflow clips in overflow clips, for the image test of the edge
+   coverage (scripts/record-browser-images.py): the inner clip is larger
+   than the outer one, so the outer clip must still cut the content, also
+   under a scale or a half-pixel move. In "nested_offset" the inner clip is
+   inside the outer one on the left only. All colors are gray, so that one gray
+   channel holds the image. */
+body { margin: 0; display: flex; gap: 40px; padding: 40px 24px; background-color: #ffffff; }
+.outer { width: 40.4px; height: 30.4px; flex-shrink: 0; overflow: hidden; }
+.inner { width: 60px; height: 50px; margin: -8px 0 0 -8px; overflow: hidden; }
+.content { width: 80px; height: 70px; background-color: #404040; }
+.scaled { transform: scale(1.13); }
+.moved { transform: translate(0.5px, 0.5px); }
+.offset { width: 30px; margin: -8px 0 0 20px; }

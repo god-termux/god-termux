@@ -1,0 +1,1 @@
+.wr { display: flex; flex-wrap: wrap-reverse; width: 300px; height: 60px; align-items: flex-start; } .wr > div { width: 200px; height: 10px; } #a1 { margin-top: 4px; } .wc { display: flex; flex-direction: column; flex-wrap: wrap-reverse; width: 300px; height: 30px; align-items: flex-start; } .wc > div { width: 10px; height: 20px; } #b1 { margin-left: 4px; }

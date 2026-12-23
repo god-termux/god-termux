@@ -1,0 +1,9 @@
+/* Small and large text, dark on light and light on dark, for the image test
+   of glyphs (scripts/record-browser-images.py). All colors are gray, so that
+   one gray channel holds the image. */
+body { margin: 0; }
+div { white-space: nowrap; }
+.light { background-color: #ffffff; color: #000000; padding: 4px 8px; }
+.dark { background-color: #202020; color: #e8e8e8; padding: 4px 8px; }
+.small { font-size: 14px; }
+.large { font-size: 32px; }

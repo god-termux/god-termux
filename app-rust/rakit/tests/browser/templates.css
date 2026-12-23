@@ -1,0 +1,11 @@
+body { margin: 8px; font-family: "Noto Sans"; font-size: 16px; line-height: 1.5; }
+menu-panel { display: block; width: 400px; padding: 4px; border: 2px solid #335; }
+.title { font-size: 24px; }
+menu-frame { display: block; padding: 6px; }
+.frame { display: flex; flex-direction: column; gap: 4px; }
+menu-button { display: flex; height: 32px; align-items: center; background-color: #ddd; }
+menu-button.wide { width: 300px; }
+menu-button .icon { width: 24px; text-align: center; }
+menu-button .label { flex-grow: 1; }
+setting-row { display: flex; gap: 12px; width: 400px; }
+setting-row .name { width: 100px; }

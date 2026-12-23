@@ -1,0 +1,15 @@
+body { margin: 8px; font-size: 16px; }
+pre { font-family: "Noto Sans"; }
+.narrow { width: 150px; }
+.edges { padding: 2px 6px; border: 2px solid; margin: 0 4px; }
+.big { font-size: 28px; }
+.tall { line-height: 1.5; font-size: 20px; }
+.spaced { letter-spacing: 2px; }
+.pre-line { white-space: pre-line; }
+.nowrap { white-space: nowrap; }
+.center { text-align: center; }
+.right { text-align: right; }
+.justify { text-align: justify; }
+.ib { display: inline-block; padding: 4px; border: 1px solid; }
+.fallback { font-family: Letters, "Noto Sans"; }
+.tiny { width: 60px; }

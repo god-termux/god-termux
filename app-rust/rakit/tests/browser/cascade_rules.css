@@ -1,0 +1,60 @@
+@layer reset, base, theme;
+.box { height: 10px; }
+#body p { margin: 0; }
+
+/* Layers */
+@layer theme { #layer-order { width: 40px; } #layer-nested { width: 41px; } }
+@layer base { #layers #layer-order { width: 90px; } }
+@layer reset { div#layer-important { width: 42px !important; } }
+@layer theme { #layer-important { width: 91px !important; } #layer-none { width: 92px; } }
+#layer-none, #supports-false { width: 30px; }
+@layer theme.dark { #layers #layer-nested { width: 93px; } #layer-media { margin-left: 5px; } }
+@layer theme { @layer light { #layer-media { margin-left: 8px; } } }
+@media print { @layer late, early; }
+@layer early { #layer-media { margin-top: 3px; } }
+@layer late { #layer-media { margin-top: 6px; } }
+@layer { #layer-media { margin-bottom: 4px; } }
+@layer { #layer-media { margin-bottom: 7px; } }
+
+/* @supports */
+@supports (width: 1px) { #supports-yes { width: 51px; } }
+@supports not (width: 1px) { #supports-yes { width: 52px; } }
+@supports not (no-such-property: 1px) { #supports-not { width: 53px; } }
+@supports ((width: 1px) and (height: 1px)) or (no-such-property: 1px) { #supports-parts { width: 54px; } }
+@supports selector(a > b) and (--x: 1) { #supports-selector { width: 55px; } }
+@supports (width: 1px) and (no-such-property: 1px) { #supports-false { width: 56px; } }
+
+/* Nested rules */
+.menu {
+  width: 200px;
+  padding: 2px;
+  .item {
+    height: 12px;
+    margin-bottom: 1px;
+    &.active { height: 18px; padding-left: 9px; }
+    & > p { height: 5px; width: 50%; }
+    + .item { margin-left: 4px; }
+    :not(&) > & { padding-top: 1px; }
+    @media (min-width: 100px) { margin-right: 6px; }
+    @media print { margin-right: 60px; }
+    @supports (width: 1px) { &:last-child { height: 14px; } }
+  }
+  > p { width: 70px; height: 6px; }
+  padding: 3px;
+}
+.wide {
+  .menu &, & { width: 150px; }
+  @layer theme { .item { height: 40px; } }
+  .item { height: 11px; }
+}
+
+/* @property */
+@property --size { syntax: "<length>"; inherits: false; initial-value: 33px; }
+@property --tall { syntax: "*"; inherits: true; initial-value: 7px; }
+@property --none { syntax: "*"; inherits: false; }
+#start { width: var(--size); height: var(--tall); margin-left: var(--none, 3px); }
+.given { --size: 66px; --tall: 13px; width: var(--size); padding: 1px; }
+#not-inherited { width: var(--size); }
+.tall { width: 20px; height: var(--tall); }
+#keyword { --size: inherit; width: var(--size); }
+#failed { --size: initial; --tall: unset; width: var(--size); height: var(--tall, 17px); }

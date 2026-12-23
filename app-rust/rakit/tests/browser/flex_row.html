@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="flex_row.css">
+</head>
+<body id="body">
+  <div id="grow" class="row">
+    <div id="grow-1" class="grow-1"></div>
+    <div id="grow-2" class="grow-2"></div>
+    <div id="grow-fixed" class="fixed"></div>
+  </div>
+  <div id="shrink" class="row narrow">
+    <div id="shrink-a" class="w80"></div>
+    <div id="shrink-b" class="w40"></div>
+    <div id="shrink-min" class="w80 min70"></div>
+  </div>
+  <div id="content" class="row">
+    <div id="content-item" class="padded"><div class="w70"></div><div class="w30"></div></div>
+    <div id="content-basis" class="basis-10"></div>
+    <div id="content-min" class="shrinkable"><div class="w300"></div></div>
+  </div>
+  <div id="center" class="row justify-center align-center tall">
+    <div id="center-a" class="small"></div>
+    <div id="center-b" class="small end"></div>
+    <div id="center-c" class="small start"></div>
+    <div id="center-d" class="stretch"></div>
+  </div>
+  <div id="between" class="row justify-between"><div id="between-a" class="small"></div><div id="between-b" class="small"></div><div id="between-c" class="small"></div></div>
+  <div id="around" class="row justify-around"><div id="around-a" class="small"></div><div id="around-b" class="small"></div></div>
+  <div id="evenly" class="row justify-evenly"><div id="evenly-a" class="small"></div><div id="evenly-b" class="small"></div></div>
+  <div id="end" class="row justify-end"><div id="end-a" class="small"></div><div id="end-b" class="small"></div></div>
+  <div id="margins" class="row tall">
+    <div id="margin-push" class="small push"></div>
+    <div id="margin-center" class="small auto"></div>
+  </div>
+  <div id="reverse" class="row reverse gap">
+    <div id="reverse-a" class="small"></div>
+    <div id="reverse-b" class="w80"></div>
+  </div>
+  <div id="flex-shorthand" class="row">
+    <div id="flex-1" class="flex-1"></div>
+    <div id="flex-auto" class="flex-auto"><div class="w70"></div></div>
+    <div id="flex-none" class="flex-none w40"></div>
+  </div>
+</body>
+</html>

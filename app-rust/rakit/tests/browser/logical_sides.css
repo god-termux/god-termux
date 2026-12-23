@@ -1,0 +1,33 @@
+.outer { width: 300px; margin: 10px; border: 1px solid black; }
+.box { width: 40px; height: 10px; }
+#margin-longhands { margin-inline-start: 11px; margin-inline-end: 3px; margin-block-start: 5px; margin-block-end: 7px; }
+#margin-pairs { margin-inline: 10% 3px; margin-block: 9px 4px; }
+#margin-auto { margin-inline: auto; margin-block: 2px; }
+#padding-longhands { padding-inline-start: 4px; padding-inline-end: 6px; padding-block-start: 8px; padding-block-end: 1px; }
+#padding-pairs { padding-inline: 5% 12px; padding-block: 3px; }
+#padding-inner, #pairs-inner, #border-inner, #border-pairs-inner, #border-sides-inner { width: auto; }
+#border-longhands { border-inline-start-style: solid; border-inline-start-width: 2px; border-inline-end-style: solid; border-inline-end-width: 5px; border-block-start-style: solid; border-block-start-width: thin; border-block-end-style: solid; }
+#border-pairs { border-inline: 6px solid red; border-block: 2px solid blue; }
+#border-sides { border: 9px solid black; border-inline-start: 0; border-inline-end: 4px solid; border-block-width: 1px 7px; }
+#size-plain { inline-size: 120px; block-size: 14px; }
+#size-limits { inline-size: 200px; max-inline-size: 90px; block-size: 4px; min-block-size: 12px; }
+#size-percent { min-inline-size: 60px; inline-size: 10%; block-size: 40px; max-block-size: 9px; }
+.frame { position: relative; height: 80px; }
+.abs { position: absolute; width: 20px; height: 10px; }
+#inset-longhands { inset-inline-start: 13px; inset-block-start: 6px; }
+#inset-pairs { inset-inline: auto 8px; inset-block: auto 5px; }
+#inset-stretch { inset-inline: 40px 50px; inset-block: 25%; width: auto; height: auto; }
+#logical-last { margin-left: 3px; margin-inline-start: 14px; }
+#physical-last { margin-inline: 14px; margin-left: 3px; }
+#shorthand-last { margin-inline-start: 14px; margin: 1px 2px; }
+#important { margin-inline-start: 21px !important; margin-left: 5px; }
+#specific { margin-left: 16px; }
+.low { margin-inline-start: 30px; }
+#inline { margin-left: 2px; }
+.row { display: flex; }
+.item { margin-inline-end: 6px; border-inline-start: 1px solid; }
+#item-auto { margin-inline-start: auto; }
+#variables { --gap: 8px 2px; padding-inline: 5px; }
+#var-pair { margin-inline: var(--gap); }
+#calc-pair { margin-inline: calc(10px + 5%) min(4px, 9px); margin-block: max(3px, 1px); }
+#inherited { padding-inline: inherit; }

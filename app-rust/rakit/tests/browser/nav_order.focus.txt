@@ -1,0 +1,11 @@
+next second
+next fourth
+next panel
+next first
+next third
+next last
+previous third
+previous first
+previous panel
+previous fourth
+previous second

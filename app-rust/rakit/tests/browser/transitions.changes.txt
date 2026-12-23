@@ -1,0 +1,15 @@
+add-class colors on
+add-class faded on
+add-class sized on
+add-class moved on
+add-class matrix on
+add-class turned on
+add-class shadow on
+add-class round on
+add-class placed on
+add-class title on
+add-class bounce on
+add-class stepped on
+add-class curve on
+add-class late on
+add-class early on

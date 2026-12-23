@@ -1,0 +1,11 @@
+viewport 800 513
+body 8 8 784 150
+min-width 8 8 100 10
+max-width 8 18 10 10
+range 8 28 100 10
+not 8 38 100 10
+or 8 48 100 10
+ratio 8 58 100 10
+resolution 8 68 100 10
+nested 8 78 10 50
+linked 8 128 10 30

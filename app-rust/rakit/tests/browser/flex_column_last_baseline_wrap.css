@@ -1,0 +1,1 @@
+.wc { display: flex; flex-direction: column; flex-wrap: wrap-reverse; width: 300px; height: 30px; } .wc > div { width: 10px; height: 20px; } #a { align-items: last baseline; } #b2 { align-self: last baseline; } #c { align-items: flex-end; } #d { align-items: end; }

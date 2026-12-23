@@ -1,0 +1,1 @@
+.row { display: flex; } .col { display: flex; flex-direction: column; } .m { margin: 15px 0; height: 5px; } .mb { margin-bottom: 15px; height: 5px; }

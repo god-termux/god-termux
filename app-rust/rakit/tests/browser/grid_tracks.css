@@ -1,0 +1,60 @@
+body { margin: 0; font-size: 16px; line-height: 20px; }
+.outer { width: 200px; margin: 0 0 6px; }
+.grid { display: grid; }
+.outer div { background-color: silver; }
+#lengths { grid-template-columns: 30px 25% 2em; grid-template-rows: 12px calc(4px + 6px) }
+#fractions { grid-template-columns: 1fr 2fr 50px; gap: 5px 10px }
+#fractions-1 { height: 10px }
+#fractions-2 { height: 10px }
+#fractions-3 { height: 10px }
+#fractions-4 { height: 10px }
+#small-fractions { grid-template-columns: .2fr .3fr }
+#small-fractions-1 { height: 10px }
+#small-fractions-2 { height: 10px }
+#fraction-content { grid-template-columns: 1fr 1fr 1fr }
+#fraction-content-2 { height: 10px }
+#fraction-content-3 { height: 10px }
+#fraction-zero { grid-template-columns: repeat(3, minmax(0, 1fr)) }
+#fraction-zero-2 { height: 10px }
+#fraction-zero-3 { height: 10px }
+#autos { grid-template-columns: auto auto }
+#auto-start { grid-template-columns: auto auto; justify-content: start }
+#contents { grid-template-columns: min-content max-content }
+#fit { grid-template-columns: fit-content(40px) fit-content(100px); justify-content: start }
+#limits { grid-template-columns: minmax(20px, 1fr) minmax(min-content, 60px) minmax(auto, 30px) }
+#max-below-min { grid-template-columns: minmax(50px, 20px) 1fr }
+#max-below-min-1 { height: 10px }
+#max-below-min-2 { height: 10px }
+#repeats { grid-template-columns: 10px repeat(2, 20px 1fr) 30px }
+#repeats-1 { height: 10px }
+#repeats-2 { height: 10px }
+#repeats-3 { height: 10px }
+#repeats-4 { height: 10px }
+#repeats-5 { height: 10px }
+#repeats-6 { height: 10px }
+#repeats-7 { height: 10px }
+#implicit { grid-template-columns: 40px 40px; grid-auto-rows: 8px 14px }
+#implicit-columns { grid-template-columns: 40px; grid-auto-columns: 20px 30px }
+#implicit-columns-1 { grid-column: 4; height: 10px }
+#implicit-columns-2 { height: 10px }
+#row-fractions { height: 60px; grid-template-rows: 1fr 2fr; gap: 6px }
+#row-fractions-auto { grid-template-rows: 1fr 2fr }
+#row-percent { grid-template-rows: 50% 25%; row-gap: 10% }
+#row-percent-1 { height: 40px }
+#row-stretch { height: 70px; grid-template-rows: auto 10px auto }
+#row-limits { min-height: 50px; grid-template-rows: 1fr }
+#span-content { grid-template-columns: 20px auto auto; justify-content: start }
+#span-content-1 { grid-column: span 2 }
+#span-content-3 { grid-column: 1 / -1; width: 150px; height: 10px }
+#span-fraction { grid-template-columns: 1fr auto }
+#span-fraction-1 { grid-column: span 2; width: 150px; height: 10px }
+#template { grid-template: 10px 20px / 1fr 3fr }
+#math { grid-template-columns: min(50px, 30%) max(10px, 20%) clamp(10px, 50%, 40px); column-gap: calc(1% + 2px) }
+#math-1 { height: 10px }
+#math-2 { height: 10px }
+#math-3 { height: 10px }
+#variable { --columns: repeat(2, 30px) 1fr; grid-template-columns: var(--columns); grid-gap: 4px }
+#variable-1 { height: 10px }
+#variable-2 { height: 10px }
+#variable-3 { height: 10px }
+#no-items { grid-template: 10px 20px / 30px; row-gap: 5px }

@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="margin_collapse.css">
+</head>
+<body id="body">
+  <h1 id="title"></h1>
+  <p id="paragraph" class="tall"></p>
+  <div id="siblings">
+    <div id="first" class="box bottom-20"></div>
+    <div id="second" class="box top-30 bottom-negative"></div>
+    <div id="third" class="box top-15"></div>
+    <div id="fourth" class="box top-negative"></div>
+  </div>
+  <div id="parent" class="top-10 bottom-4">
+    <div id="child-first" class="box top-25"></div>
+    <div id="child-last" class="box bottom-12"></div>
+  </div>
+  <div id="after-parent" class="box"></div>
+  <div id="padded" class="padded top-10">
+    <div id="padded-child" class="box top-25"></div>
+  </div>
+  <div id="empty" class="top-20 bottom-8"></div>
+  <div id="after-empty" class="box top-12"></div>
+  <div id="sized" class="sized">
+    <div id="sized-child" class="box bottom-12"></div>
+  </div>
+  <div id="min" class="min">
+    <div id="min-child" class="box bottom-12"></div>
+  </div>
+  <ul id="list"><li id="item" class="box"></li><ul id="nested"></ul></ul>
+  <h2 id="heading-2"></h2><h3 id="heading-3"></h3><h4 id="heading-4"></h4>
+  <h5 id="heading-5"></h5><h6 id="heading-6"></h6>
+</body>
+</html>

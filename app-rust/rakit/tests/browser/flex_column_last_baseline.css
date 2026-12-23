@@ -1,0 +1,1 @@
+.col { display: flex; flex-direction: column; width: 300px; } .col > div { width: 50px; height: 10px; } #c { align-items: last baseline; } #d1 { align-self: last baseline; } #e { align-items: first baseline; }

@@ -1,0 +1,20 @@
+.column { display: flex; flex-direction: column; margin-bottom: 5px; }
+.row { display: flex; margin-bottom: 5px; }
+.reverse { flex-direction: column-reverse; }
+.fixed-height { height: 200px; }
+.gap { row-gap: 8px; }
+.grow { flex-grow: 1; }
+.narrow { width: 60%; }
+.center { align-self: center; }
+.end { align-self: flex-end; }
+.justify-center { justify-content: center; }
+.padded { padding: 10px; }
+.half { height: 50%; }
+.limited { max-height: 150px; }
+.h20 { height: 20px; }
+.h30 { height: 30px; }
+.h40 { height: 40px; }
+.h100 { height: 100px; }
+.w100 { width: 100px; }
+.w200 { width: 200px; }
+.w300 { width: 300px; }

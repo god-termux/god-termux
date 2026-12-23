@@ -1,0 +1,7 @@
+body { margin: 8px; font-family: "Noto Sans"; font-size: 20px; line-height: 2; }
+button { font-family: inherit; }
+.tall { font-size: 32px; }
+.flex { display: flex; gap: 4px; width: 300px; }
+.grow { flex-grow: 1; }
+.block { display: block; width: 200px; }
+.pass { pointer-events: none; }

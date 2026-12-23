@@ -1,0 +1,7 @@
+viewport 800 513
+body 8 8 784 40
+root 8 8 784 30
+root-child 18 18 764 10
+row 8 38 400 10
+shrinks 8 38 100 10
+keeps 108 38 300 10

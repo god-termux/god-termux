@@ -19,6 +19,9 @@ mod prof;
 mod paths;
 mod pty;
 mod radial;
+mod rakit_page;
+#[cfg(test)]
+mod rakit_test;
 mod renderer;
 mod session;
 mod split;
@@ -277,6 +280,10 @@ impl Core {
                 }
                 self.repaint();
             }
+            Route::Field if self.pages.kind == Some(pages::PageKind::Rakit) => {
+                rakit_page::text(text);
+                self.repaint();
+            }
             Route::Field => {
                 if self.pages.field_focused {
                     let digits_only = self.pages.kind == Some(pages::PageKind::Adb);
@@ -362,6 +369,10 @@ impl Core {
             return std::mem::take(&mut self.fullscreen);
         }
         if self.route == Route::Macro { return true; }
+        if self.pages.kind == Some(pages::PageKind::Rakit) {
+            self.repaint();
+            return rakit_page::hardware_key(code, unicode, ctrl, shift);
+        }
         let mut mods: ModifiersState = self.mods;
         if ctrl && mods.ctrl == ModState::Off {
             mods.ctrl = ModState::OneShot;
@@ -1719,7 +1730,7 @@ impl Render for Root {
             }
         }
         let mut page_data = lock(&self.core).pages.clone();
-        if page_data.kind == Some(pages::PageKind::Settings) {
+        if matches!(page_data.kind, Some(pages::PageKind::Settings | pages::PageKind::Rakit)) {
             let c = lock(&self.core);
             page_data.settings = pages::SettingsInfo {
                 sessions: c.sessions.len(),

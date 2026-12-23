@@ -1,0 +1,29 @@
+body { margin: 0; padding: 16px; height: 100vh; box-sizing: border-box; overflow-y: auto; font-family: sans-serif; font-size: 16px;
+       --card: #ffffff; --text: #16181d; --sub: #646b76; --line: #e3e5ea; --accent: #2f6bff;
+       background-color: #f3f4f7; color: var(--text); }
+body.dark { --card: #1e2025; --text: #edeef0; --sub: #9aa0aa; --line: #2c2f36; --accent: #7aa7ff; background-color: #121316; }
+h1 { margin: 12px 0 4px; font-size: 26px; }
+h2 { margin: 0 0 12px; font-size: 18px; }
+p { margin: 0 0 10px; color: var(--sub); line-height: 1.4; }
+.hero { padding: 20px; border-radius: 20px; background-image: linear-gradient(135deg, #2f6bff, #7a3cff 60%, #ff5c8a); }
+.hero h1, .hero p { color: #ffffff; }
+.logo { width: 48px; height: 48px; border-radius: 14px; background-color: #ffffff33; display: flex; align-items: center; justify-content: center; }
+.mark { width: 20px; height: 20px; border-radius: 5px; background-color: #ffffff; }
+.spin { animation: spin 4s linear infinite; }
+@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+.card { margin-top: 14px; padding: 16px; border: 1px solid var(--line); border-radius: 16px; background-color: var(--card);
+        box-shadow: 0 4px 12px #00000018; }
+.grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+button { padding: 12px; border: none; border-radius: 12px; background-color: var(--accent); color: #ffffff; font-size: 16px;
+         font-weight: bold; transition: transform 0.12s, opacity 0.12s; }
+button:active { transform: scale(0.96); opacity: 0.8; }
+.dark button { color: #0b1220; }
+.wide { width: 100%; margin-top: 10px; }
+setting-row { display: block; }
+.row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+.row input[type="range"] { width: 150px; }
+input[type="text"] { width: 100%; box-sizing: border-box; padding: 12px; border: 1px solid var(--line); border-radius: 12px;
+                     background-color: transparent; color: var(--text); font-size: 16px; }
+.strip { display: flex; gap: 8px; overflow-x: auto; }
+.pill { flex-shrink: 0; padding: 8px 14px; border-radius: 99px; border: 1px solid var(--accent); color: var(--accent); }
+.path { font-family: monospace; font-size: 13px; }

@@ -1,0 +1,2 @@
+body { margin: 8px; font-family: "Noto Sans"; font-size: 16px; }
+button, div { display: block; font-family: inherit; border: 0; padding: 0; width: 160px; height: 32px; margin-bottom: 8px; }

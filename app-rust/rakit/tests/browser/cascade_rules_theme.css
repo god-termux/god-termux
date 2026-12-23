@@ -1,0 +1,3 @@
+/* The layers of the page are the same as in the other sheet. */
+@layer base { #layer-sheets { width: 94px; } #layer-sheets { height: 8px; } }
+@layer theme { #layer-sheets { height: 9px; } }

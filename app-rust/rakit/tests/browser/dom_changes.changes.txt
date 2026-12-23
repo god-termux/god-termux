@@ -1,0 +1,9 @@
+add-class play selected
+remove-class quit hidden
+set-text options Settings
+set-attribute options title Game settings
+set-text status Starting a new game, please wait
+set-attribute panel style width: 240px; height: 30px
+remove-class note wide
+set-text list Gone
+remove-attribute panel class

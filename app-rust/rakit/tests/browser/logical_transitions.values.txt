@@ -1,0 +1,163 @@
+viewport 784 505
+0 named margin-left 0px
+0 named margin-inline-start 0px
+0 named width 100px
+0 named inline-size 100px
+0 pairs padding-left 2px
+0 pairs padding-right 4px
+0 pairs padding-inline-end 4px
+0 pairs margin-top 0px
+0 pairs margin-block-end 0px
+0 physical-name margin-inline-start 0px
+0 physical-name margin-inline-end 20px
+0 last width 100px
+0 last inline-size 100px
+0 corner border-top-right-radius 0px
+0 corner border-start-end-radius 0px
+0 corner border-end-end-radius 8px
+0 edge border-left-width 1px
+0 edge border-inline-end-width 1px
+0 edge border-inline-start-color rgb(255, 0, 0)
+0 edge border-bottom-color rgb(0, 0, 0)
+0 edge border-block-end-color rgb(0, 0, 0)
+0 still padding-inline-start 9px
+0 still padding-block-start 0px
+0 still padding-block-end 0px
+0 placed left 0px
+0 placed inset-inline-start 0px
+0 placed inset-block-start 10px
+0.25 named margin-left 10px
+0.25 named margin-inline-start 10px
+0.25 named width 109.344px
+0.25 named inline-size 109.344px
+0.25 pairs padding-left 4.5px
+0.25 pairs padding-right 9px
+0.25 pairs padding-inline-end 9px
+0.25 pairs margin-top 0px
+0.25 pairs margin-block-end 0px
+0.25 physical-name margin-inline-start 5px
+0.25 physical-name margin-inline-end 20px
+0.25 last width 125px
+0.25 last inline-size 125px
+0.25 corner border-top-right-radius 2.5px
+0.25 corner border-start-end-radius 2.5px
+0.25 corner border-end-end-radius 8px
+0.25 edge border-left-width 3px
+0.25 edge border-inline-end-width 3px
+0.25 edge border-inline-start-color rgb(191, 0, 64)
+0.25 edge border-bottom-color rgb(64, 64, 64)
+0.25 edge border-block-end-color rgb(64, 64, 64)
+0.25 still padding-inline-start 9px
+0.25 still padding-block-start 1.25px
+0.25 still padding-block-end 1.25px
+0.25 placed left 7.5px
+0.25 placed inset-inline-start 7.5px
+0.25 placed inset-block-start 20px
+0.5 named margin-left 20px
+0.5 named margin-inline-start 20px
+0.5 named width 131.531px
+0.5 named inline-size 131.531px
+0.5 pairs padding-left 7px
+0.5 pairs padding-right 14px
+0.5 pairs padding-inline-end 14px
+0.5 pairs margin-top 2px
+0.5 pairs margin-block-end 4px
+0.5 physical-name margin-inline-start 10px
+0.5 physical-name margin-inline-end 20px
+0.5 last width 150px
+0.5 last inline-size 150px
+0.5 corner border-top-right-radius 5px
+0.5 corner border-start-end-radius 5px
+0.5 corner border-end-end-radius 8px
+0.5 edge border-left-width 5px
+0.5 edge border-inline-end-width 5px
+0.5 edge border-inline-start-color rgb(128, 0, 128)
+0.5 edge border-bottom-color rgb(128, 128, 128)
+0.5 edge border-block-end-color rgb(128, 128, 128)
+0.5 still padding-inline-start 9px
+0.5 still padding-block-start 2.5px
+0.5 still padding-block-end 2.5px
+0.5 placed left 15px
+0.5 placed inset-inline-start 15px
+0.5 placed inset-block-start 30px
+0.75 named margin-left 30px
+0.75 named margin-inline-start 30px
+0.75 named width 162.172px
+0.75 named inline-size 162.172px
+0.75 pairs padding-left 9.5px
+0.75 pairs padding-right 19px
+0.75 pairs padding-inline-end 19px
+0.75 pairs margin-top 4px
+0.75 pairs margin-block-end 8px
+0.75 physical-name margin-inline-start 15px
+0.75 physical-name margin-inline-end 20px
+0.75 last width 175px
+0.75 last inline-size 175px
+0.75 corner border-top-right-radius 7.5px
+0.75 corner border-start-end-radius 7.5px
+0.75 corner border-end-end-radius 8px
+0.75 edge border-left-width 7px
+0.75 edge border-inline-end-width 7px
+0.75 edge border-inline-start-color rgb(64, 0, 191)
+0.75 edge border-bottom-color rgb(191, 191, 191)
+0.75 edge border-block-end-color rgb(191, 191, 191)
+0.75 still padding-inline-start 9px
+0.75 still padding-block-start 3.75px
+0.75 still padding-block-end 3.75px
+0.75 placed left 22.5px
+0.75 placed inset-inline-start 22.5px
+0.75 placed inset-block-start 40px
+1 named margin-left 40px
+1 named margin-inline-start 40px
+1 named width 200px
+1 named inline-size 200px
+1 pairs padding-left 12px
+1 pairs padding-right 24px
+1 pairs padding-inline-end 24px
+1 pairs margin-top 6px
+1 pairs margin-block-end 12px
+1 physical-name margin-inline-start 20px
+1 physical-name margin-inline-end 20px
+1 last width 200px
+1 last inline-size 200px
+1 corner border-top-right-radius 10px
+1 corner border-start-end-radius 10px
+1 corner border-end-end-radius 8px
+1 edge border-left-width 9px
+1 edge border-inline-end-width 9px
+1 edge border-inline-start-color rgb(0, 0, 255)
+1 edge border-bottom-color rgb(255, 255, 255)
+1 edge border-block-end-color rgb(255, 255, 255)
+1 still padding-inline-start 9px
+1 still padding-block-start 5px
+1 still padding-block-end 5px
+1 placed left 30px
+1 placed inset-inline-start 30px
+1 placed inset-block-start 50px
+1.5 named margin-left 40px
+1.5 named margin-inline-start 40px
+1.5 named width 200px
+1.5 named inline-size 200px
+1.5 pairs padding-left 12px
+1.5 pairs padding-right 24px
+1.5 pairs padding-inline-end 24px
+1.5 pairs margin-top 8px
+1.5 pairs margin-block-end 16px
+1.5 physical-name margin-inline-start 20px
+1.5 physical-name margin-inline-end 20px
+1.5 last width 200px
+1.5 last inline-size 200px
+1.5 corner border-top-right-radius 10px
+1.5 corner border-start-end-radius 10px
+1.5 corner border-end-end-radius 8px
+1.5 edge border-left-width 9px
+1.5 edge border-inline-end-width 9px
+1.5 edge border-inline-start-color rgb(0, 0, 255)
+1.5 edge border-bottom-color rgb(255, 255, 255)
+1.5 edge border-block-end-color rgb(255, 255, 255)
+1.5 still padding-inline-start 9px
+1.5 still padding-block-start 5px
+1.5 still padding-block-end 5px
+1.5 placed left 30px
+1.5 placed inset-inline-start 30px
+1.5 placed inset-block-start 50px

@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Iron Tide</title>
+  <link rel="stylesheet" href="menu.css">
+  <template id="setting-row">
+    <div class="row"><span class="label"><slot name="label">Setting</slot></span><slot></slot></div>
+  </template>
+  <template id="key-hint">
+    <span class="hint"><span class="key"><slot name="key">?</slot></span> <slot></slot></span>
+  </template>
+</head>
+<body data-model="game">
+  <div class="screen" id="main" data-if="screen == 'main'">
+    <div class="content">
+      <div class="side">
+        <h1 class="title" id="title">Iron Tide</h1>
+        <p class="subtitle" id="player"><span data-l10n="menu.player">Player</span>: {{player}}</p>
+        <div class="menu" id="menu">
+          <button class="item primary" id="play" data-on-click="play()"
+                  data-l10n="menu.play">Play</button>
+          <button class="item" id="open-settings" data-on-click="open_settings()"
+                  data-l10n="menu.settings">Settings</button>
+          <button class="item" id="quit" data-on-click="quit()" data-l10n="menu.quit">Quit</button>
+        </div>
+        <p class="status" id="status" data-if="started" data-l10n="menu.starting">Starting a new game...</p>
+      </div>
+      <div class="news" id="news">
+        <div class="card">
+          <p class="card-title" data-l10n="news.patch.title">Patch 1.4</p>
+          <p class="card-text" data-l10n="news.patch.text">New boats, a photo mode and faster loading.</p>
+        </div>
+        <div class="card">
+          <p class="card-title" data-l10n="news.event.title">Weekly event</p>
+          <p class="card-text" data-l10n="news.event.text">Win three harbor races to get the golden sail.</p>
+        </div>
+      </div>
+    </div>
+    <div class="footer">
+      <key-hint><span slot="key">Enter</span><span data-l10n="hint.select">select</span></key-hint>
+      <span class="version" id="version">{{version}}</span>
+    </div>
+  </div>
+  <div class="screen" id="settings" data-if="screen == 'settings'" data-on-back="close_settings()">
+    <div class="header">
+      <h1 data-l10n="settings.title">Settings</h1>
+      <button class="back" id="back" data-on-click="close_settings()" data-l10n="settings.back">Back</button>
+    </div>
+    <div class="panel" id="panel" data-on-change="setting_changed()">
+      <p class="section" data-l10n="settings.audio">Audio</p>
+      <setting-row><span slot="label" data-l10n="settings.volume">Volume</span>
+        <span class="value" id="volume-value">{{volume}}</span>
+        <input type="range" id="volume" data-value="volume"></setting-row>
+      <setting-row><span slot="label" data-l10n="settings.music">Music</span>
+        <span class="value">{{music}}</span>
+        <input type="range" id="music" data-value="music"></setting-row>
+      <setting-row><span slot="label" data-l10n="settings.effects">Effects</span>
+        <span class="value">{{effects}}</span>
+        <input type="range" id="effects" data-value="effects"></setting-row>
+      <p class="section" data-l10n="settings.video">Video</p>
+      <setting-row><label slot="label" for="fullscreen" data-l10n="settings.fullscreen">Fullscreen</label>
+        <input type="checkbox" id="fullscreen" data-value="fullscreen"></setting-row>
+      <setting-row><label slot="label" for="vsync" data-l10n="settings.vsync">Vertical sync</label>
+        <input type="checkbox" id="vsync" data-value="vsync"></setting-row>
+      <setting-row><span slot="label" data-l10n="settings.brightness">Brightness</span>
+        <span class="value">{{brightness}}</span>
+        <input type="range" id="brightness" data-value="brightness"></setting-row>
+      <p class="section" data-l10n="settings.game">Game</p>
+      <setting-row><label slot="label" for="subtitles" data-l10n="settings.subtitles">Subtitles</label>
+        <input type="checkbox" id="subtitles" data-value="subtitles"></setting-row>
+      <setting-row><label slot="label" for="vibration" data-l10n="settings.vibration">Vibration</label>
+        <input type="checkbox" id="vibration" data-value="vibration"></setting-row>
+      <setting-row><label slot="label" for="name" data-l10n="settings.name">Player name</label>
+        <input class="text" id="name" data-value="player"></setting-row>
+      <setting-row><span slot="label" data-l10n="settings.language">Language</span>
+        <span class="languages" id="languages">
+          <button class="language" id="english" data-class-selected="language == 'en'"
+                  data-on-click="set_language('en')">English</button>
+          <button class="language" id="indonesian" data-class-selected="language == 'id'"
+                  data-on-click="set_language('id')">Bahasa Indonesia</button>
+          <button class="language" id="german" data-class-selected="language == 'de'"
+                  data-on-click="set_language('de')">Deutsch</button>
+        </span></setting-row>
+    </div>
+    <div class="footer">
+      <key-hint><span slot="key">Enter</span><span data-l10n="hint.change">change</span></key-hint>
+      <key-hint><span slot="key">Esc</span><span data-l10n="hint.back">back</span></key-hint>
+    </div>
+  </div>
+</body>
+</html>

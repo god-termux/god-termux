@@ -1,0 +1,24 @@
+viewport 800 513
+body 8 8 784 487
+wrap 8 8 700 37
+wrap-a 8 8 300 10
+wrap-b 328 8 300 20
+wrap-c 8 35 300 5
+wrap-d 328 35 150 10
+stretch-lines 8 51 700 100
+stretch-a 8 51 500 40
+stretch-b 8 91 500 20
+between 8 157 700 100
+between-a 8 157 500 10
+between-b 8 197 500 20
+between-c 8 247 500 10
+center 8 263 700 100
+center-a 8 298 500 10
+center-b 8 308 500 20
+reverse 8 369 700 100
+reverse-a 8 459 500 10
+reverse-b 8 404 500 20
+grow-lines 8 475 700 20
+grow-a 8 475 350 10
+grow-b 358 475 350 10
+grow-c 8 485 700 10

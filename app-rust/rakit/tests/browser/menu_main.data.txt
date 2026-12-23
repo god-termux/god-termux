@@ -1,0 +1,26 @@
+page samples/menu/menu.html
+window 1280 807
+model game
+value screen "main"
+value started true
+value player "Player One"
+value version "Rakit UI 0.1.0"
+value volume 70
+value music 50
+value effects 80
+value fullscreen false
+value vsync true
+value brightness 50
+value subtitles true
+value vibration false
+value language "en"
+text menu.player Player
+text menu.play Play
+text menu.settings Settings
+text menu.quit Quit
+text menu.starting Starting a new game...
+text news.patch.title Patch 1.4
+text news.patch.text New boats, a photo mode and faster loading.
+text news.event.title Weekly event
+text news.event.text Win three harbor races to get the golden sail.
+text hint.select select

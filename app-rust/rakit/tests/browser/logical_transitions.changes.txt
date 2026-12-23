@@ -1,0 +1,8 @@
+add-class named on
+add-class pairs on
+add-class physical-name on
+add-class last on
+add-class corner on
+add-class edge on
+add-class still on
+add-class placed on
