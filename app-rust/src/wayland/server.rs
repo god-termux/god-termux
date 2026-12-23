@@ -6,6 +6,10 @@ use super::{
 };
 use smithay::{
     backend::{
+        allocator::{
+            dmabuf::{Dmabuf, DmabufMapping, DmabufMappingMode, DmabufSyncFlags, WeakDmabuf},
+            Buffer as _, Format, Fourcc, Modifier,
+        },
         input::{Axis, AxisSource, ButtonState, InputTime, KeyState},
         renderer::utils::{on_commit_buffer_handler, CommitCounter, RendererSurfaceState, RendererSurfaceStateUserData},
     },
@@ -43,6 +47,7 @@ use smithay::{
             get_parent, is_sync_subsurface, with_states, with_surface_tree_upward, CompositorClientState,
             CompositorHandler, CompositorState, SurfaceData, TraversalAction,
         },
+        dmabuf::{get_dmabuf, DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
         fractional_scale::{with_fractional_scale, FractionalScaleHandler, FractionalScaleManagerState},
         output::{OutputHandler, OutputManagerState},
         pointer_constraints::PointerConstraintsHandler,
@@ -171,6 +176,7 @@ struct State {
     compositor: CompositorState,
     shell: XdgShellState,
     shm: ShmState,
+    dmabuf: DmabufState,
     seats: SeatState<Self>,
     data_device: DataDeviceState,
     keyboard: KeyboardHandle<Self>,
@@ -261,7 +267,15 @@ fn run(
     FractionalScaleManagerState::new::<State>(&dh);
     XdgDecorationState::new::<State>(&dh);
 
+    // Пока выключено: Mesa без узла DRM сама выбирает wl_shm, а чтение процессором почти не быстрее.
+    let mut dmabuf = DmabufState::new();
+    if std::env::var_os("GOD_DMABUF").is_some_and(|v| !v.is_empty()) {
+        let formats = [Fourcc::Argb8888, Fourcc::Xrgb8888].map(|code| Format { code, modifier: Modifier::Linear });
+        dmabuf.create_global::<State>(&dh, formats);
+    }
+
     let mut state = State {
+        dmabuf,
         signal: events.get_signal(),
         started: Instant::now(),
         scale,
@@ -784,36 +798,83 @@ fn keep_frames() {
     }
 }
 
+/// Буферы видеокарты, уже видимые процессору. Программа рисует в них по кругу.
+static MAPPED: Mutex<Vec<(WeakDmabuf, DmabufMapping)>> = Mutex::new(Vec::new());
+
+/// Копирует видимую часть буфера видеокарты.
+fn copy_dmabuf(buffer: &Dmabuf, scale: f64, src: Rectangle<f64, Logical>) -> Option<Picture> {
+    let mut mapped = MAPPED.lock().unwrap_or_else(|e| e.into_inner());
+    mapped.retain(|(b, _)| !b.is_gone());
+    let weak = buffer.weak();
+    if !mapped.iter().any(|(b, _)| *b == weak) {
+        let mapping = buffer
+            .map_plane(0, DmabufMappingMode::READ)
+            .inspect_err(|e| log::warn!("Wayland: буфер видеокарты не читается: {e}"))
+            .ok()?;
+        mapped.push((weak.clone(), mapping));
+    }
+    let mapping = &mapped.iter().find(|(b, _)| *b == weak)?.1;
+    // Без синхронизации процессор увидел бы старые строки из своего кэша.
+    buffer.sync_plane(0, DmabufSyncFlags::START | DmabufSyncFlags::READ).ok()?;
+    let size = buffer.size();
+    let data = Pixels {
+        size: (size.w, size.h),
+        offset: 0,
+        stride: buffer.strides().next()? as i32,
+        opaque: buffer.format().code == Fourcc::Xrgb8888,
+    };
+    let picture = copy_pixels(mapping.ptr().cast(), mapping.length(), data, scale, src);
+    let _ = buffer.sync_plane(0, DmabufSyncFlags::END | DmabufSyncFlags::READ);
+    picture
+}
+
+struct Pixels {
+    size: (i32, i32),
+    offset: i32,
+    stride: i32,
+    opaque: bool,
+}
+
 /// Копирует видимую часть буфера в BGRA без умножения на прозрачность.
 fn copy(state: &RendererSurfaceState, src: Rectangle<f64, Logical>) -> Option<Picture> {
     let scale = f64::from(state.buffer_scale());
-    with_buffer_contents(state.buffer()?, |ptr, len, data| {
-        let pixels = |v: f64, max: i32| ((v * scale).round() as i32).clamp(0, max);
-        let (x0, y0) = (pixels(src.loc.x, data.width), pixels(src.loc.y, data.height));
-        let x1 = pixels(src.loc.x + src.size.w, data.width);
-        let y1 = pixels(src.loc.y + src.size.h, data.height);
-        let (w, h) = (usize::try_from(x1 - x0).ok()?, usize::try_from(y1 - y0).ok()?);
-        let (offset, stride) = (usize::try_from(data.offset).ok()?, usize::try_from(data.stride).ok()?);
-        let start = |row: usize| offset + (y0 as usize + row) * stride + x0 as usize * 4;
-        if w == 0 || h == 0 || start(h - 1) + w * 4 > len {
-            return None;
-        }
+    let buffer = state.buffer()?;
+    if let Ok(buffer) = get_dmabuf(buffer) {
+        return copy_dmabuf(buffer, scale, src);
+    }
+    with_buffer_contents(buffer, |ptr, len, data| {
         let opaque = data.format == wl_shm::Format::Xrgb8888;
-        let mut out = Vec::with_capacity(w * h * 4);
-        for row in 0..h {
-            // SAFETY: конец последней строки проверен выше, память держит `with_buffer_contents`.
-            let line = unsafe { std::slice::from_raw_parts(ptr.add(start(row)), w * 4) };
-            out.extend_from_slice(line);
-            let line = &mut out[row * w * 4..];
-            if opaque {
-                line.chunks_exact_mut(4).for_each(|px| px[3] = 255);
-            } else if line.chunks_exact(4).fold(255, |all, px| all & px[3]) != 255 {
-                line.chunks_exact_mut(4).for_each(straight_alpha);
-            }
-        }
-        Picture::from_bgra(w as u32, h as u32, out)
+        let data = Pixels { size: (data.width, data.height), offset: data.offset, stride: data.stride, opaque };
+        copy_pixels(ptr, len, data, scale, src)
     })
     .ok()?
+}
+
+fn copy_pixels(ptr: *const u8, len: usize, data: Pixels, scale: f64, src: Rectangle<f64, Logical>) -> Option<Picture> {
+    let (width, height) = data.size;
+    let pixels = |v: f64, max: i32| ((v * scale).round() as i32).clamp(0, max);
+    let (x0, y0) = (pixels(src.loc.x, width), pixels(src.loc.y, height));
+    let x1 = pixels(src.loc.x + src.size.w, width);
+    let y1 = pixels(src.loc.y + src.size.h, height);
+    let (w, h) = (usize::try_from(x1 - x0).ok()?, usize::try_from(y1 - y0).ok()?);
+    let (offset, stride) = (usize::try_from(data.offset).ok()?, usize::try_from(data.stride).ok()?);
+    let start = |row: usize| offset + (y0 as usize + row) * stride + x0 as usize * 4;
+    if w == 0 || h == 0 || start(h - 1) + w * 4 > len {
+        return None;
+    }
+    let mut out = Vec::with_capacity(w * h * 4);
+    for row in 0..h {
+        // SAFETY: конец последней строки проверен выше, память держит вызывающий.
+        let line = unsafe { std::slice::from_raw_parts(ptr.add(start(row)), w * 4) };
+        out.extend_from_slice(line);
+        let line = &mut out[row * w * 4..];
+        if data.opaque {
+            line.chunks_exact_mut(4).for_each(|px| px[3] = 255);
+        } else if line.chunks_exact(4).fold(255, |all, px| all & px[3]) != 255 {
+            line.chunks_exact_mut(4).for_each(straight_alpha);
+        }
+    }
+    Picture::from_bgra(w as u32, h as u32, out)
 }
 
 impl CompositorHandler for State {
@@ -961,6 +1022,16 @@ impl BufferHandler for State {
 impl ShmHandler for State {
     fn shm_state(&self) -> &ShmState {
         &self.shm
+    }
+}
+
+impl DmabufHandler for State {
+    fn dmabuf_state(&mut self) -> &mut DmabufState {
+        &mut self.dmabuf
+    }
+
+    fn dmabuf_imported(&mut self, _: &DmabufGlobal, _: Dmabuf, notifier: ImportNotifier) {
+        let _ = notifier.successful::<State>();
     }
 }
 
