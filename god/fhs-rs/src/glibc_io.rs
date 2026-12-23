@@ -3,6 +3,7 @@
 use crate::exec::posix_spawn;
 use crate::fast::{fhs_fast_active, fhs_sys5, fhs_tagged};
 use crate::fhsmap::fmap;
+use crate::proc;
 use crate::sys::*;
 use core::ffi::{c_char, c_int, c_long, c_uint, c_ulong, c_void};
 use core::ptr;
@@ -152,7 +153,7 @@ pub unsafe extern "C" fn open(mut p: *const c_char, fl: c_int, ap: ...) -> c_int
     let mut b = [0 as c_char; PATH_MAX];
     p = unsafe { fmap(p, b.as_mut_ptr()) };
     if fhs_fast_active() {
-        return unsafe {
+        let fd = unsafe {
             fhs_tagged(
                 SYS_openat,
                 AT_FDCWD as c_long,
@@ -162,8 +163,10 @@ pub unsafe extern "C" fn open(mut p: *const c_char, fl: c_int, ap: ...) -> c_int
                 0,
             ) as c_int
         };
+        return if fd < 0 { unsafe { proc::open(p, fl) } } else { fd };
     }
-    unsafe { r(p, fl, m) }
+    let fd = unsafe { r(p, fl, m) };
+    if fd < 0 { unsafe { proc::open(p, fl) } } else { fd }
 }
 
 #[unsafe(no_mangle)]
@@ -175,7 +178,7 @@ pub unsafe extern "C" fn open64(mut p: *const c_char, fl: c_int, ap: ...) -> c_i
     let mut b = [0 as c_char; PATH_MAX];
     p = unsafe { fmap(p, b.as_mut_ptr()) };
     if fhs_fast_active() {
-        return unsafe {
+        let fd = unsafe {
             fhs_tagged(
                 SYS_openat,
                 AT_FDCWD as c_long,
@@ -185,8 +188,10 @@ pub unsafe extern "C" fn open64(mut p: *const c_char, fl: c_int, ap: ...) -> c_i
                 0,
             ) as c_int
         };
+        return if fd < 0 { unsafe { proc::open(p, fl) } } else { fd };
     }
-    unsafe { r(p, fl, m) }
+    let fd = unsafe { r(p, fl, m) };
+    if fd < 0 { unsafe { proc::open(p, fl) } } else { fd }
 }
 
 #[unsafe(no_mangle)]
@@ -198,7 +203,7 @@ pub unsafe extern "C" fn openat(d: c_int, mut p: *const c_char, fl: c_int, ap: .
     let mut b = [0 as c_char; PATH_MAX];
     p = unsafe { fmap(p, b.as_mut_ptr()) };
     if fhs_fast_active() {
-        return unsafe {
+        let fd = unsafe {
             fhs_tagged(
                 SYS_openat,
                 d as c_long,
@@ -208,8 +213,10 @@ pub unsafe extern "C" fn openat(d: c_int, mut p: *const c_char, fl: c_int, ap: .
                 0,
             ) as c_int
         };
+        return if fd < 0 { unsafe { proc::open(p, fl) } } else { fd };
     }
-    unsafe { r(d, p, fl, m) }
+    let fd = unsafe { r(d, p, fl, m) };
+    if fd < 0 { unsafe { proc::open(p, fl) } } else { fd }
 }
 
 #[unsafe(no_mangle)]
@@ -221,7 +228,7 @@ pub unsafe extern "C" fn openat64(d: c_int, mut p: *const c_char, fl: c_int, ap:
     let mut b = [0 as c_char; PATH_MAX];
     p = unsafe { fmap(p, b.as_mut_ptr()) };
     if fhs_fast_active() {
-        return unsafe {
+        let fd = unsafe {
             fhs_tagged(
                 SYS_openat,
                 d as c_long,
@@ -231,8 +238,10 @@ pub unsafe extern "C" fn openat64(d: c_int, mut p: *const c_char, fl: c_int, ap:
                 0,
             ) as c_int
         };
+        return if fd < 0 { unsafe { proc::open(p, fl) } } else { fd };
     }
-    unsafe { r(d, p, fl, m) }
+    let fd = unsafe { r(d, p, fl, m) };
+    if fd < 0 { unsafe { proc::open(p, fl) } } else { fd }
 }
 
 #[unsafe(no_mangle)]
@@ -242,7 +251,14 @@ pub unsafe extern "C" fn fopen(mut p: *const c_char, m: *const c_char) -> *mut c
         unsafe { core::mem::transmute(load_sym(&R, c"fopen".as_ptr())) };
     let mut b = [0 as c_char; PATH_MAX];
     p = unsafe { fmap(p, b.as_mut_ptr()) };
-    unsafe { r(p, m) }
+    let stream = unsafe { r(p, m) };
+    if !stream.is_null() || unsafe { *m } != b'r' as c_char {
+        return stream;
+    }
+    match unsafe { proc::open(p, O_RDONLY) } {
+        -1 => stream,
+        fd => unsafe { fdopen(fd, c"r".as_ptr()) },
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -252,7 +268,14 @@ pub unsafe extern "C" fn fopen64(mut p: *const c_char, m: *const c_char) -> *mut
         unsafe { core::mem::transmute(load_sym(&R, c"fopen64".as_ptr())) };
     let mut b = [0 as c_char; PATH_MAX];
     p = unsafe { fmap(p, b.as_mut_ptr()) };
-    unsafe { r(p, m) }
+    let stream = unsafe { r(p, m) };
+    if !stream.is_null() || unsafe { *m } != b'r' as c_char {
+        return stream;
+    }
+    match unsafe { proc::open(p, O_RDONLY) } {
+        -1 => stream,
+        fd => unsafe { fdopen(fd, c"r".as_ptr()) },
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -414,11 +437,13 @@ pub unsafe extern "C" fn access(mut p: *const c_char, m: c_int) -> c_int {
     let mut b = [0 as c_char; PATH_MAX];
     p = unsafe { fmap(p, b.as_mut_ptr()) };
     if fhs_fast_active() {
-        return unsafe {
+        let rc = unsafe {
             fhs_tagged(SYS_faccessat, AT_FDCWD as c_long, p as c_long, m as c_long, 0, 0) as c_int
         };
+        return if rc != 0 && unsafe { proc::readable(p, m) } { 0 } else { rc };
     }
-    unsafe { r(p, m) }
+    let rc = unsafe { r(p, m) };
+    if rc != 0 && unsafe { proc::readable(p, m) } { 0 } else { rc }
 }
 
 #[unsafe(no_mangle)]
@@ -429,11 +454,13 @@ pub unsafe extern "C" fn faccessat(d: c_int, mut p: *const c_char, m: c_int, f: 
     let mut b = [0 as c_char; PATH_MAX];
     p = unsafe { fmap(p, b.as_mut_ptr()) };
     if fhs_fast_active() && f == 0 {
-        return unsafe {
+        let rc = unsafe {
             fhs_tagged(SYS_faccessat, d as c_long, p as c_long, m as c_long, 0, 0) as c_int
         };
+        return if rc != 0 && unsafe { proc::readable(p, m) } { 0 } else { rc };
     }
-    unsafe { r(d, p, m, f) }
+    let rc = unsafe { r(d, p, m, f) };
+    if rc != 0 && unsafe { proc::readable(p, m) } { 0 } else { rc }
 }
 
 unsafe fn fhs_selfexe(p: *const c_char, b: *mut c_char, n: usize) -> isize {
@@ -746,11 +773,13 @@ pub unsafe extern "C" fn __open_2(mut p: *const c_char, fl: c_int) -> c_int {
     let mut b = [0 as c_char; PATH_MAX];
     p = unsafe { fmap(p, b.as_mut_ptr()) };
     if fhs_fast_active() {
-        return unsafe {
+        let fd = unsafe {
             fhs_tagged(SYS_openat, AT_FDCWD as c_long, p as c_long, fl as c_long, 0, 0) as c_int
         };
+        return if fd < 0 { unsafe { proc::open(p, fl) } } else { fd };
     }
-    unsafe { r(p, fl, 0) }
+    let fd = unsafe { r(p, fl, 0) };
+    if fd < 0 { unsafe { proc::open(p, fl) } } else { fd }
 }
 
 #[unsafe(no_mangle)]
@@ -761,11 +790,13 @@ pub unsafe extern "C" fn __open64_2(mut p: *const c_char, fl: c_int) -> c_int {
     let mut b = [0 as c_char; PATH_MAX];
     p = unsafe { fmap(p, b.as_mut_ptr()) };
     if fhs_fast_active() {
-        return unsafe {
+        let fd = unsafe {
             fhs_tagged(SYS_openat, AT_FDCWD as c_long, p as c_long, fl as c_long, 0, 0) as c_int
         };
+        return if fd < 0 { unsafe { proc::open(p, fl) } } else { fd };
     }
-    unsafe { r(p, fl, 0) }
+    let fd = unsafe { r(p, fl, 0) };
+    if fd < 0 { unsafe { proc::open(p, fl) } } else { fd }
 }
 
 #[unsafe(no_mangle)]
@@ -776,11 +807,13 @@ pub unsafe extern "C" fn __openat_2(d: c_int, mut p: *const c_char, fl: c_int) -
     let mut b = [0 as c_char; PATH_MAX];
     p = unsafe { fmap(p, b.as_mut_ptr()) };
     if fhs_fast_active() {
-        return unsafe {
+        let fd = unsafe {
             fhs_tagged(SYS_openat, d as c_long, p as c_long, fl as c_long, 0, 0) as c_int
         };
+        return if fd < 0 { unsafe { proc::open(p, fl) } } else { fd };
     }
-    unsafe { r(d, p, fl, 0) }
+    let fd = unsafe { r(d, p, fl, 0) };
+    if fd < 0 { unsafe { proc::open(p, fl) } } else { fd }
 }
 
 #[unsafe(no_mangle)]
@@ -791,11 +824,13 @@ pub unsafe extern "C" fn __openat64_2(d: c_int, mut p: *const c_char, fl: c_int)
     let mut b = [0 as c_char; PATH_MAX];
     p = unsafe { fmap(p, b.as_mut_ptr()) };
     if fhs_fast_active() {
-        return unsafe {
+        let fd = unsafe {
             fhs_tagged(SYS_openat, d as c_long, p as c_long, fl as c_long, 0, 0) as c_int
         };
+        return if fd < 0 { unsafe { proc::open(p, fl) } } else { fd };
     }
-    unsafe { r(d, p, fl, 0) }
+    let fd = unsafe { r(d, p, fl, 0) };
+    if fd < 0 { unsafe { proc::open(p, fl) } } else { fd }
 }
 
 #[unsafe(no_mangle)]

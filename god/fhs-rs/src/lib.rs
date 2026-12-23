@@ -28,6 +28,9 @@ pub mod glibc_io;
 #[cfg(feature = "glibc")]
 #[path = "glibc_fs.rs"]
 pub mod glibc_fs;
+#[cfg(feature = "glibc")]
+#[path = "proc.rs"]
+pub mod proc;
 
 #[cfg(not(test))]
 #[panic_handler]

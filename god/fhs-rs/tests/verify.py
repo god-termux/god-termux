@@ -629,6 +629,28 @@ def test_files():
         print("  PASS: files, links, temporary names, glob, sockets")
 
 
+def test_proc():
+    print("=== Testing stand-ins for closed /proc files ===")
+    if not GCC.exists():
+        print("  SKIP: glibc gcc not installed")
+        return
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("LD_", "FHS_"))}
+    env["PATH"] = f"{GCC.parent}:{env['PATH']}"
+    with tempfile.TemporaryDirectory(prefix="rs-proc-", dir=CACHE_DIR) as tmp:
+        root = Path(tmp)
+        # The APK pads the prefix with slashes after relocation.
+        build_rust_shim(root / "dist", f"{root.parent}///////{root.name}")
+        for name in ("var/empty", "tmp"):
+            (root / "arch" / name).mkdir(parents=True)
+        exe = root / "proc"
+        subprocess.run([str(GCC), "-O1", "-w", "-fuse-ld=bfd", "-o", str(exe), str(HERE / "tests/proc.c")], check=True, env=env)
+        run = subprocess.run(
+            ["/system/bin/linker64", str(PREFIX / "bin/env"), f"LD_PRELOAD={root}/dist/libfhs-glibc.so", "FHS_ARCH=1", str(exe)],
+            env=env, cwd=root, capture_output=True, text=True, timeout=30)
+        assert run.returncode == 0 and run.stdout == "done\n", run
+        print("  PASS: stand-ins for /proc files that Android closes")
+
+
 if __name__ == "__main__":
     test_paths()
     test_supops()
@@ -638,4 +660,5 @@ if __name__ == "__main__":
     test_malformed_elf()
     test_nolink()
     test_files()
+    test_proc()
     print("\nALL RUST SHIM EMPIRICAL TESTS PASSED!")
