@@ -2,7 +2,7 @@
 //! картинки окон и отдаёт их интерфейсу, а от него получает размер и ввод.
 use super::{
     keys::{Key, Mods, Stroke},
-    Picture,
+    ExternalFrame, Picture,
 };
 use smithay::{
     backend::{
@@ -11,7 +11,7 @@ use smithay::{
             Buffer as _, Format, Fourcc, Modifier,
         },
         input::{Axis, AxisSource, ButtonState, InputTime, KeyState},
-        renderer::utils::{on_commit_buffer_handler, CommitCounter, RendererSurfaceState, RendererSurfaceStateUserData},
+        renderer::utils::{on_commit_buffer_handler, Buffer, CommitCounter, RendererSurfaceState, RendererSurfaceStateUserData},
     },
     desktop::{
         find_popup_root_surface, get_popup_toplevel_coords, PopupKind, PopupManager, Window, WindowSurfaceType,
@@ -67,7 +67,7 @@ use smithay::{
 use std::{
     collections::HashMap,
     fs, io,
-    os::unix::{fs::PermissionsExt, net::UnixListener},
+    os::{fd::AsRawFd, unix::{fs::PermissionsExt, net::UnixListener}},
     path::Path,
     sync::{Arc, Mutex},
     time::Instant,
@@ -177,6 +177,8 @@ struct State {
     shell: XdgShellState,
     shm: ShmState,
     dmabuf: DmabufState,
+    /// Сюда видеокарта возвращает прочитанные буферы.
+    back: Sender<Buffer>,
     seats: SeatState<Self>,
     data_device: DataDeviceState,
     keyboard: KeyboardHandle<Self>,
@@ -274,8 +276,11 @@ fn run(
         dmabuf.create_global::<State>(&dh, formats);
     }
 
+    let (back, returned) = channel::channel();
+
     let mut state = State {
         dmabuf,
+        back,
         signal: events.get_signal(),
         started: Instant::now(),
         scale,
@@ -315,6 +320,8 @@ fn run(
         unsafe { display.get_mut() }.dispatch_clients(state)?;
         Ok(PostAction::Continue)
     })?;
+    // Буфер возвращается программе, когда его удаляют в этом потоке.
+    handle.insert_source(returned, |_, _, _| ()).map_err(|e| e.error)?;
     handle
         .insert_source(commands, |event, _, state| match event {
             channel::Event::Msg(command) => state.command(command),
@@ -633,11 +640,11 @@ impl State {
         let Some(surface) = entry.window.toplevel().map(|t| t.wl_surface().clone()) else { return };
         let geometry = entry.window.geometry();
         let mut layers = Vec::new();
-        collect(&surface, Point::default() - geometry.loc, &mut layers);
+        collect(&surface, Point::default() - geometry.loc, &self.back, &mut layers);
         // Первым идёт верхнее меню, а рисовать его нужно последним.
         let menus: Vec<_> = PopupManager::popups_for_surface(&surface).collect();
         for (menu, at) in menus.into_iter().rev() {
-            collect(menu.wl_surface(), at - menu.geometry().loc, &mut layers);
+            collect(menu.wl_surface(), at - menu.geometry().loc, &self.back, &mut layers);
         }
         let size = (geometry.size.w as f32, geometry.size.h as f32);
         (self.emit)(Event::Frame(entry.id, size, layers));
@@ -730,7 +737,7 @@ fn set_fullscreen(toplevel: &ToplevelSurface, on: bool) {
 }
 
 /// Добавляет картинки поверхности и её частей, снизу вверх.
-fn collect(root: &WlSurface, at: Point<i32, Logical>, layers: &mut Vec<Layer>) {
+fn collect(root: &WlSurface, at: Point<i32, Logical>, back: &Sender<Buffer>, layers: &mut Vec<Layer>) {
     let view = |states: &SurfaceData| {
         let data = states.data_map.get::<RendererSurfaceStateUserData>()?;
         data.lock().unwrap().view()
@@ -744,7 +751,7 @@ fn collect(root: &WlSurface, at: Point<i32, Logical>, layers: &mut Vec<Layer>) {
         },
         |_, states, at| {
             let Some(view) = view(states) else { return };
-            let Some(picture) = snapshot(states) else { return };
+            let Some(picture) = snapshot(states, back) else { return };
             let at = *at + view.offset;
             layers.push(Layer {
                 x: at.x as f32,
@@ -758,7 +765,7 @@ fn collect(root: &WlSurface, at: Point<i32, Logical>, layers: &mut Vec<Layer>) {
     );
 }
 
-fn snapshot(states: &SurfaceData) -> Option<Arc<Picture>> {
+fn snapshot(states: &SurfaceData, back: &Sender<Buffer>) -> Option<Arc<Picture>> {
     let state = states.data_map.get::<RendererSurfaceStateUserData>()?.lock().unwrap();
     let (commit, src) = (state.current_commit(), state.view()?.src);
     states.data_map.insert_if_missing_threadsafe(Snapshot::default);
@@ -768,7 +775,7 @@ fn snapshot(states: &SurfaceData) -> Option<Arc<Picture>> {
             return Some(picture.clone());
         }
     }
-    let picture = Arc::new(copy(&state, src)?);
+    let picture = Arc::new(copy(&state, src, back)?);
     *last = Some((commit, src, picture.clone()));
     Some(picture)
 }
@@ -800,6 +807,67 @@ fn keep_frames() {
 
 /// Буферы видеокарты, уже видимые процессору. Программа рисует в них по кругу.
 static MAPPED: Mutex<Vec<(WeakDmabuf, DmabufMapping)>> = Mutex::new(Vec::new());
+/// Номера буферов для видеокарты: по ним она узнаёт уже знакомую память.
+static NUMBERED: Mutex<(u64, Vec<(WeakDmabuf, u64)>)> = Mutex::new((0, Vec::new()));
+
+/// Отдаёт кадр видеокарте без копирования. `None`, если она его не возьмёт.
+fn share_dmabuf(buffer: &Dmabuf, hold: Arc<Held>, scale: f64, src: Rectangle<f64, Logical>) -> Option<Picture> {
+    let size = buffer.size();
+    let (x, y, w, h) = visible((size.w, size.h), scale, src)?;
+    let (stride, offset) = (buffer.strides().next()?, buffer.offsets().next()?);
+    let fd = buffer.handles().next()?;
+    // Программа могла назвать любые размеры, поэтому сверяем их с настоящим буфером.
+    let need = u64::from(offset) + u64::from(stride) * u64::try_from(size.h).ok()?;
+    // SAFETY: дескриптор открыт, пока жив `buffer`.
+    let have = unsafe { libc::lseek(fd.as_raw_fd(), 0, libc::SEEK_END) };
+    if buffer.num_planes() != 1 || u64::from(stride) < size.w as u64 * 4 || u64::try_from(have).ok()? < need {
+        return None;
+    }
+    let number = {
+        let mut numbered = NUMBERED.lock().unwrap_or_else(|e| e.into_inner());
+        let (last, known) = &mut *numbered;
+        known.retain(|(b, _)| !b.is_gone());
+        let weak = buffer.weak();
+        match known.iter().find(|(b, _)| *b == weak) {
+            Some((_, n)) => *n,
+            None => {
+                *last += 1;
+                known.push((weak, *last));
+                *last
+            }
+        }
+    };
+    Picture::from_gpu(ExternalFrame {
+        buffer: number,
+        fd: fd.try_clone_to_owned().ok()?,
+        size: (size.w as u32, size.h as u32),
+        stride,
+        offset,
+        opaque: buffer.format().code == Fourcc::Xrgb8888,
+        crop: (x as u32, y as u32, w as u32, h as u32),
+        hold,
+    })
+}
+
+/// Буфер, который ещё читает видеокарта. Вернуть его программе может только поток композитора.
+struct Held(Option<Buffer>, Sender<Buffer>);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        if let Some(buffer) = self.0.take() {
+            let _ = self.1.send(buffer);
+        }
+    }
+}
+
+/// Видимая часть буфера в его точках: x, y, ширина, высота.
+fn visible((width, height): (i32, i32), scale: f64, src: Rectangle<f64, Logical>) -> Option<(usize, usize, usize, usize)> {
+    let pixels = |v: f64, max: i32| ((v * scale).round() as i32).clamp(0, max);
+    let (x0, y0) = (pixels(src.loc.x, width), pixels(src.loc.y, height));
+    let (x1, y1) = (pixels(src.loc.x + src.size.w, width), pixels(src.loc.y + src.size.h, height));
+    let (w, h) = (usize::try_from(x1 - x0).ok()?, usize::try_from(y1 - y0).ok()?);
+    (w > 0 && h > 0).then_some((x0 as usize, y0 as usize, w, h))
+}
 
 /// Копирует видимую часть буфера видеокарты.
 fn copy_dmabuf(buffer: &Dmabuf, scale: f64, src: Rectangle<f64, Logical>) -> Option<Picture> {
@@ -836,11 +904,12 @@ struct Pixels {
 }
 
 /// Копирует видимую часть буфера в BGRA без умножения на прозрачность.
-fn copy(state: &RendererSurfaceState, src: Rectangle<f64, Logical>) -> Option<Picture> {
+fn copy(state: &RendererSurfaceState, src: Rectangle<f64, Logical>, back: &Sender<Buffer>) -> Option<Picture> {
     let scale = f64::from(state.buffer_scale());
     let buffer = state.buffer()?;
-    if let Ok(buffer) = get_dmabuf(buffer) {
-        return copy_dmabuf(buffer, scale, src);
+    if let Ok(dmabuf) = get_dmabuf(buffer) {
+        let hold = Arc::new(Held(Some(buffer.clone()), back.clone()));
+        return share_dmabuf(dmabuf, hold, scale, src).or_else(|| copy_dmabuf(dmabuf, scale, src));
     }
     with_buffer_contents(buffer, |ptr, len, data| {
         let opaque = data.format == wl_shm::Format::Xrgb8888;
@@ -851,15 +920,10 @@ fn copy(state: &RendererSurfaceState, src: Rectangle<f64, Logical>) -> Option<Pi
 }
 
 fn copy_pixels(ptr: *const u8, len: usize, data: Pixels, scale: f64, src: Rectangle<f64, Logical>) -> Option<Picture> {
-    let (width, height) = data.size;
-    let pixels = |v: f64, max: i32| ((v * scale).round() as i32).clamp(0, max);
-    let (x0, y0) = (pixels(src.loc.x, width), pixels(src.loc.y, height));
-    let x1 = pixels(src.loc.x + src.size.w, width);
-    let y1 = pixels(src.loc.y + src.size.h, height);
-    let (w, h) = (usize::try_from(x1 - x0).ok()?, usize::try_from(y1 - y0).ok()?);
+    let (x0, y0, w, h) = visible(data.size, scale, src)?;
     let (offset, stride) = (usize::try_from(data.offset).ok()?, usize::try_from(data.stride).ok()?);
-    let start = |row: usize| offset + (y0 as usize + row) * stride + x0 as usize * 4;
-    if w == 0 || h == 0 || start(h - 1) + w * 4 > len {
+    let start = |row: usize| offset + (y0 + row) * stride + x0 * 4;
+    if start(h - 1) + w * 4 > len {
         return None;
     }
     let mut out = Vec::with_capacity(w * h * 4);

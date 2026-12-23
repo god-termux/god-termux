@@ -13,6 +13,7 @@ pub use view::{render, window_bar, Open, Panel};
 
 use crate::{lock, paths::paths, split::PaneManager, Core, Shared};
 use gpui::RenderImage;
+use gpui_wgpu::external::ExternalFrame;
 use image::{Frame, RgbaImage};
 use server::{Event, Layer};
 use smithay::reexports::calloop::channel::Sender;
@@ -46,6 +47,13 @@ impl Picture {
         // GPUI ждёт BGRA, хотя тип называется RGBA.
         let frame = Frame::new(RgbaImage::from_raw(w, h, data)?);
         Some(Self(Arc::new(RenderImage::new(vec![frame]))))
+    }
+}
+
+impl Picture {
+    /// Пока приложение рисует только картинки из обычной памяти.
+    fn from_gpu(_: ExternalFrame) -> Option<Self> {
+        None
     }
 }
 

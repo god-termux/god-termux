@@ -1,4 +1,6 @@
 mod cosmic_text_system;
+#[cfg(target_os = "android")]
+pub mod external;
 mod wgpu_atlas;
 mod wgpu_context;
 mod wgpu_renderer;
