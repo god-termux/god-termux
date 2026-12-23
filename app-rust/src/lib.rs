@@ -1979,6 +1979,7 @@ fn android_main(app: android_activity::AndroidApp) {
     let standalone = home.as_ref().is_some_and(|p| !p.ends_with("dev.godtermux.rust/files"))
         || app.asset_manager().open(c"termux/manifest.json").is_some();
     paths::init(standalone, home.as_deref());
+    let _ = gpui_wgpu::CONFIG.set(std::path::Path::new(&paths::paths().config).join("gpui-gfx.conf"));
     let home = home.unwrap_or_else(|| "/data/data/dev.godtermux.rust/files".into());
     let config = TermuxConfig::load();
     let blink_ms = config.cursor_blink_ms;

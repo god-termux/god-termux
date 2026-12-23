@@ -5,7 +5,19 @@ use std::sync::OnceLock;
 
 type Rect = Bounds<ScaledPixels>;
 
+#[cfg(test)]
+thread_local! {
+    /// Draw everything the plain way, for comparison.
+    pub static NAIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// How the last frame was drawn.
+    pub static LAST: std::cell::Cell<&'static str> = const { std::cell::Cell::new("") };
+}
+
 pub(super) fn enabled() -> bool {
+    #[cfg(test)]
+    if NAIVE.get() {
+        return false;
+    }
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| gfx_conf("retained").as_deref() != Some("0"))
 }
@@ -341,6 +353,8 @@ pub(super) struct Cache {
     pub icons: Option<Vec<Icon>>,
     pub previous: Option<Snapshot>,
     pub layer: Option<(wgpu::TextureView, wgpu::BindGroup)>,
+    /// Consecutive frames that changed only a part of the screen.
+    pub calm_frames: u8,
 }
 
 #[derive(Clone, Copy, Debug)]

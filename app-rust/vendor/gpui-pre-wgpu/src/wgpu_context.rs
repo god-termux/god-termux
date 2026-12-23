@@ -58,6 +58,12 @@ impl DeviceErrorState {
         self.lost.load(Ordering::Relaxed)
     }
 
+    /// Marks the device as lost, to check the recovery.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn lose(&self) {
+        self.lost.store(true, Ordering::Relaxed);
+    }
+
     fn record(&self, error: String) {
         let mut last_error = self.last_error.lock();
         last_error.0 = last_error.0.wrapping_add(1);

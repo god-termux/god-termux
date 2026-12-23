@@ -1204,7 +1204,8 @@ fn check_is_known_emoji_font(postscript_name: &str) -> bool {
     postscript_name == "NotoColorEmoji"
 }
 
-#[cfg(test)]
+// These need the fonts from the Zed repository, which the published crate leaves out.
+#[cfg(all(test, not(target_os = "android")))]
 mod tests {
     use super::*;
 

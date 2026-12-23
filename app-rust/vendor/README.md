@@ -4,8 +4,16 @@
 
 | Каталог | Откуда | Что изменено |
 |---|---|---|
-| `gpui-mobile/` | [itsbalamurali/gpui-mobile](https://github.com/itsbalamurali/gpui-mobile), коммит `391d8b5bf9803020cf6eba09c5d0758d21fd17f5`; взяты `src/`, `Cargo.toml`, README и лицензии | замеры для профайлера (`PROBE`), публичные реэкспорты |
-| `gpui-pre-wgpu/` | crates.io, `gpui-pre-wgpu` 0.3.12 | производительность на Mali-G57: `shaders.wgsl`, `wgpu_renderer.rs`, `retained.rs` и связанные файлы; кадры программ прямо из буферов видеокарты: `external.rs` |
+| `gpui-mobile/` | [itsbalamurali/gpui-mobile](https://github.com/itsbalamurali/gpui-mobile), коммит `391d8b5bf9803020cf6eba09c5d0758d21fd17f5`; взяты `src/`, `Cargo.toml`, README и лицензии | замеры для профайлера (`PROBE`), публичные реэкспорты; восстановление после потери видеокарты и повтор непоказанного кадра (`android/window.rs`) |
+| `gpui-pre-wgpu/` | crates.io, `gpui-pre-wgpu` 0.3.12 | производительность на Mali-G57: `shaders.wgsl`, `wgpu_renderer.rs`, `retained.rs` и связанные файлы; кадры программ прямо из буферов видеокарты: `external.rs`; прозрачность подчёркиваний и рамок без фона в `shaders.wgsl`; сравнение быстрых путей с простым: `check.rs` |
 
 Обе библиотеки распространяются по Apache-2.0 (текст лицензии лежит в каждом каталоге). При обновлении перенесите правки
 поверх новой версии; отличия от нынешней основы видны по истории Git и по удалённым `*.patch` в ней.
+
+Тесты рендера (рисуют на видеокарте телефона, окна не открывают):
+
+```sh
+cargo test --release --offline --locked -p gpui-pre-wgpu --lib -- --test-threads=1
+```
+
+Строка `lose=N` в `~/.termux/gpui-gfx.conf` один раз отключает видеокарту на кадре N: так проверяется восстановление.

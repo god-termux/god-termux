@@ -19,6 +19,9 @@ use std::sync::Arc;
 
 #[path = "retained.rs"]
 mod retained;
+#[cfg(test)]
+#[path = "check.rs"]
+mod check;
 
 const MAX_INSTANCE_BUFFER_SIZE: u64 = 256 * 1024 * 1024;
 
@@ -330,7 +333,10 @@ enum RendererState {
     Released,
 }
 
-/// Диагностика: необязательные переопределения из файла `~/.termux/gpui-gfx.conf` (строки `ключ=значение`).
+/// Файл с настройками рендера. Приложение указывает его до создания окна.
+pub static CONFIG: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Диагностика: необязательные переопределения из файла [`CONFIG`] (строки `ключ=значение`).
 fn gfx_conf(key: &str) -> Option<String> {
     // Headless tests can supply isolated settings without changing the app config.
     #[cfg(feature = "bench-support")]
@@ -338,7 +344,7 @@ fn gfx_conf(key: &str) -> Option<String> {
     #[cfg(not(feature = "bench-support"))]
     let settings: Option<String> = None;
     let text = settings.or_else(|| {
-        std::fs::read_to_string("/data/data/com.termux/files/home/.termux/gpui-gfx.conf").ok()
+        std::fs::read_to_string(CONFIG.get()?).ok()
     })?;
     text.lines()
         .filter_map(|l| l.split_once('='))
@@ -1823,11 +1829,26 @@ impl WgpuRendererCore {
             .as_ref()
             .map_or(Damage::Full, |s| s.damage(previous.as_ref()));
         self.resources.cache.previous = snapshot;
+        let mut layer = self.resources.cache.layer.take();
+        let calm = !matches!(damage, Damage::Full);
+        let calm_frames = &mut self.resources.cache.calm_frames;
+        *calm_frames = if calm { calm_frames.saturating_add(1) } else { 0 };
         // Don't pay for a second pass on large updates or on the first frame
         // unless there is an overlay. A swapchain image is never assumed valid.
+        // A new layer costs a full redraw plus a copy, so wait for a second calm
+        // frame: when large and small updates alternate it would never pay off.
         let retain = self.resources.cache.previous.is_some()
-            && (!overlay.is_empty() || !matches!(damage, Damage::Full));
-        let mut layer = self.resources.cache.layer.take();
+            && (!overlay.is_empty() || calm && (layer.is_some() || *calm_frames >= 2));
+        #[cfg(test)]
+        if !retained::NAIVE.get() {
+            retained::LAST.set(match (retain, layer.is_some(), &damage) {
+                (false, ..) => "direct",
+                (_, false, _) => "new layer",
+                (_, _, Damage::Full) => "whole layer",
+                (_, _, Damage::Unchanged) => "same layer",
+                _ => "part of layer",
+            });
+        }
         if retain {
             let resized = previous.as_ref().is_none_or(|s| s.size != size);
             let refresh = layer.is_none() || resized || matches!(damage, Damage::Full);
@@ -2756,6 +2777,19 @@ impl WgpuRenderer {
         self.device_errors.device_lost()
     }
 
+    /// Проверка восстановления: строка `lose=N` в [`CONFIG`] один раз «ломает» видеокарту на кадре N.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn lose_device_if_asked(&self) {
+        use std::sync::{OnceLock, atomic::{AtomicU32, Ordering}};
+        static AT: OnceLock<Option<u32>> = OnceLock::new();
+        static FRAME: AtomicU32 = AtomicU32::new(0);
+        let Some(at) = *AT.get_or_init(|| gfx_conf("lose")?.parse().ok()) else { return };
+        if FRAME.fetch_add(1, Ordering::Relaxed) == at && let Some(core) = self.core() {
+            core.resources.device.destroy();
+            self.device_errors.lose();
+        }
+    }
+
     /// Returns true if a redraw is needed because GPU state was cleared.
     /// Calling this method clears the flag.
     pub fn needs_redraw(&mut self) -> bool {
@@ -3121,6 +3155,10 @@ enum QuadKind {
 }
 
 fn quad_kind(q: &gpui::Quad) -> QuadKind {
+    #[cfg(test)]
+    if retained::NAIVE.get() {
+        return QuadKind::General;
+    }
     use std::sync::OnceLock;
     static UNIFORM: OnceLock<bool> = OnceLock::new();
     let r = &q.corner_radii;
@@ -3249,10 +3287,10 @@ mod tests {
         PolychromeSprite, Quad, Shadow, Size, SubpixelSprite, Underline, linear_color_stop,
         linear_gradient,
     };
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     use gpui::{DevicePixels, PlatformHeadlessRenderer, Scene};
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn device_size(width: i32, height: i32) -> Size<DevicePixels> {
         Size {
             width: DevicePixels(width),
@@ -3260,7 +3298,7 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn solid_quad(x: f32, y: f32, width: f32, height: f32, color: Hsla) -> Quad {
         let bounds = Bounds {
             origin: Point {
@@ -3286,7 +3324,7 @@ mod tests {
 
     /// Channels are compared with a small tolerance so the assertions hold across
     /// drivers without pinning exact rasterizer output.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn assert_pixel(image: &image::RgbaImage, x: u32, y: u32, expected: [u8; 4]) {
         let actual = image.get_pixel(x, y).0;
         assert!(
@@ -3298,14 +3336,14 @@ mod tests {
         );
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     const RED: [u8; 4] = [255, 0, 0, 255];
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     const BLUE: [u8; 4] = [0, 0, 255, 255];
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     const BLACK: [u8; 4] = [0, 0, 0, 255];
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
     fn headless_renderer_draws_quads_with_distinct_colors() -> anyhow::Result<()> {
         let mut renderer = WgpuHeadlessRenderer::new()?;
@@ -3323,7 +3361,7 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
     fn headless_renderer_captures_each_requested_size() -> anyhow::Result<()> {
         let mut renderer = WgpuHeadlessRenderer::new()?;
@@ -3349,7 +3387,7 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
     fn headless_renderer_reuses_target_for_same_size() -> anyhow::Result<()> {
         let mut renderer = WgpuHeadlessRenderer::new()?;
@@ -3372,7 +3410,7 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
     fn headless_renderer_rejects_invalid_sizes() -> anyhow::Result<()> {
         let mut renderer = WgpuHeadlessRenderer::new()?;
@@ -3405,25 +3443,25 @@ mod tests {
     #[test]
     fn webgl_shader_is_valid_wgsl_without_storage_buffers() {
         assert!(!WEBGL_SHADERS.contains("var<storage"));
-        validate_wgsl(WEBGL_SHADERS, naga::valid::Capabilities::empty());
+        validate_wgsl(WEBGL_SHADERS, wgpu::naga::valid::Capabilities::empty());
     }
 
     #[test]
     fn storage_buffer_shader_is_valid_wgsl() {
-        validate_wgsl(STORAGE_BUFFER_SHADERS, naga::valid::Capabilities::empty());
+        validate_wgsl(STORAGE_BUFFER_SHADERS, wgpu::naga::valid::Capabilities::empty());
     }
 
     #[test]
     fn subpixel_shader_is_valid_wgsl() {
         validate_wgsl(
             SUBPIXEL_SHADERS,
-            naga::valid::Capabilities::DUAL_SOURCE_BLENDING,
+            wgpu::naga::valid::Capabilities::DUAL_SOURCE_BLENDING,
         );
     }
 
-    fn validate_wgsl(source: &str, capabilities: naga::valid::Capabilities) {
-        let module = naga::front::wgsl::parse_str(source).expect("shader should parse");
-        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), capabilities)
+    fn validate_wgsl(source: &str, capabilities: wgpu::naga::valid::Capabilities) {
+        let module = wgpu::naga::front::wgsl::parse_str(source).expect("shader should parse");
+        wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), capabilities)
             .validate(&module)
             .expect("shader should validate");
     }

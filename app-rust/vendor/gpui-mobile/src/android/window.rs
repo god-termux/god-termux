@@ -389,6 +389,8 @@ pub struct AndroidWindow {
     /// present an empty image (a black screen). One `force_render` frame
     /// repopulates it.
     force_render_once: Arc<std::sync::atomic::AtomicBool>,
+    /// Frames in a row that did not reach the screen. See [`Self::retry_frame`].
+    missed_frames: std::sync::atomic::AtomicU32,
 }
 
 // SAFETY: `WindowState` is protected by a `Mutex`.
@@ -469,6 +471,7 @@ impl AndroidWindow {
             id,
             active: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             force_render_once: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            missed_frames: Default::default(),
         }))
     }
 
@@ -504,6 +507,7 @@ impl AndroidWindow {
             id: ((width as u64) << 32) | (height as u64),
             active: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             force_render_once: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            missed_frames: Default::default(),
         })
     }
 
@@ -524,7 +528,11 @@ impl AndroidWindow {
         // replace its surface.  This preserves the atlas and all cached
         // AtlasTextureIds so GPUI's scene cache remains valid.
         let incoming_addr = native_window.ptr().as_ptr() as usize;
-        if state.renderer.is_some() && state.surface_window_addr == incoming_addr {
+        let device_lost = state.renderer.as_ref().is_some_and(|r| r.device_lost());
+        if state.renderer.is_some() && (device_lost || state.surface_window_addr == incoming_addr) {
+            // A lost device cannot give the new window a surface either, so it takes
+            // this path whatever the window is.
+            //
             // Same live `ANativeWindow` as the surface we already hold. Two things
             // rule out the paths used elsewhere in this function:
             //
@@ -548,13 +556,19 @@ impl AndroidWindow {
             let raw = Self::raw_window(&native_window);
             let renderer = state.renderer.as_mut().unwrap();
             renderer.destroy();
-            renderer
-                .recover(&raw)
-                .context("failed to rebuild the wgpu surface on the same native window")?;
-            renderer.update_drawable_size(gpui::size(
-                gpui::DevicePixels(width),
-                gpui::DevicePixels(height),
-            ));
+            match renderer.recover(&raw) {
+                Ok(()) => renderer.update_drawable_size(gpui::size(
+                    gpui::DevicePixels(width),
+                    gpui::DevicePixels(height),
+                )),
+                // The GPU may need more time: `draw` tries again.
+                Err(error) if device_lost => log::error!("GPU is not back yet: {error:#}"),
+                Err(error) => {
+                    return Err(error)
+                        .context("failed to rebuild the wgpu surface on the same native window")
+                }
+            }
+            state.surface_window_addr = incoming_addr;
         } else if state.renderer.is_some() {
             let raw = Self::raw_window(&native_window);
             let config = WgpuSurfaceConfig {
@@ -803,21 +817,58 @@ impl AndroidWindow {
         // during that time prevents all other state accessors (bounds,
         // scale_factor, etc.) from running, leading to deadlock when
         // GPUI's layout or the event loop needs state during a render.
-        let mut renderer = {
+        let (mut renderer, native_window) = {
             let mut state = self.state.lock();
             match state.renderer.take() {
-                Some(r) => r,
+                Some(r) => (r, state.native_window.clone()),
                 None => return,
             }
         };
 
-        let t_draw = std::time::Instant::now();
-        renderer.draw(scene);
-        crate::probe("gpu.draw+present", t_draw.elapsed());
+        renderer.lose_device_if_asked();
+        let device_lost = renderer.device_lost();
+        let shown = if device_lost {
+            // The tiles of this scene are gone with the device, so the recovered
+            // renderer waits for a scene painted anew. Without a window there is
+            // nothing to recover on: `init_window` does it.
+            if let Some(window) = &native_window {
+                match renderer.recover(&Self::raw_window(window)) {
+                    Ok(()) => log::warn!("AndroidWindow::draw — GPU recovered"),
+                    Err(error) => log::error!("GPU is not back yet: {error:#}"),
+                }
+            }
+            false
+        } else {
+            let t_draw = std::time::Instant::now();
+            let shown = renderer.draw(scene);
+            crate::probe("gpu.draw+present", t_draw.elapsed());
+            shown
+        };
+        let shown = shown && !renderer.needs_redraw();
 
         // Put the renderer back.
-        let mut state = self.state.lock();
-        state.renderer = Some(renderer);
+        self.state.lock().renderer = Some(renderer);
+
+        if shown {
+            self.missed_frames.store(0, std::sync::atomic::Ordering::Relaxed);
+        } else if native_window.is_some() {
+            self.retry_frame(device_lost);
+        }
+    }
+
+    /// Asks for the frame again after it did not reach the screen.
+    ///
+    /// GPUI considers it done and would leave the old picture until something else
+    /// changes. Gives up after a while, not to repaint forever for a surface that
+    /// accepts nothing; the next change on the screen tries once more.
+    fn retry_frame(&self, device_lost: bool) {
+        const LIMIT: u32 = 60;
+        // Every recovery attempt blocks this thread for a third of a second.
+        let cost = if device_lost { LIMIT / 5 } else { 1 };
+        if self.missed_frames.fetch_add(cost, std::sync::atomic::Ordering::Relaxed) < LIMIT {
+            self.force_render_once.store(true, std::sync::atomic::Ordering::Release);
+            super::frame_source::resume();
+        }
     }
 
     /// Invoke the `request_frame_callback` if one is registered.

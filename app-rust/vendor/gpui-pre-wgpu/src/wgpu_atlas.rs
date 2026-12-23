@@ -192,14 +192,17 @@ impl AtlasBackend for WgpuAtlasTextures {
             return;
         };
 
+        // Its place may go to another image before the next flush.
+        #[cfg(target_os = "android")]
+        self.pending_external
+            .retain(|(pending, _)| (pending.texture_id, pending.tile_id) != (tile.texture_id, tile.tile_id));
+
         if let Some(mut texture) = texture_slot.take() {
             texture.allocator.deallocate(tile.tile_id.into());
             texture.decrement_ref_count();
             if texture.is_unreferenced() {
                 self.pending_uploads
                     .retain(|upload| upload.id != texture.id);
-                #[cfg(target_os = "android")]
-                self.pending_external.retain(|(tile, _)| tile.texture_id != texture.id);
                 self.storage[id.kind]
                     .free_list
                     .push(texture.id.index as usize);
@@ -631,6 +634,44 @@ mod tests {
 
         assert_eq!(second_tile.texture_id, first_tile.texture_id);
         assert_ne!(second_generation, first_generation);
+        Ok(())
+    }
+
+    #[cfg(target_os = "android")]
+    #[test]
+    fn removed_external_frame_never_covers_another_image() -> anyhow::Result<()> {
+        use crate::external::{ExternalFrame, forget, show};
+        let (device, queue) = test_device_and_queue()?;
+        let atlas = WgpuAtlas::new(device, queue, wgpu::TextureFormat::Bgra8Unorm);
+        let key = |id| AtlasKey::Image(RenderImageParams { image_id: ImageId(id), frame_index: 0 });
+        for (id, side) in [(901, 64), (902, 400)] {
+            show(
+                ImageId(id),
+                ExternalFrame {
+                    buffer: id as u64,
+                    fd: std::fs::File::open("/dev/null")?.into(),
+                    size: (400, 400),
+                    stride: 1600,
+                    offset: 0,
+                    opaque: true,
+                    crop: (0, 0, side, side),
+                    hold: Arc::new(()),
+                    gone: Arc::new(|| false),
+                },
+            );
+        }
+        let old = atlas.get_or_insert_with(key(901), &mut || Ok(None))?.expect("tile");
+        atlas.get_or_insert_with(key(902), &mut || Ok(None))?.expect("tile");
+        atlas.remove(&key(901));
+        let size = Size { width: DevicePixels(64), height: DevicePixels(64) };
+        let new = atlas
+            .get_or_insert_with(key(903), &mut || Ok(Some((size, Cow::Owned(vec![1; 64 * 64 * 4])))))?
+            .expect("tile");
+        assert_eq!((new.texture_id, new.bounds), (old.texture_id, old.bounds));
+        let waiting = atlas.0.lock().backend.pending_external.len();
+        forget(ImageId(901));
+        forget(ImageId(902));
+        assert_eq!(waiting, 1, "only the frame that is still shown");
         Ok(())
     }
 

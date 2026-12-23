@@ -313,8 +313,21 @@ fn oklab_to_linear_srgb(color: vec4<f32>) -> vec4<f32> {
 
 fn over(below: vec4<f32>, above: vec4<f32>) -> vec4<f32> {
     let alpha = above.a + below.a * (1.0 - above.a);
+    if (alpha <= 0.0) {
+        return vec4<f32>(0.0);
+    }
     let color = (above.rgb * above.a + below.rgb * below.a * (1.0 - above.a)) / alpha;
     return vec4<f32>(color, alpha);
+}
+
+// Interpolates straight-alpha colors. The color of a transparent side must not
+// leak in, or an outline without a fill gets a dark fringe.
+fn mix_colors(from_color: vec4<f32>, to_color: vec4<f32>, amount: f32) -> vec4<f32> {
+    let alpha = mix(from_color.a, to_color.a, amount);
+    if (alpha <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+    return vec4<f32>(mix(from_color.rgb * from_color.a, to_color.rgb * to_color.a, amount) / alpha, alpha);
 }
 
 // A standard gaussian function, used for weighting samples
@@ -678,7 +691,7 @@ fn fs_quad_uniform(input: UniformQuadVarying) -> @location(0) vec4<f32> {
     // Beyond the straight inner edge the original shader saturates
     // coverage even for a thick border with a small corner radius.
     let inner = select(-(outer + b), -1.0, curved && straight + b > 0.0);
-    let color = mix(input.fill, input.edge, saturate(0.5 - inner));
+    let color = mix_colors(input.fill, input.edge, saturate(0.5 - inner));
     return blend_color(color, saturate(0.5 - outer));
 }
 
@@ -1033,7 +1046,7 @@ fn fs_quad(input: QuadVarying) -> @location(0) vec4<f32> {
         // Blend the border on top of the background and then linearly interpolate
         // between the two as we slide inside the background.
         let blended_border = over(background_color, border_color);
-        color = mix(background_color, blended_border,
+        color = mix_colors(background_color, blended_border,
                     saturate(antialias_threshold - inner_sdf));
     }
 
@@ -1346,7 +1359,7 @@ fn fs_underline(input: UnderlineVarying) -> @location(0) vec4<f32> {
     let underline = load_underline(input.underline_id);
     if (underline.wavy == 0u)
     {
-        return blend_color(input.color, input.color.a);
+        return blend_color(input.color, 1.0);
     }
 
     let half_thickness = underline.thickness * 0.5;
@@ -1362,7 +1375,7 @@ fn fs_underline(input: UnderlineVarying) -> @location(0) vec4<f32> {
     let distance_from_top_border = distance_in_pixels - half_thickness;
     let distance_from_bottom_border = distance_in_pixels + half_thickness;
     let alpha = saturate(0.5 - max(-distance_from_bottom_border, distance_from_top_border));
-    return blend_color(input.color, alpha * input.color.a);
+    return blend_color(input.color, alpha);
 }
 
 // --- monochrome sprites --- //
