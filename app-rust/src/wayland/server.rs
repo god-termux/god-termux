@@ -269,9 +269,9 @@ fn run(
     FractionalScaleManagerState::new::<State>(&dh);
     XdgDecorationState::new::<State>(&dh);
 
-    // Пока выключено: Mesa без узла DRM сама выбирает wl_shm, а чтение процессором почти не быстрее.
+    // Буферы отдаёт `libvulkan-god.so`. `GOD_DMABUF=0` оставляет программам только обычную память.
     let mut dmabuf = DmabufState::new();
-    if std::env::var_os("GOD_DMABUF").is_some_and(|v| !v.is_empty()) {
+    if std::env::var_os("GOD_DMABUF").is_none_or(|v| v != "0") {
         let formats = [Fourcc::Argb8888, Fourcc::Xrgb8888].map(|code| Format { code, modifier: Modifier::Linear });
         dmabuf.create_global::<State>(&dh, formats);
     }
@@ -846,6 +846,10 @@ fn share_dmabuf(buffer: &Dmabuf, hold: Arc<Held>, scale: f64, src: Rectangle<f64
         opaque: buffer.format().code == Fourcc::Xrgb8888,
         crop: (x as u32, y as u32, w as u32, h as u32),
         hold,
+        gone: {
+            let weak = buffer.weak();
+            Arc::new(move || weak.is_gone())
+        },
     })
 }
 

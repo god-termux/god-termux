@@ -68,9 +68,20 @@ pub struct ExternalFrame {
     pub crop: (u32, u32, u32, u32),
     /// Освобождается, когда видеокарта дочитала буфер.
     pub hold: Hold,
+    /// Программа удалила буфер, и память под него больше не нужна.
+    pub gone: Gone,
 }
 
 type Hold = Arc<dyn Any + Send + Sync>;
+type Gone = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// Буфер, уже знакомый видеокарте.
+struct Known {
+    number: u64,
+    group: wgpu::BindGroup,
+    part: wgpu::Buffer,
+    gone: Gone,
+}
 
 /// Размер `Part` в байтах.
 const PART: usize = 32;
@@ -93,12 +104,17 @@ struct Part { origin: vec2<f32>, target_origin: vec2<f32>, opaque: f32 }
 #[derive(Default)]
 pub struct Importer {
     pipeline: Option<(wgpu::TextureFormat, wgpu::RenderPipeline)>,
-    buffers: Vec<(u64, wgpu::BindGroup, wgpu::Buffer)>,
+    buffers: Vec<Known>,
     /// Кадры, которые видеокарта ещё читает.
     reading: Option<Sender<(wgpu::SubmissionIndex, Hold)>>,
 }
 
 impl Importer {
+    /// Отпускает память буферов, которых у программ уже нет.
+    pub fn forget_gone(&mut self) {
+        self.buffers.retain(|known| !(known.gone)());
+    }
+
     /// Рисует кадр в `target`, начиная с точки `at`. Работа уходит в очередь сразу.
     pub fn draw(
         &mut self,
@@ -115,7 +131,7 @@ impl Importer {
         }
         let Some((_, pipeline)) = &self.pipeline else { unreachable!() };
         // Последний использованный стоит в конце, лишним становится самый старый.
-        let known = match self.buffers.iter().position(|(id, ..)| *id == frame.buffer) {
+        let known = match self.buffers.iter().position(|known| known.number == frame.buffer) {
             Some(i) => self.buffers.remove(i),
             None => {
                 let view = import(device, frame)?.create_view(&Default::default());
@@ -133,14 +149,14 @@ impl Importer {
                         wgpu::BindGroupEntry { binding: 1, resource: part.as_entire_binding() },
                     ],
                 });
-                (frame.buffer, group, part)
+                Known { number: frame.buffer, group, part, gone: frame.gone.clone() }
             }
         };
         if self.buffers.len() >= REMEMBERED {
             self.buffers.remove(0);
         }
         self.buffers.push(known);
-        let (_, group, part) = &self.buffers[self.buffers.len() - 1];
+        let Known { group, part, .. } = &self.buffers[self.buffers.len() - 1];
 
         let (x, y, w, h) = frame.crop;
         let opaque = f32::from(u8::from(frame.opaque));

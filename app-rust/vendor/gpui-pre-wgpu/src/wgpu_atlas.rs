@@ -329,6 +329,7 @@ impl WgpuAtlasTextures {
     /// Перекладывает чужие кадры на видеокарте. Остаётся одна такая работа на каждый новый кадр.
     #[cfg(target_os = "android")]
     fn flush_external(&mut self) {
+        self.importer.forget_gone();
         for (tile, frame) in self.pending_external.drain(..) {
             let Some(texture) = self.storage.get(tile.texture_id) else {
                 continue;
