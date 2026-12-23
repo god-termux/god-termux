@@ -36,6 +36,13 @@ struct WgpuAtlasTextures {
     color_texture_format: wgpu::TextureFormat,
     storage: WgpuAtlasStorage,
     pending_uploads: Vec<PendingUpload>,
+    /// Кадр в чужой видеопамяти для картинки, которую сейчас добавляют.
+    #[cfg(target_os = "android")]
+    external: Option<Arc<crate::external::ExternalFrame>>,
+    #[cfg(target_os = "android")]
+    pending_external: Vec<(AtlasTile, Arc<crate::external::ExternalFrame>)>,
+    #[cfg(target_os = "android")]
+    importer: crate::external::Importer,
     next_texture_generation: u64,
     content_epoch: u64,
 }
@@ -60,6 +67,12 @@ impl WgpuAtlas {
             color_texture_format,
             storage: WgpuAtlasStorage::default(),
             pending_uploads: Vec::new(),
+            #[cfg(target_os = "android")]
+            external: None,
+            #[cfg(target_os = "android")]
+            pending_external: Vec::new(),
+            #[cfg(target_os = "android")]
+            importer: Default::default(),
             next_texture_generation: 0,
             content_epoch: 0,
         })))
@@ -102,6 +115,8 @@ impl WgpuAtlas {
             textures.content_epoch = textures.content_epoch.wrapping_add(1);
             textures.storage = WgpuAtlasStorage::default();
             textures.pending_uploads.clear();
+            #[cfg(target_os = "android")]
+            textures.pending_external.clear();
         });
     }
 
@@ -115,6 +130,11 @@ impl WgpuAtlas {
             textures.color_texture_format = context.color_texture_format();
             textures.storage = WgpuAtlasStorage::default();
             textures.pending_uploads.clear();
+            #[cfg(target_os = "android")]
+            {
+                textures.pending_external.clear();
+                textures.importer = Default::default();
+            }
         });
     }
 }
@@ -125,7 +145,21 @@ impl PlatformAtlas for WgpuAtlas {
         key: AtlasKey,
         build: &mut dyn FnMut() -> Result<Option<(Size<DevicePixels>, Cow<'a, [u8]>)>>,
     ) -> Result<Option<AtlasTile>> {
-        self.0.lock().get_or_insert_with(key, build)
+        let mut lock = self.0.lock();
+        #[cfg(target_os = "android")]
+        if let AtlasKey::Image(params) = &key
+            && let Some(frame) = crate::external::find(params.image_id)
+        {
+            let size = Size {
+                width: DevicePixels(frame.crop.2 as i32),
+                height: DevicePixels(frame.crop.3 as i32),
+            };
+            lock.backend.external = Some(frame);
+            let tile = lock.get_or_insert_with(key, &mut || Ok(Some((size, Cow::Borrowed(&[])))));
+            lock.backend.external = None;
+            return tile;
+        }
+        lock.get_or_insert_with(key, build)
     }
 
     fn remove(&self, key: &AtlasKey) {
@@ -142,6 +176,11 @@ impl AtlasBackend for WgpuAtlasTextures {
     ) -> Result<AtlasTile> {
         let tile = self.allocate(size, kind).context("failed to allocate")?;
         self.content_epoch = self.content_epoch.wrapping_add(1);
+        #[cfg(target_os = "android")]
+        if let Some(frame) = self.external.take() {
+            self.pending_external.push((tile, frame));
+            return Ok(tile);
+        }
         self.upload_texture(tile.texture_id, tile.bounds, bytes);
         Ok(tile)
     }
@@ -159,6 +198,8 @@ impl AtlasBackend for WgpuAtlasTextures {
             if texture.is_unreferenced() {
                 self.pending_uploads
                     .retain(|upload| upload.id != texture.id);
+                #[cfg(target_os = "android")]
+                self.pending_external.retain(|(tile, _)| tile.texture_id != texture.id);
                 self.storage[id.kind]
                     .free_list
                     .push(texture.id.index as usize);
@@ -176,11 +217,16 @@ impl WgpuAtlasTextures {
         texture_kind: AtlasTextureKind,
     ) -> Option<AtlasTile> {
         {
+            #[cfg(target_os = "android")]
+            let external = self.external.is_some();
+            #[cfg(not(target_os = "android"))]
+            let external = false;
             let textures = &mut self.storage[texture_kind];
 
             if let Some(tile) = textures
                 .iter_mut()
                 .rev()
+                .filter(|texture| !external || texture.is_drawable())
                 .find_map(|texture| texture.allocate(size))
             {
                 return Some(tile);
@@ -212,6 +258,11 @@ impl WgpuAtlasTextures {
             AtlasTextureKind::Subpixel | AtlasTextureKind::Polychrome => self.color_texture_format,
         };
 
+        let mut usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
+        #[cfg(target_os = "android")]
+        if self.external.is_some() {
+            usage |= wgpu::TextureUsages::RENDER_ATTACHMENT;
+        }
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("atlas"),
             size: wgpu::Extent3d {
@@ -223,7 +274,7 @@ impl WgpuAtlasTextures {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            usage,
             view_formats: &[],
         });
 
@@ -275,6 +326,23 @@ impl WgpuAtlasTextures {
             .push(PendingUpload { id, bounds, data });
     }
 
+    /// Перекладывает чужие кадры на видеокарте. Остаётся одна такая работа на каждый новый кадр.
+    #[cfg(target_os = "android")]
+    fn flush_external(&mut self) {
+        for (tile, frame) in self.pending_external.drain(..) {
+            let Some(texture) = self.storage.get(tile.texture_id) else {
+                continue;
+            };
+            let at = (tile.bounds.origin.x.0 as u32, tile.bounds.origin.y.0 as u32);
+            if let Err(error) =
+                self.importer.draw(&self.device, &self.queue, &frame, &texture.view, texture.format, at)
+            {
+                log::error!("буфер программы не принят, дальше кадры копирует процессор: {error:#}");
+                crate::external::set_ready(false);
+            }
+        }
+    }
+
     fn flush_uploads(&mut self) {
         for upload in self.pending_uploads.drain(..) {
             let Some(texture) = self.storage.get(upload.id) else {
@@ -306,6 +374,9 @@ impl WgpuAtlasTextures {
                 },
             );
         }
+        // После загрузок: на том же месте могла лежать уже ненужная картинка.
+        #[cfg(target_os = "android")]
+        self.flush_external();
     }
 }
 
@@ -370,6 +441,10 @@ impl WgpuAtlasTexture {
         };
         self.live_atlas_keys += 1;
         Some(tile)
+    }
+
+    fn is_drawable(&self) -> bool {
+        self.texture.usage().contains(wgpu::TextureUsages::RENDER_ATTACHMENT)
     }
 
     fn bytes_per_pixel(&self) -> u8 {

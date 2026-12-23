@@ -1,10 +1,55 @@
 //! Картинки, которые другая программа нарисовала в своей видеопамяти (dmabuf).
 //!
 //! Видеокарта перекладывает их в текстуру интерфейса сама, процессор пиксели не трогает.
-use std::{any::Any, os::fd::OwnedFd, sync::Arc};
+use gpui::ImageId;
+use parking_lot::Mutex;
+use std::{
+    any::Any,
+    os::fd::OwnedFd,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{Sender, channel},
+    },
+    thread,
+    time::Duration,
+};
 
 /// Нужна устройству, чтобы принимать чужие буферы.
 pub const FEATURE: wgpu::Features = wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF;
+
+/// Устройство открыто с [`FEATURE`], и ни один буфер ещё не отвергнут.
+static READY: AtomicBool = AtomicBool::new(false);
+/// Кадры, которые надо показать вместо картинок с этими номерами.
+static SHOWN: Mutex<Vec<(ImageId, Arc<ExternalFrame>)>> = Mutex::new(Vec::new());
+
+/// Можно ли отдавать кадры видеокарте.
+pub fn ready() -> bool {
+    READY.load(Ordering::Relaxed)
+}
+
+pub(crate) fn set_ready(ready: bool) {
+    READY.store(ready, Ordering::Relaxed);
+}
+
+/// Показывает кадр вместо картинки `image`, пока её не уберёт [`forget`].
+pub fn show(image: ImageId, frame: ExternalFrame) {
+    SHOWN.lock().push((image, Arc::new(frame)));
+}
+
+/// Возвращает буфер программе, как только его дочитает видеокарта.
+pub fn forget(image: ImageId) {
+    // Буфер отпускается уже без замка.
+    let frame = {
+        let mut shown = SHOWN.lock();
+        shown.iter().position(|(id, _)| *id == image).map(|i| shown.swap_remove(i))
+    };
+    drop(frame);
+}
+
+pub(crate) fn find(image: ImageId) -> Option<Arc<ExternalFrame>> {
+    SHOWN.lock().iter().find(|(id, _)| *id == image).map(|(_, frame)| frame.clone())
+}
 
 /// Столько импортированных буферов помнится сразу. У окна их обычно три или четыре.
 const REMEMBERED: usize = 16;
@@ -22,8 +67,10 @@ pub struct ExternalFrame {
     /// Видимая часть: x, y, ширина, высота.
     pub crop: (u32, u32, u32, u32),
     /// Освобождается, когда видеокарта дочитала буфер.
-    pub hold: Arc<dyn Any + Send + Sync>,
+    pub hold: Hold,
 }
+
+type Hold = Arc<dyn Any + Send + Sync>;
 
 /// Размер `Part` в байтах.
 const PART: usize = 32;
@@ -47,6 +94,8 @@ struct Part { origin: vec2<f32>, target_origin: vec2<f32>, opaque: f32 }
 pub struct Importer {
     pipeline: Option<(wgpu::TextureFormat, wgpu::RenderPipeline)>,
     buffers: Vec<(u64, wgpu::BindGroup, wgpu::Buffer)>,
+    /// Кадры, которые видеокарта ещё читает.
+    reading: Option<Sender<(wgpu::SubmissionIndex, Hold)>>,
 }
 
 impl Importer {
@@ -115,11 +164,28 @@ impl Importer {
             pass.set_scissor_rect(at.0, at.1, w, h);
             pass.draw(0..3, 0..1);
         }
-        queue.submit([encoder.finish()]);
-        let hold = frame.hold.clone();
-        queue.on_submitted_work_done(move || drop(hold));
+        let index = queue.submit([encoder.finish()]);
+        // Если поток уже завершился, буфер освобождается здесь.
+        let _ = self.reading.get_or_insert_with(|| release_when_read(device)).send((index, frame.hold.clone()));
         Ok(())
     }
+}
+
+/// Возвращает буферы, как только видеокарта их дочитала. Ждать следующего кадра окна нельзя:
+/// программа без свободного буфера его не нарисует.
+fn release_when_read(device: &wgpu::Device) -> Sender<(wgpu::SubmissionIndex, Hold)> {
+    let (sender, frames) = channel();
+    let device = device.clone();
+    thread::spawn(move || {
+        for (index, hold) in frames {
+            let wait = wgpu::PollType::Wait { submission_index: Some(index), timeout: Some(Duration::from_secs(1)) };
+            if let Err(error) = device.poll(wait) {
+                log::warn!("видеокарта не ответила, читая кадр программы: {error}");
+            }
+            drop(hold);
+        }
+    });
+    sender
 }
 
 fn pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> wgpu::RenderPipeline {

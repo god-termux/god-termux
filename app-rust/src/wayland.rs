@@ -13,7 +13,7 @@ pub use view::{render, window_bar, Open, Panel};
 
 use crate::{lock, paths::paths, split::PaneManager, Core, Shared};
 use gpui::RenderImage;
-use gpui_wgpu::external::ExternalFrame;
+use gpui_wgpu::external::{self, ExternalFrame};
 use image::{Frame, RgbaImage};
 use server::{Event, Layer};
 use smithay::reexports::calloop::channel::Sender;
@@ -40,26 +40,35 @@ static SERVER: OnceLock<Option<Server>> = OnceLock::new();
 static UNUSED: Mutex<Vec<Arc<RenderImage>>> = Mutex::new(Vec::new());
 
 /// Картинка для GPUI. Убирает себя с GPU, когда становится не нужна.
-pub struct Picture(Arc<RenderImage>);
+pub struct Picture {
+    image: Arc<RenderImage>,
+    /// Ширина и высота в пикселях. У кадра в видеопамяти `image` — пустышка с нужным номером.
+    size: (u32, u32),
+}
 
 impl Picture {
     fn from_bgra(w: u32, h: u32, data: Vec<u8>) -> Option<Self> {
         // GPUI ждёт BGRA, хотя тип называется RGBA.
         let frame = Frame::new(RgbaImage::from_raw(w, h, data)?);
-        Some(Self(Arc::new(RenderImage::new(vec![frame]))))
+        Some(Self { image: Arc::new(RenderImage::new(vec![frame])), size: (w, h) })
     }
-}
 
-impl Picture {
-    /// Пока приложение рисует только картинки из обычной памяти.
-    fn from_gpu(_: ExternalFrame) -> Option<Self> {
-        None
+    fn from_gpu(frame: ExternalFrame) -> Option<Self> {
+        if !external::ready() {
+            return None;
+        }
+        let (.., w, h) = frame.crop;
+        let mut picture = Self::from_bgra(1, 1, vec![0; 4])?;
+        picture.size = (w, h);
+        external::show(picture.image.id, frame);
+        Some(picture)
     }
 }
 
 impl Drop for Picture {
     fn drop(&mut self) {
-        UNUSED.lock().unwrap_or_else(|e| e.into_inner()).push(self.0.clone());
+        external::forget(self.image.id);
+        UNUSED.lock().unwrap_or_else(|e| e.into_inner()).push(self.image.clone());
     }
 }
 

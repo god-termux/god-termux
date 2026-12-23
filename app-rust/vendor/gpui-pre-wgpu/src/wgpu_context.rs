@@ -440,6 +440,14 @@ impl WgpuContext {
                 log::warn!("GPU timestamps unavailable on this adapter");
             }
         }
+        #[cfg(target_os = "android")]
+        {
+            let external = adapter.features().contains(crate::external::FEATURE);
+            if external {
+                required_features |= crate::external::FEATURE;
+            }
+            crate::external::set_ready(external);
+        }
         if dual_source_blending {
             required_features |= wgpu::Features::DUAL_SOURCE_BLENDING;
         } else {

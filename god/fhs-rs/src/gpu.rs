@@ -5,6 +5,8 @@
 //! и только для него, Mali называется так. Остальные программы видят настоящий тип.
 #![no_std]
 
+mod swapchain;
+
 use core::ffi::{c_char, c_int, c_void, CStr};
 use core::sync::atomic::{AtomicBool, AtomicPtr, Ordering::Relaxed};
 use core::{mem, ptr};
@@ -127,7 +129,7 @@ pub unsafe extern "C" fn vk_icdGetInstanceProcAddr(instance: *mut c_void, name: 
             b"vkCreateInstance" => (&CREATE, create_instance as *const c_void),
             b"vkGetPhysicalDeviceProperties" => (&PROPERTIES, properties as *const c_void),
             b"vkGetPhysicalDeviceProperties2" | b"vkGetPhysicalDeviceProperties2KHR" => (&PROPERTIES2, properties2 as *const c_void),
-            _ => return Some(found),
+            _ => return Some(swapchain::hook(CStr::from_ptr(name), found).unwrap_or(found)),
         };
         slot.store(found as *mut c_void, Relaxed);
         Some(mem::transmute::<*const c_void, Function>(ours))

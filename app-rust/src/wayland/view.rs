@@ -236,14 +236,14 @@ fn picture(
                     let origin = corner + point(px(layer.x * place.k), px(layer.y * place.k));
                     // При дробном масштабе размер отличается от картинки меньше чем на пиксель.
                     // Тогда берём размер картинки, чтобы не размыть её.
-                    let real = layer.picture.0.size(0);
-                    let side = |want: f32, real: i32| {
+                    let real = layer.picture.size;
+                    let side = |want: f32, real: u32| {
                         let real = real as f32 / density;
                         px(if (want - real).abs() * density <= 1.0 { real } else { want })
                     };
-                    let area = size(side(layer.w * place.k, real.width.0), side(layer.h * place.k, real.height.0));
+                    let area = size(side(layer.w * place.k, real.0), side(layer.h * place.k, real.1));
                     let at = Bounds::new(origin, area);
-                    let _ = window.paint_image(at, at, Corners::default(), layer.picture.0.clone(), 0, false);
+                    let _ = window.paint_image(at, at, Corners::default(), layer.picture.image.clone(), 0, false);
                 }
                 if let Some((x, y)) = cursor.filter(|_| input.focused) {
                     paint_cursor(corner + point(px(x * place.k), px(y * place.k)), window);
@@ -292,7 +292,7 @@ fn paint_lens(
             let origin = center + point(origin.x * LENS_ZOOM, origin.y * LENS_ZOOM);
             let area = size(px(layer.w * k * LENS_ZOOM), px(layer.h * k * LENS_ZOOM));
             let at = Bounds::new(origin, area);
-            let _ = window.paint_image(at, at, Corners::default(), layer.picture.0.clone(), 0, false);
+            let _ = window.paint_image(at, at, Corners::default(), layer.picture.image.clone(), 0, false);
         }
         if cursor {
             paint_cursor(center, window);

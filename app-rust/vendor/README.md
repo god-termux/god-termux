@@ -5,7 +5,7 @@
 | Каталог | Откуда | Что изменено |
 |---|---|---|
 | `gpui-mobile/` | [itsbalamurali/gpui-mobile](https://github.com/itsbalamurali/gpui-mobile), коммит `391d8b5bf9803020cf6eba09c5d0758d21fd17f5`; взяты `src/`, `Cargo.toml`, README и лицензии | замеры для профайлера (`PROBE`), публичные реэкспорты |
-| `gpui-pre-wgpu/` | crates.io, `gpui-pre-wgpu` 0.3.12 | производительность на Mali-G57: `shaders.wgsl`, `wgpu_renderer.rs`, `retained.rs` и связанные файлы |
+| `gpui-pre-wgpu/` | crates.io, `gpui-pre-wgpu` 0.3.12 | производительность на Mali-G57: `shaders.wgsl`, `wgpu_renderer.rs`, `retained.rs` и связанные файлы; кадры программ прямо из буферов видеокарты: `external.rs` |
 
 Обе библиотеки распространяются по Apache-2.0 (текст лицензии лежит в каждом каталоге). При обновлении перенесите правки
 поверх новой версии; отличия от нынешней основы видны по истории Git и по удалённым `*.patch` в ней.

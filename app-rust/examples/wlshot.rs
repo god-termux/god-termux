@@ -1,8 +1,8 @@
 //! Композитор терминала без экрана: запускает программу, считает кадры и сохраняет снимок окна.
 //!
 //! wlshot РАЗМЕР СЕКУНД СНИМОК.ppm ПРОГРАММА [АРГУМЕНТЫ...]
-//! Размер в пикселях, например 1080x1956. С `GOD_DMABUF=1` принимает буферы видеокарты и читает
-//! их процессором, с `GOD_DMABUF=gpu` перекладывает их сама видеокарта.
+//! Размер в пикселях, например 1080x1956. С `WLSHOT_GPU=1` каждый кадр рисует тот же
+//! рисовальщик, что и в приложении. С `GOD_DMABUF=1` программа может отдать буфер видеокарты.
 #[allow(dead_code)]
 #[path = "../src/wayland/keys.rs"]
 mod keys;
@@ -11,9 +11,13 @@ mod keys;
 mod server;
 
 use server::{Command, Event, Layer, WindowId};
+use gpui::{
+    point, size, AtlasKey, Bounds, ContentMask, DevicePixels, ImageId, PlatformHeadlessRenderer, PolychromeSprite,
+    RenderImageParams, ScaledPixels, Scene, Size,
+};
 use gpui_wgpu::{
-    external::{self, ExternalFrame, Importer},
-    wgpu,
+    external::{self, ExternalFrame},
+    WgpuHeadlessRenderer,
 };
 use std::{
     borrow::Cow,
@@ -21,7 +25,10 @@ use std::{
     env,
     error::Error,
     fs, process,
-    sync::{mpsc, LazyLock, Mutex},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        mpsc, LazyLock, Mutex,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -31,98 +38,110 @@ const SCALE: f64 = 2.0;
 
 pub struct Picture {
     size: (usize, usize),
-    pixels: Pixels,
+    /// Точки кадра. Кадр в видеопамяти вместо них знает рисовальщик, по номеру картинки.
+    bgra: Option<Vec<u8>>,
+    id: ImageId,
 }
 
-enum Pixels {
-    Bgra(Vec<u8>),
-    /// Кадр на видеокарте. Процессор читает его только для снимка.
-    Gpu(wgpu::Texture),
-}
-
-/// Видеокарта и время, которое она потратила на чужие кадры.
-struct Gpu {
-    device: wgpu::Device,
-    queue: wgpu::Queue,
-    importer: Mutex<(Importer, u32, Duration)>,
-}
-
-/// Открывается только с `GOD_DMABUF=gpu`.
-static GPU: LazyLock<Option<Gpu>> = LazyLock::new(|| {
-    if env::var("GOD_DMABUF").ok()? != "gpu" {
-        return None;
-    }
-    open_gpu().inspect_err(|e| println!("видеокарта не открылась: {e}")).ok()
-});
-
-fn open_gpu() -> Result<Gpu, Box<dyn Error>> {
-    let mut options = wgpu::InstanceDescriptor::new_without_display_handle();
-    options.backends = wgpu::Backends::VULKAN;
-    let instance = wgpu::Instance::new(options);
-    let adapter = gpui::block_on(instance.request_adapter(&Default::default()))?;
-    println!("видеокарта {}, dmabuf {}", adapter.get_info().name, adapter.features().contains(external::FEATURE));
-    let (device, queue) = gpui::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        required_features: external::FEATURE,
-        ..Default::default()
-    }))?;
-    Ok(Gpu { device, queue, importer: Default::default() })
-}
+/// Рисовать ли каждый кадр видеокартой, как это делает приложение.
+static GPU: LazyLock<bool> = LazyLock::new(|| env::var_os("WLSHOT_GPU").is_some());
 
 impl Picture {
     fn from_bgra(w: u32, h: u32, bgra: Vec<u8>) -> Option<Self> {
         let size = (w as usize, h as usize);
-        (bgra.len() == size.0 * size.1 * 4).then_some(Self { size, pixels: Pixels::Bgra(bgra) })
+        (bgra.len() == size.0 * size.1 * 4).then_some(Self { size, bgra: Some(bgra), id: new_id() })
     }
 
     fn from_gpu(frame: ExternalFrame) -> Option<Self> {
-        let gpu = GPU.as_ref()?;
-        let (_, _, w, h) = frame.crop;
-        let format = wgpu::TextureFormat::Bgra8Unorm;
-        let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
-            label: None,
-            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-        });
-        let mut state = gpu.importer.lock().unwrap();
-        let start = Instant::now();
-        let view = texture.create_view(&Default::default());
-        let drawn = state.0.draw(&gpu.device, &gpu.queue, &frame, &view, format, (0, 0));
-        drawn.inspect_err(|e| println!("кадр не импортирован: {e}")).ok()?;
-        gpu.device.poll(wgpu::PollType::wait_indefinitely()).ok()?;
-        state.1 += 1;
-        state.2 += start.elapsed();
-        Some(Self { size: (w as usize, h as usize), pixels: Pixels::Gpu(texture) })
+        if !*GPU || !external::ready() {
+            return None;
+        }
+        let (.., w, h) = frame.crop;
+        let id = new_id();
+        external::show(id, frame);
+        Some(Self { size: (w as usize, h as usize), bgra: None, id })
+    }
+}
+
+impl Drop for Picture {
+    fn drop(&mut self) {
+        external::forget(self.id);
+        GONE.lock().unwrap().push(self.id);
+    }
+}
+
+/// Картинки, которые пора убрать с видеокарты.
+static GONE: Mutex<Vec<ImageId>> = Mutex::new(Vec::new());
+
+fn new_id() -> ImageId {
+    static LAST: AtomicUsize = AtomicUsize::new(0);
+    ImageId(LAST.fetch_add(1, Ordering::Relaxed))
+}
+
+fn key(image_id: ImageId) -> AtlasKey {
+    RenderImageParams { image_id, frame_index: 0 }.into()
+}
+
+/// Рисовальщик приложения без окна.
+struct Screen {
+    renderer: WgpuHeadlessRenderer,
+    size: Size<DevicePixels>,
+    frames: u32,
+    /// Процессорное время этого потока.
+    cpu: Duration,
+}
+
+impl Screen {
+    fn scene(&mut self, layers: &[Layer]) -> Result<Scene, Box<dyn Error>> {
+        let atlas = self.renderer.sprite_atlas();
+        for id in GONE.lock().unwrap().drain(..) {
+            atlas.remove(&key(id));
+        }
+        let mut scene = Scene::default();
+        let mask = ContentMask { bounds: Bounds::from_corners(point(0.0, 0.0), point(self.size.width.0 as f32, self.size.height.0 as f32)).map(ScaledPixels::from) };
+        for layer in layers {
+            let picture = &layer.picture;
+            let size = size(DevicePixels(picture.size.0 as i32), DevicePixels(picture.size.1 as i32));
+            let mut build = || Ok(Some((size, Cow::Borrowed(picture.bgra.as_deref().unwrap_or_default()))));
+            let Some(tile) = atlas.get_or_insert_with(key(picture.id), &mut build)? else { continue };
+            let [x, y, w, h] = [layer.x, layer.y, layer.w, layer.h].map(|v| (v * SCALE as f32).round());
+            let bounds = Bounds::from_corners(point(x, y), point(x + w, y + h)).map(ScaledPixels::from);
+            scene.insert_primitive(PolychromeSprite {
+                order: 0,
+                pad: 0,
+                tile,
+                grayscale: false.into(),
+                opacity: 1.0,
+                bounds,
+                content_mask: mask,
+                corner_radii: Default::default(),
+            });
+        }
+        scene.finish();
+        Ok(scene)
     }
 
-    /// Пиксели для снимка.
-    fn bgra(&self) -> Cow<'_, [u8]> {
-        let texture = match &self.pixels {
-            Pixels::Bgra(bgra) => return bgra.into(),
-            Pixels::Gpu(texture) => texture,
-        };
-        let gpu = GPU.as_ref().expect("кадр сделан этой видеокартой");
-        let stride = (self.size.0 * 4).next_multiple_of(256);
-        let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: None,
-            size: (stride * self.size.1) as u64,
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(stride as u32), rows_per_image: None };
-        let to = wgpu::TexelCopyBufferInfo { buffer: &buffer, layout };
-        encoder.copy_texture_to_buffer(texture.as_image_copy(), to, texture.size());
-        gpu.queue.submit([encoder.finish()]);
-        buffer.slice(..).map_async(wgpu::MapMode::Read, |r| r.expect("буфер снимка читается"));
-        gpu.device.poll(wgpu::PollType::wait_indefinitely()).expect("видеокарта отвечает");
-        let mapped = buffer.slice(..).get_mapped_range().expect("буфер снимка открыт");
-        mapped.chunks(stride).flat_map(|row| row[..self.size.0 * 4].iter().copied()).collect::<Vec<_>>().into()
+    fn draw(&mut self, layers: &[Layer]) -> Result<(), Box<dyn Error>> {
+        let start = thread_time();
+        let scene = self.scene(layers)?;
+        self.renderer.render_scene(&scene, self.size)?;
+        self.frames += 1;
+        self.cpu += thread_time() - start;
+        Ok(())
     }
+
+    fn shot(&mut self, layers: &[Layer]) -> Result<Vec<u8>, Box<dyn Error>> {
+        let scene = self.scene(layers)?;
+        let image = self.renderer.render_scene_to_image(&scene, self.size)?;
+        Ok(image.pixels().flat_map(|p| [p.0[0], p.0[1], p.0[2]]).collect())
+    }
+}
+
+fn thread_time() -> Duration {
+    let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: функция только заполняет переданную структуру.
+    unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) };
+    Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
 }
 
 #[derive(Default)]
@@ -139,7 +158,7 @@ fn draw(layers: &[Layer], (w, h): (usize, usize)) -> Vec<u8> {
     for layer in layers {
         let [x0, y0, lw, lh] = [layer.x, layer.y, layer.w, layer.h].map(|v| (v as f64 * SCALE).round() as i64);
         let (pw, ph) = layer.picture.size;
-        let bgra = layer.picture.bgra();
+        let Some(bgra) = &layer.picture.bgra else { continue };
         for y in y0.max(0)..(y0 + lh).min(h as i64) {
             for x in x0.max(0)..(x0 + lw).min(w as i64) {
                 let (px, py) = ((x - x0) as usize * pw / lw as usize, (y - y0) as usize * ph / lh as usize);
@@ -170,6 +189,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     let commands = server::start(&dir.join("wayland-0"), SCALE, move |event| drop(tx.send(event)))?;
     let send = |command| drop(commands.send(command));
 
+    let area = gpui::size(DevicePixels(w as i32), DevicePixels(h as i32));
+    let mut screen = match *GPU {
+        true => Some(Screen { renderer: WgpuHeadlessRenderer::new()?, size: area, frames: 0, cpu: Duration::ZERO }),
+        false => None,
+    };
     let start = Instant::now();
     let mut child = process::Command::new(program)
         .args(rest)
@@ -195,6 +219,9 @@ fn main() -> Result<(), Box<dyn Error>> {
                     window.frames += 1;
                     window.first.get_or_insert(start.elapsed());
                     window.layers = layers;
+                    if let Some(screen) = &mut screen {
+                        screen.draw(&window.layers)?;
+                    }
                 }
                 Event::Closed(id) => println!("окно {id} закрылось через {:.1} с", start.elapsed().as_secs_f32()),
                 Event::Fullscreen(..) => {}
@@ -216,13 +243,15 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     if let Some(window) = windows.values().rev().find(|w| !w.layers.is_empty()) {
         let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
-        ppm.extend(draw(&window.layers, (w, h)));
+        match &mut screen {
+            Some(screen) => ppm.extend(screen.shot(&window.layers)?),
+            None => ppm.extend(draw(&window.layers, (w, h))),
+        }
         fs::write(shot, ppm)?;
         println!("снимок {shot}");
     }
-    if let Some(gpu) = &*GPU {
-        let (_, frames, time) = &*gpu.importer.lock().unwrap();
-        println!("видеокарта переложила {frames} кадров, {:.1} мс на кадр", time.as_secs_f64() * 1e3 / f64::from((*frames).max(1)));
+    if let Some(Screen { frames, cpu, .. }) = screen {
+        println!("рисовальщик: кадров {frames}, {:.2} мс процессора на кадр", cpu.as_secs_f64() * 1e3 / f64::from(frames.max(1)));
     }
     let _ = child.kill();
     let _ = child.wait();
