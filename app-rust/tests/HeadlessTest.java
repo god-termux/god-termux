@@ -21,7 +21,7 @@ import java.lang.reflect.Method;
 import java.util.HashMap;
 
 /** app_process entry point. All framework overrides live only in this short-lived VM. */
-public final class HeadlessInputTest {
+public final class HeadlessTest {
     private static void set(Object obj, String name, Object value) throws ReflectiveOperationException {
         Field field = obj.getClass().getDeclaredField(name);
         field.setAccessible(true);
@@ -75,8 +75,14 @@ public final class HeadlessInputTest {
 
     public static void main(String[] args) {
         try {
-            DraftEditTextTest.run(setup());
-            System.out.println("PASS: Android draft input");
+            Context context = setup();
+            EditorTest.run(context);
+            ContentResolver resolver = context.getContentResolver();
+            Method add = resolver.getClass().getMethod("addProvider", String.class, ContentProvider.class);
+            IntakeTest.run(context, resolver, (name, provider) -> {
+                try { add.invoke(resolver, name, provider); } catch (ReflectiveOperationException e) { throw new AssertionError(e); }
+            });
+            System.out.println("PASS: Android input");
             System.exit(0);
         } catch (Throwable error) {
             error.printStackTrace(System.err);

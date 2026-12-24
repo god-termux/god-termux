@@ -1,105 +1,51 @@
-//! Вызовы Android прямо из Rust. В Java остаётся то, что обязано быть классом
-//! или работать в главном потоке: окно, служба, ввод и разрешения.
-use crate::jni_bridge::{toast, with_env};
-use jni_android::{
+//! Буфер обмена, ссылки, настройки, вибрация и сведения о пакете.
+use crate::{
+    java::{self, text, Activity, ClipData, ClipboardManager, Intent, PackageInfo, PowerManager, Uri, VibrationEffect, Vibrator},
+    jni_bridge::{toast, with_activity},
+};
+use jni::{
     errors::Result,
-    objects::{JObject, JString, JValue},
-    JNIEnv,
+    objects::{JCharSequence, JString},
+    Env,
 };
 use std::{fmt::Display, fs};
 
-const STRING: &str = "Ljava/lang/String;";
-
-/// Даёт окно приложения. Ссылки освобождаются сразу: потоки сеансов живут долго.
-fn with_activity<R>(f: impl FnOnce(&mut JNIEnv, &JObject) -> Result<R>) -> Option<R> {
-    with_env(|env, _| {
-        let ptr = gpui_mobile::android::jni::activity_as_ptr();
-        if ptr.is_null() {
-            return None;
-        }
-        // SAFETY: ссылкой на окно владеет gpui-mobile; `JObject` её не удаляет.
-        let activity = unsafe { JObject::from_raw(ptr.cast()) };
-        env.with_local_frame(32, |env| f(env, &activity)).ok()
-    })
-}
-
-fn service<'a>(env: &mut JNIEnv<'a>, act: &JObject, name: &str) -> Result<JObject<'a>> {
-    let name = env.new_string(name)?;
-    env.call_method(act, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;", &[(&name).into()])?.l()
-}
-
-/// `toString()` объекта; `None` для `null`.
-fn text(env: &mut JNIEnv, object: JObject) -> Result<Option<String>> {
-    if object.is_null() {
-        return Ok(None);
-    }
-    let string = JString::from(env.call_method(object, "toString", format!("(){STRING}"), &[])?.l()?);
-    let out = env.get_string(&string)?.into();
-    Ok(Some(out))
-}
-
 pub fn set_clipboard(value: &str) {
-    with_activity(|env, act| {
-        let manager = service(env, act, "clipboard")?;
-        let (label, value) = (env.new_string("Terminal")?, env.new_string(value)?);
-        let clip = env.call_static_method(
-            "android/content/ClipData",
-            "newPlainText",
-            "(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Landroid/content/ClipData;",
-            &[(&label).into(), (&value).into()],
-        )?;
-        env.call_method(manager, "setPrimaryClip", "(Landroid/content/ClipData;)V", &[clip.borrow()])?;
-        Ok(())
+    with_activity("буфер обмена", |env, act| {
+        let manager = java::service::<ClipboardManager>(env, &act.as_context(), "clipboard")?;
+        let (label, value) = (JString::new(env, "Terminal")?, JString::new(env, value)?);
+        let (label, value) = (env.as_cast::<JCharSequence>(&label)?, env.as_cast::<JCharSequence>(&value)?);
+        let clip = ClipData::new_plain_text(env, label, value)?;
+        manager.set_primary_clip(env, clip)
     });
 }
 
 pub fn get_clipboard() -> String {
-    with_activity(|env, act| {
-        let manager = service(env, act, "clipboard")?;
-        let clip = env.call_method(manager, "getPrimaryClip", "()Landroid/content/ClipData;", &[])?.l()?;
-        if clip.is_null() || env.call_method(&clip, "getItemCount", "()I", &[])?.i()? == 0 {
+    with_activity("буфер обмена", |env, act| {
+        let clip = java::service::<ClipboardManager>(env, &act.as_context(), "clipboard")?.get_primary_clip(env)?;
+        if clip.is_null() || clip.get_item_count(env)? == 0 {
             return Ok(None);
         }
-        let item =
-            env.call_method(clip, "getItemAt", "(I)Landroid/content/ClipData$Item;", &[JValue::Int(0)])?.l()?;
-        let value = env.call_method(
-            item,
-            "coerceToText",
-            "(Landroid/content/Context;)Ljava/lang/CharSequence;",
-            &[act.into()],
-        )?;
-        text(env, value.l()?)
+        let value = clip.get_item_at(env, 0)?.coerce_to_text(env, act.as_context())?;
+        text(env, value)
     })
     .flatten()
     .unwrap_or_default()
 }
 
-fn intent<'a>(env: &mut JNIEnv<'a>, action: &str, uri: Option<&str>) -> Result<JObject<'a>> {
-    let action = env.new_string(action)?;
-    let intent = env.new_object("android/content/Intent", "(Ljava/lang/String;)V", &[(&action).into()])?;
+pub fn start(env: &mut Env, act: &Activity, action: &str, uri: Option<&str>) -> Result<()> {
+    let action = JString::new(env, action)?;
+    let intent = Intent::with_action(env, action)?;
     if let Some(uri) = uri {
-        let uri = env.new_string(uri)?;
-        let uri = env.call_static_method(
-            "android/net/Uri",
-            "parse",
-            "(Ljava/lang/String;)Landroid/net/Uri;",
-            &[(&uri).into()],
-        )?;
-        env.call_method(&intent, "setData", "(Landroid/net/Uri;)Landroid/content/Intent;", &[uri.borrow()])?;
+        let uri = JString::new(env, uri)?;
+        let uri = Uri::parse(env, uri)?;
+        intent.set_data(env, uri)?;
     }
-    Ok(intent)
-}
-
-fn start(env: &mut JNIEnv, act: &JObject, intent: &JObject) -> Result<()> {
-    env.call_method(act, "startActivity", "(Landroid/content/Intent;)V", &[intent.into()])?.v()
+    act.as_context().start_activity(env, intent)
 }
 
 fn open(action: &str, uri: Option<&str>, error: &str) {
-    let opened = with_activity(|env, act| {
-        let intent = intent(env, action, uri)?;
-        start(env, act, &intent)
-    });
-    if opened.is_none() {
+    if with_activity(action, |env, act| start(env, act, action, uri)).is_none() {
         toast(error);
     }
 }
@@ -123,10 +69,9 @@ pub fn request_unrestricted() {
 }
 
 pub fn is_unrestricted() -> bool {
-    with_activity(|env, act| {
-        let power = service(env, act, "power")?;
-        let package = env.new_string(&crate::paths::paths().package)?;
-        env.call_method(power, "isIgnoringBatteryOptimizations", "(Ljava/lang/String;)Z", &[(&package).into()])?.z()
+    with_activity("работа в фоне", |env, act| {
+        let package = JString::new(env, &crate::paths::paths().package)?;
+        java::service::<PowerManager>(env, &act.as_context(), "power")?.is_ignoring_battery_optimizations(env, package)
     })
     .unwrap_or(false)
 }
@@ -135,61 +80,28 @@ pub fn share_text(title: &str, value: &str) {
     if value.is_empty() {
         return;
     }
-    with_activity(|env, act| {
-        let send = intent(env, "android.intent.action.SEND", None)?;
-        let (kind, key) = (env.new_string("text/plain")?, env.new_string("android.intent.extra.TEXT")?);
-        let (value, title) = (env.new_string(value)?, env.new_string(title)?);
-        env.call_method(&send, "setType", "(Ljava/lang/String;)Landroid/content/Intent;", &[(&kind).into()])?;
-        env.call_method(
-            &send,
-            "putExtra",
-            "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;",
-            &[(&key).into(), (&value).into()],
-        )?;
-        let chooser = env.call_static_method(
-            "android/content/Intent",
-            "createChooser",
-            "(Landroid/content/Intent;Ljava/lang/CharSequence;)Landroid/content/Intent;",
-            &[(&send).into(), (&title).into()],
-        )?;
-        start(env, act, &chooser.l()?)
+    with_activity("«Поделиться»", |env, act| {
+        let action = JString::new(env, "android.intent.action.SEND")?;
+        let send = Intent::with_action(env, action)?;
+        let (kind, key) = (JString::new(env, "text/plain")?, JString::new(env, "android.intent.extra.TEXT")?);
+        let (value, title) = (JString::new(env, value)?, JString::new(env, title)?);
+        send.set_type(env, kind)?;
+        send.put_string(env, key, value)?;
+        let chooser = Intent::create_chooser(env, send, env.as_cast::<JCharSequence>(&title)?)?;
+        act.as_context().start_activity(env, chooser)
     });
 }
 
 pub(crate) fn vibrate(ms: i64) {
-    with_activity(|env, act| {
-        let vibrator = service(env, act, "vibrator")?;
-        let effect = env.call_static_method(
-            "android/os/VibrationEffect",
-            "createOneShot",
-            "(JI)Landroid/os/VibrationEffect;",
-            &[JValue::Long(ms), JValue::Int(-1)], // DEFAULT_AMPLITUDE
-        )?;
-        env.call_method(vibrator, "vibrate", "(Landroid/os/VibrationEffect;)V", &[effect.borrow()])?;
-        Ok(())
+    with_activity("вибрация", |env, act| {
+        let effect = VibrationEffect::create_one_shot(env, ms, -1)?; // DEFAULT_AMPLITUDE
+        java::service::<Vibrator>(env, &act.as_context(), "vibrator")?.vibrate(env, effect)
     });
 }
 
-/// `PackageInfo` и `ApplicationInfo` установленного пакета.
-fn package<'a>(env: &mut JNIEnv<'a>, act: &JObject, name: &str) -> Result<(JObject<'a>, JObject<'a>)> {
-    let manager =
-        env.call_method(act, "getPackageManager", "()Landroid/content/pm/PackageManager;", &[])?.l()?;
-    let name = env.new_string(name)?;
-    let info = env
-        .call_method(
-            manager,
-            "getPackageInfo",
-            "(Ljava/lang/String;I)Landroid/content/pm/PackageInfo;",
-            &[(&name).into(), JValue::Int(0)],
-        )?
-        .l()?;
-    let app = env.get_field(&info, "applicationInfo", "Landroid/content/pm/ApplicationInfo;")?.l()?;
-    Ok((info, app))
-}
-
-fn string_field(env: &mut JNIEnv, object: &JObject, name: &str) -> Result<Option<String>> {
-    let value = env.get_field(object, name, STRING)?.l()?;
-    text(env, value)
+fn package<'a>(env: &mut Env<'a>, act: &Activity, name: &str) -> Result<PackageInfo<'a>> {
+    let name = JString::new(env, name)?;
+    act.as_context().get_package_manager(env)?.get_package_info(env, name, 0)
 }
 
 fn pid_of(package: &str) -> Option<String> {
@@ -212,22 +124,25 @@ pub fn termux_env() -> Vec<(String, String)> {
             vars.push((key.to_string(), value));
         }
     };
-    with_activity(|env, act| {
-        let (info, app) = package(env, act, name)?;
-        if let Some(version) = string_field(env, &info, "versionName")? {
+    with_activity("сведения о приложении", |env, act| {
+        let info = package(env, act, name)?;
+        let app = info.application_info(env)?;
+        let version = info.version_name(env)?;
+        if let Some(version) = text(env, version)? {
             set("TERMUX_VERSION", &version);
             set("TERMUX_APP__VERSION_NAME", &version);
         }
-        set("TERMUX_APP__VERSION_CODE", &env.call_method(&info, "getLongVersionCode", "()J", &[])?.j()?);
-        set("TERMUX_APP__UID", &env.get_field(&app, "uid", "I")?.i()?);
-        set("TERMUX_APP__TARGET_SDK", &env.get_field(&app, "targetSdkVersion", "I")?.i()?);
-        let flags = env.get_field(&app, "flags", "I")?.i()?;
+        set("TERMUX_APP__VERSION_CODE", &info.get_long_version_code(env)?);
+        set("TERMUX_APP__UID", &app.uid(env)?);
+        set("TERMUX_APP__TARGET_SDK", &app.target_sdk(env)?);
+        let flags = app.flags(env)?;
         set("TERMUX_APP__IS_DEBUGGABLE_BUILD", &(flags & DEBUGGABLE != 0));
         set("TERMUX_APP__IS_INSTALLED_ON_EXTERNAL_STORAGE", &(flags & EXTERNAL_STORAGE != 0));
-        if let Some(apk) = string_field(env, &app, "sourceDir")? {
+        let (apk, data) = (app.source_dir(env)?, app.data_dir(env)?);
+        if let Some(apk) = text(env, apk)? {
             set("TERMUX_APP__APK_PATH", &apk);
         }
-        if let Some(data) = string_field(env, &app, "dataDir")? {
+        if let Some(data) = text(env, data)? {
             set("TERMUX_APP__FILES_DIR", &format!("{data}/files"));
         }
         Ok(())
@@ -239,10 +154,10 @@ pub fn termux_env() -> Vec<(String, String)> {
     set("TERMUX_APP__PACKAGE_MANAGER", &"apt");
     set("TERMUX_APP__PACKAGE_VARIANT", &"apt-android-7");
     if !crate::paths::paths().standalone() {
-        let api = with_activity(|env, act| {
-            let (info, app) = package(env, act, "com.termux.api")?;
-            let version = string_field(env, &info, "versionName")?;
-            Ok(version.filter(|_| env.get_field(&app, "enabled", "Z").and_then(|v| v.z()).unwrap_or(false)))
+        let api = with_activity("Termux:API", |env, act| {
+            let info = package(env, act, "com.termux.api")?;
+            let version = info.version_name(env)?;
+            Ok(if info.application_info(env)?.enabled(env)? { text(env, version)? } else { None })
         });
         if let Some(version) = api.flatten() {
             set("TERMUX_API_APP__VERSION_NAME", &version);

@@ -135,12 +135,32 @@ impl ActionHandler for Action {
     }
 }
 
+/// The leaf view NativeActivity draws its surface into. The content is a stack of wrappers
+/// over that view, and an editor for the soft keyboard is added after it, so child 0 is
+/// always the way down.
+fn host_view<'a>(
+    env: &mut jni21::JNIEnv<'a>,
+    activity: &jni21::objects::JObject,
+) -> jni21::errors::Result<jni21::objects::JObject<'a>> {
+    const CONTENT: i32 = 0x0102_0002; // android.R.id.content
+    let mut view = env
+        .call_method(activity, "findViewById", "(I)Landroid/view/View;", &[CONTENT.into()])?
+        .l()?;
+    while !view.is_null()
+        && env.is_instance_of(&view, "android/view/ViewGroup")?
+        && env.call_method(&view, "getChildCount", "()I", &[])?.i()? > 0
+    {
+        view = env
+            .call_method(&view, "getChildAt", "(I)Landroid/view/View;", &[0.into()])?
+            .l()?;
+    }
+    Ok(view)
+}
+
 /// Attaches an AccessKit adapter to the activity's content view.
 ///
 /// Returns `None` (accessibility stays off) when the JVM, the activity or the
-/// view is not available, for example when the activity does not provide
-/// `gpuiA11yHost` (it does not extend `GpuiInputActivity`). Called from the
-/// GPUI thread when the window opens.
+/// view is not available. Called from the GPUI thread when the window opens.
 pub(crate) fn install(callbacks: A11yCallbacks) -> Option<InjectingAdapter> {
     let vm_ptr = super::jni::java_vm();
     let activity_ptr = super::jni::activity_as_ptr();
@@ -167,15 +187,11 @@ pub(crate) fn install(callbacks: A11yCallbacks) -> Option<InjectingAdapter> {
         }
     };
 
-    // GpuiInputActivity#gpuiA11yHost: the leaf view NativeActivity draws into.
-    let host = match env
-        .call_method(&activity, "gpuiA11yHost", "()Landroid/view/View;", &[])
-        .and_then(|v| v.l())
-    {
+    let host = match host_view(&mut env, &activity) {
         Ok(host) if !host.is_null() => host,
         other => {
             let _ = env.exception_clear();
-            log::warn!("a11y: gpuiA11yHost returned no view ({other:?}), accessibility stays off");
+            log::warn!("a11y: no content view ({other:?}), accessibility stays off");
             return None;
         }
     };

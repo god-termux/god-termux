@@ -1,0 +1,110 @@
+//! Настоящие `java.rs`, `editor.rs` и `keys.rs`, загруженные тестом в чистую виртуальную машину Android.
+#![allow(dead_code)]
+#[path = "../../../src/editor.rs"]
+mod editor;
+#[path = "../../../src/intake.rs"]
+mod intake;
+#[path = "../../../src/java.rs"]
+mod java;
+#[path = "../../../src/keys.rs"]
+mod keys;
+
+use jni::{
+    errors::Result,
+    objects::{JClass, JObject, JString},
+    Env,
+};
+use std::sync::Mutex;
+
+pub enum ImeEvent {
+    Direct(String),
+    Macro(i32, String),
+    Draft(String),
+    SendDraft(String),
+}
+
+/// Всё, что приложение получило от клавиатуры: по строке на событие.
+static LOG: Mutex<String> = Mutex::new(String::new());
+
+fn commit(event: ImeEvent) {
+    note(match event {
+        ImeEvent::Direct(text) => format!("direct {text:?}"),
+        ImeEvent::Macro(token, text) => format!("macro{token} {text:?}"),
+        ImeEvent::Draft(text) => format!("draft {text:?}"),
+        ImeEvent::SendDraft(text) => format!("send {text:?}"),
+    });
+}
+
+fn note(line: String) {
+    let mut log = java::lock(&LOG);
+    log.push_str(&line);
+    log.push('\n');
+}
+
+/// Вместо окна приложения: то, о чём его просят, попадает в журнал.
+mod jni_bridge {
+    use super::{java::Context, note, Env, Result};
+
+    pub const CLASS: &str = "dev.gpui.mobile.TerminalActivity";
+    pub const RELOAD: i32 = 3;
+
+    pub fn show_toast(_: &mut Env, _: &Context, text: &str, _: bool) -> Result<()> {
+        Ok(note(format!("toast {text:?}")))
+    }
+    pub fn share(text: &str) {
+        note(format!("share {text:?}"));
+    }
+    pub fn service_action(kind: i32) {
+        note(format!("action {kind}"));
+    }
+    pub fn request_storage() {
+        note("storage".into());
+    }
+}
+
+fn on_event(env: &mut Env, name: &str, this: &JObject, arg: &JObject, number: i32) -> Result<bool> {
+    if name == "test task" {
+        // Потоки приложения созданы не в Java: классы они находят иначе, чем главный.
+        let thread = std::thread::spawn(|| java::on_main(|_| Ok(java::lock(&LOG).push_str("task\n"))));
+        assert!(thread.join().is_ok());
+        return Ok(true);
+    }
+    match name {
+        "share" => intake::share(env, this, arg, number != 0).map(|()| true),
+        "receive" => intake::receive(env, this, arg).map(|()| true),
+        _ => editor::event(env, None, name, this, arg, number),
+    }
+}
+
+jni::bind_java_type! {
+    Test => "dev.gpui.mobile.EditorTest",
+    native_methods {
+        static extern fn missing { sig = () -> JString, fn = missing },
+        static extern fn events { sig = () -> JString, fn = events },
+        static extern fn use_draft { sig = (editor: JObject, token: jint, multiline: jboolean), fn = use_draft },
+        static extern fn use_terminal { sig = (editor: JObject), fn = use_terminal },
+    },
+}
+
+fn missing<'l>(env: &mut Env<'l>, _: JClass<'l>) -> Result<JString<'l>> {
+    let lost = java::missing(env).join("\n");
+    JString::new(env, lost)
+}
+
+fn events<'l>(env: &mut Env<'l>, _: JClass<'l>) -> Result<JString<'l>> {
+    let log = std::mem::take(&mut *java::lock(&LOG));
+    JString::new(env, log)
+}
+
+fn use_draft<'l>(env: &mut Env<'l>, _: JClass<'l>, view: JObject<'l>, token: i32, multiline: bool) -> Result<()> {
+    editor::forget();
+    let view = env.cast_local::<java::Editor>(view)?;
+    editor::type_into(true, token);
+    editor::adopt(env, &view, Some(multiline)).map(drop)
+}
+
+fn use_terminal<'l>(env: &mut Env<'l>, _: JClass<'l>, view: JObject<'l>) -> Result<()> {
+    editor::forget();
+    let view = env.cast_local::<java::Editor>(view)?;
+    editor::adopt(env, &view, None).map(drop)
+}

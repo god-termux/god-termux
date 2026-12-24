@@ -4157,7 +4157,7 @@ dependencies = [
  "gpui-pre",
  "gpui-pre-wgpu",
  "image",
- "jni 0.21.1",
+ "jni 0.22.5",
  "libc",
  "log",
  "md-5",

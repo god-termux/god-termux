@@ -19,7 +19,9 @@ Java остаётся тонкой оболочкой Activity (окно, IME, �
 - В `src/lib.rs` находятся `android_main`, общее состояние `Core`, корневой вид `Root` и маршрутизация ввода.
 - `src/pty.rs` открывает PTY и запускает оболочку. `src/session.rs` хранит парсер vt100, историю и диапазон выделения каждого сеанса.
 - `src/renderer.rs` рисует сетку и обрабатывает жесты. `src/split.rs` и `src/split_ui.rs` отвечают за раскладку панелей. Шторка, тулбар и меню находятся в `src/ui_chrome.rs`, полноэкранные страницы — в `src/pages.rs`.
-- `TerminalActivity.java` и `src/jni_bridge.rs` связывают Android с Rust. События IME различают прямой ввод, замену черновика и его отправку. `TerminalService.java` управляет уведомлением и блокировкой сна.
+- Java только сообщает о событиях: каждый класс Android пересылает их в `Rust.on`, решений в Java нет. Новую логику пишите в Rust, вызовы Android описаны в `src/java.rs` (крейт `jni` 0.22).
+- `src/jni_bridge.rs` — окно, клавиши (`src/keys.rs`), полный экран, разрешения, выход. `src/editor.rs` — поля ввода клавиатуры: события различают прямой ввод, замену черновика и его отправку. `src/service.rs` — уведомление и блокировка сна. `src/intake.rs` — «Поделиться» и termux-open.
+- `python3 tests/run.py ime` печатает в настоящее поле ввода внутри Android и ищет все классы и методы из `src/java.rs`. Экран и канал dsu не нужны.
 - `src/split_test.rs` проверяет касания и перерисовку GPUI без Android Activity. Инструкции по проверке рендерера находятся в [чеклисте](RENDER-CHECKLIST.md).
 - Оригинал интерфейса находится в `../app/src/main/`, `../terminal-view/` и `../termux-shared/`. Для справки доступны исходники GPUI в `~/.cargo/registry/src/*/gpui-pre-0.3.12/src/`.
 

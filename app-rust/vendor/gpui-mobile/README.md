@@ -25,6 +25,10 @@ native `InputConnection`. Include `GpuiInputActivity.java` and retain the usual
 example manifest. The picker imports documents into app cache before returning
 filesystem paths; it does not require broad storage permissions.
 
+A host with its own `InputConnection` can keep `NativeActivity`: pass a function to
+`android::jni::set_keyboard_handler` and it receives every request to show, hide or reset
+the keyboard.
+
 ## Accessibility (Android)
 
 GPUI's accessibility tree is exposed to TalkBack and to UiAutomator (`uiautomator dump`,
@@ -33,11 +37,10 @@ nothing to enable in Rust. A GPUI element becomes a node only when it has an id 
 for example `div().id("pay").role(gpui::Role::Button).aria_label("Pay")`. The tree is built
 only while an accessibility client is connected, so it costs nothing otherwise.
 
-The activity must extend `dev.gpui.mobile.GpuiInputActivity` (see above). It provides
-`gpuiA11yHost()`, the view the adapter attaches to, and an `AccessibilityManager` state
-listener that tells Rust when a client connects or the last one leaves. A host that does not
-extend it needs the same two pieces; without them accessibility stays off and a warning is
-logged.
+The adapter attaches to the activity's content view. `dev.gpui.mobile.GpuiInputActivity`
+(see above) also has an `AccessibilityManager` state listener that tells Rust when a client
+connects or the last one leaves. A host that does not extend it calls
+`android::jni::a11y_clients_changed` from its own listener.
 
 ## Android Java sources
 

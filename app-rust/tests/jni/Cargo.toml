@@ -1,0 +1,15 @@
+# Те же java.rs и editor.rs в маленькой библиотеке: её загружает тест внутри настоящего Android.
+[package]
+name = "jni-test"
+version = "0.0.0"
+edition = "2021"
+
+[lib]
+name = "terminal_demo"
+crate-type = ["cdylib"]
+
+[dependencies]
+jni = { version = "0.22", default-features = false }
+log = "0.4"
+
+[workspace]

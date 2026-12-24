@@ -1845,12 +1845,42 @@ pub(crate) fn restore_keyboard() {
     }
 }
 
+/// What GPUI asks of the soft keyboard.
+#[derive(Clone, Copy, Debug)]
+pub enum KeyboardRequest {
+    Show(crate::KeyboardType),
+    Hide,
+    /// The text changed under the IME: drop the unfinished word.
+    Reset,
+}
+
+static KEYBOARD_HANDLER: OnceLock<fn(KeyboardRequest)> = OnceLock::new();
+
+/// Lets an app serve the keyboard itself, so its activity need not extend `GpuiInputActivity`.
+/// The first handler stays for the life of the process.
+pub fn set_keyboard_handler(handler: fn(KeyboardRequest)) {
+    let _ = KEYBOARD_HANDLER.set(handler);
+}
+
+fn ask_app(request: KeyboardRequest) -> bool {
+    KEYBOARD_HANDLER.get().map(|handler| handler(request)).is_some()
+}
+
+/// For an activity that does not extend `GpuiInputActivity`: an accessibility client
+/// connected or the last one left.
+pub fn a11y_clients_changed(connected: bool) {
+    super::a11y::clients_changed(connected);
+}
+
 /// Show the UI-thread EditText proxy supplied by GpuiInputActivity.
 ///
 /// Unlike NativeActivity's key-event-only connection, its InputConnection
 /// supports composing text, commits and Unicode surrounding-text deletion.
 pub fn show_keyboard_android(keyboard_type: crate::KeyboardType) {
     *SHOWN_KEYBOARD.lock().expect("poisoned") = Some(keyboard_type);
+    if ask_app(KeyboardRequest::Show(keyboard_type)) {
+        return;
+    }
     let kind = match keyboard_type {
         crate::KeyboardType::Default => 0,
         crate::KeyboardType::EmailAddress => 1,
@@ -1885,7 +1915,7 @@ pub fn show_keyboard_android(keyboard_type: crate::KeyboardType) {
 pub fn hide_keyboard_android() {
     *SHOWN_KEYBOARD.lock().expect("poisoned") = None;
     let session = super::text_input::new_session();
-    let _ = with_env(|env| {
+    let _ = ask_app(KeyboardRequest::Hide) || with_env(|env| {
         let activity = activity(env)?;
         let result = env.call_method(
             &activity,
@@ -1896,13 +1926,17 @@ pub fn hide_keyboard_android() {
         env.exception_clear();
         result.map_err(|e| e.to_string())?;
         Ok(())
-    });
+    })
+    .is_ok();
     if let Some(app) = android_app() {
         app.hide_soft_input(false);
     }
 }
 
 pub(super) fn reset_keyboard_composition() {
+    if ask_app(KeyboardRequest::Reset) {
+        return;
+    }
     let session = super::text_input::new_session();
     let _ = with_env(|env| {
         let activity = activity(env)?;
