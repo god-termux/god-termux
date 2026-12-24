@@ -756,7 +756,7 @@ pub fn run_event_loop(app: &AndroidApp) {
             platform.quit_if_asked();
             if platform.should_quit() {
                 log::info!("run_event_loop: platform requested quit");
-                dispose_all_platform_views();
+                for_all_platform_views("disposeAll");
                 break;
             }
             platform.tick();
@@ -937,7 +937,7 @@ pub fn run_event_loop(app: &AndroidApp) {
                 }
             }
             // Pause platform views
-            pause_platform_views();
+            for_all_platform_views("pauseAll");
         }
 
         // 6. Resume / foreground
@@ -955,7 +955,7 @@ pub fn run_event_loop(app: &AndroidApp) {
                 }
             }
             // Resume platform views
-            resume_platform_views();
+            for_all_platform_views("resumeAll");
             rearm_deferred_system_chrome();
         }
 
@@ -1216,50 +1216,22 @@ fn refresh_safe_area(app: &AndroidApp, win: &super::window::AndroidWindow) {
     );
 }
 
-/// Pause all platform views when the app goes to background.
-fn pause_platform_views() {
+/// Calls `pauseAll`, `resumeAll` or `disposeAll` of the Java helper that owns the platform views.
+///
+/// An app without platform views need not ship that class, so it is not looked up for nothing.
+fn for_all_platform_views(method: &str) {
+    if crate::platform_view::PlatformViewRegistry::global().active_view_count() == 0 {
+        return;
+    }
     let _ = with_env(|env| {
-        if let Ok(helper_class) = find_app_class(env, "dev.gpui.mobile.GpuiPlatformView") {
-            let _ = env.call_static_method(
-                &helper_class,
-                jni::jni_str!("pauseAll"),
-                jni::jni_sig!("()V"),
-                &[],
-            );
-            env.exception_clear();
-        }
-        Ok(())
-    });
-}
-
-/// Resume all platform views when the app returns to foreground.
-fn resume_platform_views() {
-    let _ = with_env(|env| {
-        if let Ok(helper_class) = find_app_class(env, "dev.gpui.mobile.GpuiPlatformView") {
-            let _ = env.call_static_method(
-                &helper_class,
-                jni::jni_str!("resumeAll"),
-                jni::jni_sig!("()V"),
-                &[],
-            );
-            env.exception_clear();
-        }
-        Ok(())
-    });
-}
-
-/// Dispose all platform views during app shutdown.
-fn dispose_all_platform_views() {
-    let _ = with_env(|env| {
-        if let Ok(helper_class) = find_app_class(env, "dev.gpui.mobile.GpuiPlatformView") {
-            let _ = env.call_static_method(
-                &helper_class,
-                jni::jni_str!("disposeAll"),
-                jni::jni_sig!("()V"),
-                &[],
-            );
-            env.exception_clear();
-        }
+        let helper_class = find_app_class(env, "dev.gpui.mobile.GpuiPlatformView")?;
+        let _ = env.call_static_method(
+            &helper_class,
+            jni::strings::JNIString::from(method),
+            jni::jni_sig!("()V"),
+            &[],
+        );
+        env.exception_clear();
         Ok(())
     });
 }
