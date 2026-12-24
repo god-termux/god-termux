@@ -41,6 +41,68 @@ pub struct VtCallbacks {
     earlier: String,
     /// PATH и имена псевдонимов и функций от Bash.
     shell: Option<(String, String)>,
+    links: Links,
+}
+
+/// Ссылки за словами (OSC 8). Ячейки `vt100` их не хранят, поэтому помним текст ссылки
+/// и ищем его в строке под пальцем: так она находится и после прокрутки.
+#[derive(Default)]
+struct Links {
+    /// Адрес и место начала ссылки, которая сейчас выводится.
+    open: Option<(String, u16, u16)>,
+    /// Строка, начало и конец последней записи: программы рвут ссылку на куски при смене стиля.
+    last: Option<(u16, u16, u16)>,
+    /// Текст и адрес, новые в конце.
+    seen: std::collections::VecDeque<(String, String)>,
+}
+
+impl Links {
+    fn mark(&mut self, screen: &vt100::Screen, uri: String) {
+        let (row, col) = screen.cursor_position();
+        if let Some((uri, from, start)) = self.open.take() {
+            let (rows, cols) = screen.size();
+            if from == row && start < col {
+                self.add(screen, uri, row, start, col);
+            } else if from < row && row + 1 < rows {
+                // На последней строке экран мог сдвинуться, тогда начало уже не там.
+                for r in from..=row {
+                    let (a, b) = (if r == from { start } else { 0 }, if r == row { col } else { cols });
+                    self.add(screen, uri.clone(), r, a, b);
+                }
+            }
+        }
+        if uri.starts_with("https://") || uri.starts_with("http://") {
+            self.open = Some((uri, row, col));
+        }
+    }
+
+    fn add(&mut self, screen: &vt100::Screen, uri: String, row: u16, mut start: u16, end: u16) {
+        if let (Some((r, a, b)), Some((_, known))) = (self.last, self.seen.back()) {
+            if r == row && b == start && *known == uri {
+                start = a;
+                self.seen.pop_back();
+            }
+        }
+        self.last = Some((row, start, end));
+        let text = screen.contents_between(row, start, row, end);
+        self.seen.push_back((text.trim().to_string(), uri));
+        if self.seen.len() > 200 {
+            self.seen.pop_front();
+        }
+    }
+
+    fn at(&self, screen: &vt100::Screen, row: u16, col: u16) -> Option<&str> {
+        let (mut line, mut starts) = (String::new(), Vec::new());
+        for c in 0..screen.size().1 {
+            let Some(cell) = screen.cell(row, c).filter(|cell| !cell.is_wide_continuation()) else { continue };
+            starts.push((line.len(), c));
+            line.push_str(if cell.has_contents() { cell.contents() } else { " " });
+        }
+        let byte = starts.iter().rev().find(|(_, c)| *c <= col)?.0;
+        self.seen.iter().rev().filter(|(text, _)| !text.is_empty()).find_map(|(text, uri)| {
+            line.match_indices(text.as_str()).any(|(at, _)| (at..at + text.len()).contains(&byte)).then_some(uri.as_str())
+        })
+    }
 }
 
 impl Callbacks for VtCallbacks {
@@ -52,6 +114,7 @@ impl Callbacks for VtCallbacks {
                 self.prompt_fresh = !self.replaying;
             }
             [b"133", b"C", more @ ..] => self.entered = Some(!more.is_empty()),
+            [b"8", _, uri @ ..] => self.links.mark(screen, String::from_utf8_lossy(&uri.join(&b';')).into_owned()),
             [b"7777", b"garch", path, names] if !self.replaying => {
                 let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
                 self.shell = Some((text(path), text(names)));
@@ -633,6 +696,14 @@ impl Session {
         self.selection = Some((a.min(base + first), b.max(base + last)));
     }
 
+    fn occupied(&self, idx: usize) -> bool {
+        let screen = self.parser.screen();
+        let c = usize::from(screen.size().1.max(1));
+        screen
+            .cell((idx / c) as u16, (idx % c) as u16)
+            .is_some_and(|v| v.is_wide_continuation() || !v.contents().trim().is_empty())
+    }
+
     /// Проверяет, находится ли под ячейкой `idx` кликабельная `http(s)://` ссылка.
     pub fn url_at_cell(&self, idx: usize) -> Option<String> {
         let screen = self.parser.screen();
@@ -642,20 +713,35 @@ impl Session {
         if idx >= limit {
             return None;
         }
+        if let Some(uri) = self.parser.callbacks().links.at(screen, (idx / c) as u16, (idx % c) as u16) {
+            return Some(uri.to_string());
+        }
         let cell_occupied = screen
             .cell((idx / c) as u16, (idx % c) as u16)
             .is_some_and(|v| v.is_wide_continuation() || !v.contents().trim().is_empty());
         if !cell_occupied {
             return None;
         }
-        let (a, b) = self.word_bounds_at(idx);
+        let (mut a, mut b) = self.word_bounds_at(idx);
+        // Программы на весь экран переносят длинную ссылку сами, без пометки о переносе.
+        // Если слово дошло до края, а следующая строка начинается не с новой ссылки, это одно слово.
+        let continues = |start: usize| {
+            let text = screen.contents_between((start / c) as u16, 0, (start / c) as u16, c as u16);
+            continues_url(&text)
+        };
+        while a > 0 && a % c == 0 && continues(a) && self.occupied(a - 1) {
+            a = self.word_bounds_at(a - 1).0;
+        }
+        while (b + 1) % c == 0 && b + 1 < limit && continues(b + 1) {
+            b = self.word_bounds_at(b + 1).1;
+        }
         let token = screen.contents_between(
             (a / c) as u16,
             (a % c) as u16,
             (b / c) as u16,
             (b % c + 1) as u16,
         );
-        clean_url_token(&token)
+        clean_url_token(&token.replace('\n', ""))
     }
 
     /// Собирает весь текст сеанса (история + видимый экран) со склейкой перенесённых строк.
@@ -701,7 +787,18 @@ impl Session {
     /// Извлекает уникальные `http(s)://` ссылки из истории и экрана (сначала самые свежие, до 50 шт.).
     pub fn extract_urls(&mut self) -> Vec<String> {
     let _p = crate::prof::scope("vt.urls");
-        let transcript = self.extract_transcript();
+        let cols = usize::from(self.parser.screen().size().1.max(1));
+        // Ссылку, которую программа перенесла сама, склеиваем так же, как в `url_at_cell`.
+        let mut transcript = String::new();
+        let mut joins = false;
+        for line in self.extract_transcript().lines() {
+            if !transcript.is_empty() && !(joins && continues_url(line)) {
+                transcript.push('\n');
+            }
+            transcript.push_str(line);
+            let word = transcript.rsplit(char::is_whitespace).next().unwrap_or("");
+            joins = !line.is_empty() && line.chars().count() % cols == 0 && word.contains("http");
+        }
         let mut found: Vec<String> = Vec::new();
         for token in transcript.split(|ch: char| ch.is_whitespace() || "<>\"'`()[]{}".contains(ch))
         {
@@ -710,6 +807,11 @@ impl Session {
                     found.remove(pos);
                 }
                 found.push(url);
+            }
+        }
+        for (_, uri) in &self.parser.callbacks().links.seen {
+            if !found.contains(uri) {
+                found.push(uri.clone());
             }
         }
         found.reverse();
@@ -985,6 +1087,13 @@ pub fn encode_mouse_sequence(
     }
 }
 
+/// Может ли строка быть продолжением ссылки с предыдущей.
+fn continues_url(line: &str) -> bool {
+    !line.starts_with("http://")
+        && !line.starts_with("https://")
+        && line.starts_with(|ch: char| ch.is_ascii_alphanumeric() || "-._~:/?#[]@!$&'()*+,;=%".contains(ch))
+}
+
 fn clean_url_token(raw: &str) -> Option<String> {
     let start = [raw.find("https://"), raw.find("http://")]
         .into_iter()
@@ -1169,6 +1278,51 @@ mod tests {
             s.url_at_cell(10).as_deref(),
             Some("https://github.com/zed-industries/zed/releases/tag/v0.170.0")
         );
+    }
+
+    #[test]
+    fn urls_wrapped_by_the_program_itself_are_one_url() {
+        // So agy draws its sign-in page: every row on its own, no wrap flag.
+        let url = "https://accounts.test/o/oauth2/auth?client_id=88-36trc&redirect_uri=https%3A%2F%2Fa.test%2Fcb&state=YL_q7is";
+        let mut s = Session::new(1, 12, 30, 100);
+        s.feed(b"\x1b[?1049h\x1b[H If not:\r\n\r\n");
+        for part in url.as_bytes().chunks(30) {
+            s.feed(part);
+            s.feed(b"\r\n");
+        }
+        s.feed(b"\r\n Copy it\r\nhttps://second.test/abcdefghij\r\nhttps://third.test/x");
+        for idx in [2 * 30, 3 * 30 + 7, 4 * 30 + 29, 5 * 30 + 3] {
+            assert_eq!(s.url_at_cell(idx).as_deref(), Some(url), "cell {idx}");
+        }
+        assert_eq!(s.url_at_cell(2), None);
+        assert_eq!(s.url_at_cell(7 * 30 + 1), None);
+        assert_eq!(s.url_at_cell(8 * 30 + 4).as_deref(), Some("https://second.test/abcdefghij"));
+        assert_eq!(s.url_at_cell(9 * 30 + 4).as_deref(), Some("https://third.test/x"));
+        assert_eq!(s.extract_urls(), ["https://third.test/x", "https://second.test/abcdefghij", url]);
+    }
+
+    #[test]
+    fn links_behind_words_open() {
+        let mut s = Session::new(1, 6, 40, 100);
+        // The style changes inside the link, and one program closes and reopens it there.
+        s.feed("a \x1b]8;;https://a.test/?x=1;y=2\x07→ Click\x1b[4m \x1b[mhere\x1b]8;;\x07 end\r\n".as_bytes());
+        s.feed(b"\x1b]8;id=1;https://b.test/\x1b\\one\x1b]8;id=1;https://b.test/\x1b\\ two\x1b]8;;\x1b\\ two\r\n");
+        s.feed(b"\x1b]8;;file:///etc/passwd\x07local\x1b]8;;\x07\r\n");
+        assert_eq!(s.url_at_cell(0), None);
+        for idx in [2, 5, 9, 13] {
+            assert_eq!(s.url_at_cell(idx).as_deref(), Some("https://a.test/?x=1;y=2"), "cell {idx}");
+        }
+        assert_eq!(s.url_at_cell(15), None);
+        assert_eq!(s.url_at_cell(40 + 1).as_deref(), Some("https://b.test/"));
+        assert_eq!(s.url_at_cell(40 + 5).as_deref(), Some("https://b.test/"));
+        assert_eq!(s.url_at_cell(40 + 9), None);
+        assert_eq!(s.url_at_cell(80 + 1), None);
+        assert_eq!(s.extract_urls(), ["https://b.test/", "https://a.test/?x=1;y=2"]);
+        // Still there after scrolling and a new width.
+        s.feed(b"1\r\n2\r\n3\r\n4\r\n5\r\n");
+        s.resize(6, 50);
+        s.parser.screen_mut().set_scrollback(usize::MAX);
+        assert_eq!(s.url_at_cell(5).as_deref(), Some("https://a.test/?x=1;y=2"));
     }
 
     #[test]
