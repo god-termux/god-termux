@@ -96,8 +96,8 @@ pub enum PseudoElement {
     Before,
     After,
     Placeholder,
-    /// `::file-selector-button`: таких полей в библиотеке нет.
-    FileButton,
+    /// Есть в браузерах, но не здесь: правило цело и ни к чему не подходит.
+    Other,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -500,6 +500,8 @@ fn selector(t: &[Token], parent: Option<&[Selector]>) -> Result<Selector, String
     let mut parts: Vec<(Combinator, Compound)> = Vec::new();
     let mut spec = (0u16, 0u16, 0u16);
     let mut pseudo = None;
+    // Части полей вида `::-webkit-…`: своих `:disabled` у них нет.
+    let mut inner = false;
     let mut i = 0;
     let mut comb = Combinator::Descendant;
     let mut leading = false;
@@ -585,7 +587,16 @@ fn selector(t: &[Token], parent: Option<&[Selector]>) -> Result<Selector, String
                                 "before" => Some(PseudoElement::Before),
                                 "after" => Some(PseudoElement::After),
                                 "placeholder" if double => Some(PseudoElement::Placeholder),
-                                "file-selector-button" if double => Some(PseudoElement::FileButton),
+                                "first-line" | "first-letter" => Some(PseudoElement::Other),
+                                "file-selector-button" | "marker" | "selection" | "backdrop" | "cue" | "target-text" | "spelling-error" | "grammar-error"
+                                    if double =>
+                                {
+                                    Some(PseudoElement::Other)
+                                }
+                                n if double && n.starts_with("-webkit-") => {
+                                    inner = true;
+                                    Some(PseudoElement::Other)
+                                }
                                 _ => None,
                             };
                             if element.is_some() {
@@ -594,7 +605,8 @@ fn selector(t: &[Token], parent: Option<&[Selector]>) -> Result<Selector, String
                             } else if double {
                                 return Err(format!("the pseudo-element '::{n}' is not supported"));
                             } else {
-                                let state = matches!(&*n, "hover" | "active" | "focus" | "focus-visible" | "focus-within" | "disabled" | "enabled");
+                                let state = matches!(&*n, "hover" | "active" | "focus" | "focus-visible" | "focus-within")
+                                    || !inner && matches!(&*n, "disabled" | "enabled");
                                 if pseudo.is_some() && !state {
                                     return bad("a pseudo-element must be the last part");
                                 }
@@ -990,11 +1002,7 @@ impl Parser<'_, '_> {
             return;
         }
         let name = name.to_ascii_lowercase();
-        let name = match &*name {
-            // Старые и чужие имена.
-            "word-spacing" | "-webkit-tap-highlight-color" => &name,
-            n => n.strip_prefix("-webkit-").unwrap_or(n),
-        };
+        let name = modern(&name);
         let one = Prop::find(name);
         let many = longhands(name);
         if one.is_none() && many.is_none() {
@@ -1004,6 +1012,9 @@ impl Parser<'_, '_> {
         if v.iter().any(|t| matches!(t, Tok::Func(f) if &**f == "var")) {
             push(DeclValue::Var { name: name.into(), tokens: v.into() });
             return;
+        }
+        if name.starts_with("background") && crate::style::layers(&v).len() > 1 {
+            self.log.warn(pos, format!("the property '{name}' takes one layer: only the first one shows"));
         }
         if let Some(w) = wide_word(&v) {
             match one {
@@ -1108,7 +1119,7 @@ impl Parser<'_, '_> {
                     _ => self.log.warn(body[i].pos, "the selector of the keyframe is not valid"),
                 }
             }
-            let mut decls = self.decls(&body[open + 1..end - 1]);
+            let mut decls = self.decls(inside(body, open, end));
             let mut easing = None;
             decls.retain(|d| {
                 if let DeclValue::Set(Set::AnimationTiming(e)) = &d.value {
@@ -1123,6 +1134,17 @@ impl Parser<'_, '_> {
         }
         frames.sort_by(|a, b| a.at.total_cmp(&b.at));
         self.sheet.keyframes.push(Keyframes { name, frames, media });
+    }
+}
+
+/// Старые и чужие имена свойств.
+fn modern(name: &str) -> &str {
+    match name {
+        "word-spacing" | "-webkit-tap-highlight-color" => name,
+        "grid-gap" => "gap",
+        "grid-row-gap" => "row-gap",
+        "grid-column-gap" => "column-gap",
+        n => n.strip_prefix("-webkit-").unwrap_or(n),
     }
 }
 
@@ -1157,7 +1179,8 @@ fn supports(s: &mut S, depth: u32) -> Option<bool> {
         s.t = &s.t[end + 1..];
         if let [Tok::Ident(n), Tok::Colon, v @ ..] = inner {
             let n = n.to_ascii_lowercase();
-            return Some(n.starts_with("--") || wide_word(v).is_some() || parse_value(&n, v, "").is_some());
+            let n = modern(&n);
+            return Some(n.starts_with("--") || wide_word(v).is_some() || parse_value(n, v, "").is_some());
         }
         supports(&mut S::new(inner, ""), depth + 1)
     };

@@ -101,7 +101,7 @@ fn shadow(s: &Shadow, text: bool, current: Rgba) -> String {
 
 fn stops(list: &[Stop], current: Rgba) -> String {
     join(list, ", ", |s| {
-        let c = rgba(s.color.get(current));
+        let Some(c) = s.color.map(|c| rgba(c.get(current))) else { return s.at.as_ref().map(len).unwrap_or_default() };
         s.at.as_ref().map_or(c.clone(), |l| c + " " + &len(l))
     })
 }

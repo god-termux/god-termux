@@ -93,9 +93,42 @@ impl Math {
                 let (a, b) = m.eval(c);
                 (a * k, b * k)
             }
-            // Проценты внутри min/max разбор не пропускает.
+            // Проценты внутри min/max сюда не доходят: см. `Len::resolve`.
             Math::Min(v) => (v.iter().map(|m| m.eval(c).0).fold(f32::INFINITY, f32::min), 0.0),
             Math::Max(v) => (v.iter().map(|m| m.eval(c).0).fold(f32::NEG_INFINITY, f32::max), 0.0),
+        }
+    }
+    /// Стоят ли проценты внутри `min()` или `max()`: тогда итог зависит от основы.
+    fn mixed(&self) -> bool {
+        match self {
+            Math::Units(_) => false,
+            Math::Sum(v) => v.iter().any(Math::mixed),
+            Math::Min(v) | Math::Max(v) => v.iter().any(Math::has_pct),
+            Math::Scale(_, m) => m.mixed(),
+        }
+    }
+    /// То же выражение, где остались только пиксели и проценты.
+    fn settled(&self, c: &Ctx) -> Math {
+        let all = |v: &[Math]| v.iter().map(|m| m.settled(c)).collect();
+        match self {
+            Math::Units(_) => {
+                let (px, pct) = self.eval(c);
+                Math::Units(Units { px, pct, ..Units::default() })
+            }
+            Math::Sum(v) => Math::Sum(all(v)),
+            Math::Min(v) => Math::Min(all(v)),
+            Math::Max(v) => Math::Max(all(v)),
+            Math::Scale(k, m) => Math::Scale(*k, m.settled(c).into()),
+        }
+    }
+    /// Пиксели выражения из `settled` при основе `base` для процентов.
+    pub fn at(&self, base: f32) -> f32 {
+        match self {
+            Math::Units(u) => u.px + u.pct * base / 100.0,
+            Math::Sum(v) => v.iter().map(|m| m.at(base)).sum(),
+            Math::Scale(k, m) => k * m.at(base),
+            Math::Min(v) => v.iter().map(|m| m.at(base)).fold(f32::INFINITY, f32::min),
+            Math::Max(v) => v.iter().map(|m| m.at(base)).fold(f32::NEG_INFINITY, f32::max),
         }
     }
     fn has_pct(&self) -> bool {
@@ -118,6 +151,7 @@ pub enum Len {
     FitContent,
     /// Вычисленный вид: пиксели и проценты.
     Lin { px: f32, pct: f32 },
+    /// После вычисления остаётся, только если проценты стоят внутри `min()`.
     Calc(Arc<Math>),
 }
 
@@ -136,6 +170,7 @@ impl Len {
     pub fn get(&self, base: f32) -> Option<f32> {
         match self {
             Len::Lin { px, pct } => Some(px + pct * base / 100.0),
+            Len::Calc(m) => Some(m.at(base)),
             _ => None,
         }
     }
@@ -161,7 +196,7 @@ impl Len {
                 Tok::Func(_) => match calc(s)? {
                     Calc::Len(Math::Units(u)) => from_units(u),
                     Calc::Len(m) => Len::Calc(m.into()),
-                    Calc::Num(_) => return None,
+                    _ => return None,
                 },
                 _ => return None,
             };
@@ -218,6 +253,26 @@ fn units(n: f32, unit: &str) -> Option<Units> {
 enum Calc {
     Num(f32),
     Len(Math),
+    /// Градусы и секунды.
+    Deg(f32),
+    Sec(f32),
+}
+
+fn degrees(n: f32, unit: &str) -> Option<f32> {
+    Some(match unit {
+        "deg" => n,
+        "grad" => n * 0.9,
+        "rad" => n.to_degrees(),
+        "turn" => n * 360.0,
+        _ => return None,
+    })
+}
+fn seconds(n: f32, unit: &str) -> Option<f32> {
+    match unit {
+        "s" => Some(n),
+        "ms" => Some(n / 1000.0),
+        _ => None,
+    }
 }
 
 fn calc(s: &mut S) -> Option<Calc> {
@@ -252,14 +307,23 @@ fn calc(s: &mut S) -> Option<Calc> {
 }
 
 fn fold(args: Vec<Calc>, max: bool) -> Option<Calc> {
-    if args.iter().all(|a| matches!(a, Calc::Num(_))) {
-        let it = args.iter().map(|a| if let Calc::Num(n) = a { *n } else { 0.0 });
-        return Some(Calc::Num(if max { it.fold(f32::NEG_INFINITY, f32::max) } else { it.fold(f32::INFINITY, f32::min) }));
+    let plain = |of: fn(&Calc) -> Option<f32>| {
+        let v = args.iter().map(of).collect::<Option<Vec<f32>>>()?.into_iter();
+        Some(if max { v.fold(f32::NEG_INFINITY, f32::max) } else { v.fold(f32::INFINITY, f32::min) })
+    };
+    if let Some(v) = plain(|a| if let Calc::Num(n) = a { Some(*n) } else { None }) {
+        return Some(Calc::Num(v));
+    }
+    if let Some(v) = plain(|a| if let Calc::Deg(n) = a { Some(*n) } else { None }) {
+        return Some(Calc::Deg(v));
+    }
+    if let Some(v) = plain(|a| if let Calc::Sec(n) = a { Some(*n) } else { None }) {
+        return Some(Calc::Sec(v));
     }
     let mut out = Vec::new();
     for a in args {
         match a {
-            Calc::Len(m) if !m.has_pct() => out.push(m),
+            Calc::Len(m) => out.push(m),
             _ => return None,
         }
     }
@@ -281,6 +345,8 @@ fn sum(s: &mut S, depth: u32) -> Option<Calc> {
         };
         left = match (left, product(s, depth)?) {
             (Calc::Num(a), Calc::Num(b)) => Calc::Num(a + sign * b),
+            (Calc::Deg(a), Calc::Deg(b)) => Calc::Deg(a + sign * b),
+            (Calc::Sec(a), Calc::Sec(b)) => Calc::Sec(a + sign * b),
             (Calc::Len(Math::Units(a)), Calc::Len(Math::Units(b))) => Calc::Len(Math::Units(Units {
                 px: a.px + sign * b.px,
                 pct: a.pct + sign * b.pct,
@@ -312,6 +378,10 @@ fn product(s: &mut S, depth: u32) -> Option<Calc> {
             (Calc::Num(a), Calc::Num(b)) => Calc::Num(a * b),
             (Calc::Len(a), Calc::Num(b)) if divide => Calc::Len(scale(a, (b != 0.0).then(|| 1.0 / b)?)),
             (Calc::Len(a), Calc::Num(b)) | (Calc::Num(b), Calc::Len(a)) if !divide => Calc::Len(scale(a, b)),
+            (Calc::Deg(a), Calc::Num(b)) if divide => Calc::Deg((b != 0.0).then(|| a / b)?),
+            (Calc::Deg(a), Calc::Num(b)) | (Calc::Num(b), Calc::Deg(a)) if !divide => Calc::Deg(a * b),
+            (Calc::Sec(a), Calc::Num(b)) if divide => Calc::Sec((b != 0.0).then(|| a / b)?),
+            (Calc::Sec(a), Calc::Num(b)) | (Calc::Num(b), Calc::Sec(a)) if !divide => Calc::Sec(a * b),
             _ => return None,
         };
     }
@@ -345,6 +415,12 @@ fn atom(s: &mut S, depth: u32) -> Option<Calc> {
         }
         Tok::Dim(n, u) => {
             s.next();
+            if let Some(v) = degrees(*n, u) {
+                return Some(Calc::Deg(v));
+            }
+            if let Some(v) = seconds(*n, u) {
+                return Some(Calc::Sec(v));
+            }
             Some(Calc::Len(Math::Units(units(*n, u)?)))
         }
         Tok::Open('(') => {
@@ -378,14 +454,26 @@ pub fn positive(s: &mut S) -> Option<f32> {
 impl Val for Len {
     fn resolve(&mut self, c: &Ctx) {
         if let Len::Calc(m) = self {
-            let (px, pct) = m.eval(c);
-            *self = Len::Lin { px, pct };
+            *self = if m.mixed() {
+                Len::Calc(m.settled(c).into())
+            } else {
+                let (px, pct) = m.eval(c);
+                Len::Lin { px, pct }
+            };
         }
     }
     fn lerp(&self, to: &Self, t: f32) -> Option<Self> {
         match (self, to) {
             (Len::Lin { px: a, pct: p }, Len::Lin { px: b, pct: q }) => {
                 Some(Len::Lin { px: mix(*a, *b, t), pct: mix(*p, *q, t) })
+            }
+            (Len::Lin { .. } | Len::Calc(_), Len::Lin { .. } | Len::Calc(_)) => {
+                let part = |l: &Len, k: f32| match l {
+                    Len::Lin { px, pct } => Math::Units(Units { px: px * k, pct: pct * k, ..Units::default() }),
+                    Len::Calc(m) => Math::Scale(k, Box::new((**m).clone())),
+                    _ => Math::Units(Units::default()),
+                };
+                Some(Len::Calc(Math::Sum(vec![part(self, 1.0 - t), part(to, t)]).into()))
             }
             _ => None,
         }
@@ -412,6 +500,8 @@ impl Val for LineHeight {
     fn resolve(&mut self, c: &Ctx) {
         if let LineHeight::Len(l) = self {
             l.resolve(c);
+            // Проценты считаются от своего шрифта.
+            *l = Len::px(l.or0(c.em));
         }
     }
     fn lerp(&self, to: &Self, t: f32) -> Option<Self> {
@@ -523,12 +613,28 @@ fn color_func(s: &mut S) -> Option<Color> {
         if hsl && i == 0 {
             return angle(a).or_else(|| number(a));
         }
-        match a.next()? {
-            Tok::Num(n) if i == 3 => Some(*n),
-            Tok::Num(n) if !hsl => Some(n / 255.0),
-            Tok::Num(n) | Tok::Pct(n) => Some(n / 100.0),
-            _ => None,
-        }
+        let (n, pct) = match a.peek()? {
+            Tok::Pct(n) => {
+                a.next();
+                (*n, true)
+            }
+            Tok::Num(n) => {
+                a.next();
+                (*n, false)
+            }
+            Tok::Func(_) => match calc(a)? {
+                Calc::Num(n) => (n, false),
+                Calc::Len(Math::Units(u)) if u == (Units { pct: u.pct, ..Units::default() }) => (u.pct, true),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        Some(match pct {
+            true => n / 100.0,
+            false if i == 3 => n,
+            false if hsl => n / 100.0,
+            false => n / 255.0,
+        })
     };
     let c = [part(0, &mut a)?, part(1, &mut a)?, part(2, &mut a)?];
     let alpha = if a.done() { 1.0 } else { part(3, &mut a)? };
@@ -560,23 +666,30 @@ impl Val for Color {
 
 /// Угол в градусах.
 pub fn angle(s: &mut S) -> Option<f32> {
-    s.try_(|s| match s.next()? {
-        Tok::Num(0.0) => Some(0.0),
-        Tok::Dim(n, u) => match &**u {
-            "deg" => Some(*n),
-            "grad" => Some(n * 0.9),
-            "rad" => Some(n.to_degrees()),
-            "turn" => Some(n * 360.0),
+    s.try_(|s| match s.peek()? {
+        Tok::Func(_) => match calc(s)? {
+            Calc::Deg(v) => Some(v),
             _ => None,
         },
+        Tok::Num(0.0) => s.next().map(|_| 0.0),
+        Tok::Dim(n, u) => {
+            s.next();
+            degrees(*n, u)
+        }
         _ => None,
     })
 }
 
 pub fn time(s: &mut S) -> Option<f32> {
-    s.try_(|s| match s.next()? {
-        Tok::Dim(n, u) if &**u == "s" => Some(*n),
-        Tok::Dim(n, u) if &**u == "ms" => Some(n / 1000.0),
+    s.try_(|s| match s.peek()? {
+        Tok::Func(_) => match calc(s)? {
+            Calc::Sec(v) => Some(v),
+            _ => None,
+        },
+        Tok::Dim(n, u) => {
+            s.next();
+            seconds(*n, u)
+        }
         _ => None,
     })
 }
@@ -690,7 +803,8 @@ pub enum RadialSize {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stop {
-    pub color: Color,
+    /// `None` у подсказки: в этом месте цвет посередине между соседними.
+    pub color: Option<Color>,
     pub at: Option<Len>,
 }
 
@@ -786,8 +900,17 @@ impl Image {
 
 fn stops(parts: &mut [S]) -> Option<Vec<Stop>> {
     let mut out = Vec::new();
-    for p in parts {
-        let color = Color::parse(p)?;
+    let last = parts.len();
+    for (i, p) in parts.iter_mut().enumerate() {
+        let Some(color) = Color::parse(p).map(Some) else {
+            // Подсказка стоит только между двумя цветами.
+            let at = Some(Len::parse(p)?);
+            if !p.done() || i + 1 == last || out.last().is_none_or(|s: &Stop| s.color.is_none()) {
+                return None;
+            }
+            out.push(Stop { color: None, at });
+            continue;
+        };
         let at = Len::parse(p);
         let second = Len::parse(p);
         if !p.done() {
@@ -798,7 +921,7 @@ fn stops(parts: &mut [S]) -> Option<Vec<Stop>> {
             out.push(Stop { color, at: second });
         }
     }
-    (out.len() >= 2).then_some(out)
+    (out.iter().filter(|s| s.color.is_some()).count() >= 2).then_some(out)
 }
 
 pub fn url(s: &mut S) -> Option<Arc<str>> {

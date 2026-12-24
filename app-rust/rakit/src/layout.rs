@@ -6,7 +6,7 @@ use crate::form::Control;
 use crate::inline::{Flow, FlowBuilder};
 use crate::style::*;
 use crate::text::{line_height, Shaper};
-use crate::value::Len;
+use crate::value::{Len, Math, Units};
 use std::collections::HashMap;
 use std::sync::Arc;
 use taffy::prelude::{AvailableSpace, NodeId, Rect, Size};
@@ -50,7 +50,6 @@ pub struct LBox {
     first: Option<f32>,
     /// Размер содержимого области прокрутки.
     scroll: (f32, f32),
-    cache: Cache,
     grid: taffy::DetailedLayoutInfo<Arc<str>>,
 }
 
@@ -59,8 +58,19 @@ pub const NO_BOX: usize = usize::MAX;
 pub struct Tree<'a> {
     pub boxes: Vec<LBox>,
     #[allow(clippy::vec_box)] // taffy хранит указатели на эти значения
-    calcs: Vec<Box<[f64; 2]>>,
+    calcs: Vec<Box<Kept>>,
+    /// Кэш taffy для каждой коробки: нужен только на время раскладки.
+    caches: Vec<Cache>,
     pub shaper: &'a mut Shaper,
+}
+
+struct Step {
+    b: usize,
+    anchor: usize,
+    /// Место относительно родителя.
+    at: (f32, f32),
+    sticky: bool,
+    scrolls: bool,
 }
 
 /// Готовая раскладка одного документа.
@@ -76,6 +86,10 @@ pub struct Layout {
     pub root: usize,
     /// Докуда рисует коробка со всем содержимым, от её угла. `None`: где угодно.
     ink: Vec<Option<R>>,
+    /// Порядок расстановки коробок, один на раскладку.
+    steps: Vec<Step>,
+    /// Дети коробки идут сверху вниз: видимых можно искать делением пополам.
+    ordered: Vec<bool>,
 }
 
 pub struct Input<'a> {
@@ -108,7 +122,7 @@ impl Layout {
 
 pub fn run(input: &Input, shaper: &mut Shaper) -> Layout {
     shaper.tick();
-    let mut tree = Tree { boxes: Vec::new(), calcs: Vec::new(), shaper };
+    let mut tree = Tree { boxes: Vec::new(), calcs: Vec::new(), caches: Vec::new(), shaper };
     let Some(root) = build_element(&mut tree, input, input.root, true) else { return Layout::default() };
     // Корень держит абсолютные элементы без своего содержащего блока.
     let space = Size { width: AvailableSpace::Definite(input.width), height: AvailableSpace::Definite(input.height) };
@@ -123,7 +137,7 @@ pub fn run(input: &Input, shaper: &mut Shaper) -> Layout {
             }
         }
     }
-    let mut out = Layout { boxes, of, spans: HashMap::new(), texts: HashMap::new(), root, ink: vec![] };
+    let mut out = Layout { boxes, of, spans: HashMap::new(), texts: HashMap::new(), root, ink: vec![], steps: vec![], ordered: vec![] };
     for (i, b) in out.boxes.iter().enumerate() {
         let BoxKind::Lines(f) = &b.kind else { continue };
         for (k, s) in f.spans.iter().enumerate().filter(|s| s.1.node != NONE) {
@@ -143,6 +157,7 @@ pub fn run(input: &Input, shaper: &mut Shaper) -> Layout {
 
 impl Tree<'_> {
     pub fn push(&mut self, node: Id, kind: BoxKind, children: Vec<usize>, css: Arc<Style>, ts: TStyle) -> usize {
+        self.caches.push(Cache::new());
         self.boxes.push(LBox {
             node,
             kind,
@@ -157,15 +172,17 @@ impl Tree<'_> {
             anchor: NO_BOX,
             first: None,
             scroll: (0.0, 0.0),
-            cache: Cache::new(),
             grid: taffy::DetailedLayoutInfo::None,
         });
         self.boxes.len() - 1
     }
 
     fn calc(&mut self, px: f32, pct: f32) -> *const () {
-        self.calcs.push(Box::new([px as f64, pct as f64]));
-        let last: *const [f64; 2] = &**self.calcs.last().expect("just pushed");
+        self.keep(Math::Units(Units { px, pct, ..Units::default() }))
+    }
+    fn keep(&mut self, m: Math) -> *const () {
+        self.calcs.push(Box::new(Kept(m)));
+        let last: *const Kept = &**self.calcs.last().expect("just pushed");
         last.cast()
     }
     fn lp(&mut self, l: &Len) -> taffy::LengthPercentage {
@@ -173,6 +190,7 @@ impl Tree<'_> {
             Len::Lin { px, pct } if *pct == 0.0 => taffy::LengthPercentage::length(*px),
             Len::Lin { px, pct } if *px == 0.0 => taffy::LengthPercentage::percent(pct / 100.0),
             Len::Lin { px, pct } => taffy::LengthPercentage::calc(self.calc(*px, *pct)),
+            Len::Calc(m) => taffy::LengthPercentage::calc(self.keep((**m).clone())),
             _ => taffy::LengthPercentage::length(0.0),
         }
     }
@@ -181,6 +199,7 @@ impl Tree<'_> {
             Len::Lin { px, pct } if *pct == 0.0 => taffy::LengthPercentageAuto::length(*px),
             Len::Lin { px, pct } if *px == 0.0 => taffy::LengthPercentageAuto::percent(pct / 100.0),
             Len::Lin { px, pct } => taffy::LengthPercentageAuto::calc(self.calc(*px, *pct)),
+            Len::Calc(m) => taffy::LengthPercentageAuto::calc(self.keep((**m).clone())),
             _ => taffy::LengthPercentageAuto::auto(),
         }
     }
@@ -189,6 +208,7 @@ impl Tree<'_> {
             Len::Lin { px, pct } if *pct == 0.0 => taffy::Dimension::length(*px),
             Len::Lin { px, pct } if *px == 0.0 => taffy::Dimension::percent(pct / 100.0),
             Len::Lin { px, pct } => taffy::Dimension::calc(self.calc(*px, *pct)),
+            Len::Calc(m) => taffy::Dimension::calc(self.keep((**m).clone())),
             Len::MinContent => taffy::Dimension::min_content(),
             Len::MaxContent => taffy::Dimension::max_content(),
             Len::FitContent => taffy::Dimension::fit_content(),
@@ -331,6 +351,7 @@ impl Tree<'_> {
             Breadth::Len(Len::Lin { px, pct }) if *pct == 0.0 => Min::length(*px),
             Breadth::Len(Len::Lin { px, pct }) if *px == 0.0 => Min::percent(pct / 100.0),
             Breadth::Len(Len::Lin { px, pct }) => Min::calc(self.calc(*px, *pct)),
+            Breadth::Len(Len::Calc(m)) => Min::calc(self.keep((**m).clone())),
             _ => Min::auto(),
         };
         let max = match &t.1 {
@@ -340,9 +361,11 @@ impl Tree<'_> {
             Breadth::Len(Len::Lin { px, pct }) if *pct == 0.0 => Max::length(*px),
             Breadth::Len(Len::Lin { px, pct }) if *px == 0.0 => Max::percent(pct / 100.0),
             Breadth::Len(Len::Lin { px, pct }) => Max::calc(self.calc(*px, *pct)),
+            Breadth::Len(Len::Calc(m)) => Max::calc(self.keep((**m).clone())),
             Breadth::FitContent(Len::Lin { px, pct }) if *pct == 0.0 => Max::fit_content_px(*px),
             Breadth::FitContent(Len::Lin { px, pct }) if *px == 0.0 => Max::fit_content_percent(pct / 100.0),
             Breadth::FitContent(Len::Lin { px, pct }) => Max::fit_content_calc(self.calc(*px, *pct)),
+            Breadth::FitContent(Len::Calc(m)) => Max::fit_content_calc(self.keep((**m).clone())),
             _ => Max::auto(),
         };
         taffy::MinMax { min, max }
@@ -654,20 +677,31 @@ impl TraversePartialTree for Tree<'_> {
 
 impl CacheTree for Tree<'_> {
     fn cache_get(&mut self, n: NodeId, input: &LayoutInput) -> Option<LayoutOutput> {
-        self.boxes[ix(n)].cache.get(input)
+        self.caches[ix(n)].get(input)
     }
     fn cache_store(&mut self, n: NodeId, input: &LayoutInput, output: LayoutOutput) {
-        self.boxes[ix(n)].cache.store(input, output);
+        // Блоки с вертикальными полями taffy не запоминает, и во вложенных
+        // flex-колонках замеры множатся. Замеру flex поля не нужны.
+        let mut output = output;
+        if input.run_mode == RunMode::ComputeSize && input.sizing_mode == taffy::SizingMode::ContentSize {
+            output.top_margin = taffy::CollapsibleMarginSet::ZERO;
+            output.bottom_margin = taffy::CollapsibleMarginSet::ZERO;
+            output.margins_can_collapse_through = false;
+        }
+        self.caches[ix(n)].store(input, output);
     }
     fn cache_clear(&mut self, n: NodeId) {
-        self.boxes[ix(n)].cache.clear();
+        self.caches[ix(n)].clear();
     }
 }
 
+/// Taffy прячет в младших битах указателя свою метку, отсюда выравнивание.
+#[repr(align(8))]
+struct Kept(Math);
+
 pub fn resolve_calc(p: *const (), basis: f32) -> f32 {
     // Указатель создал `Tree::calc`: значение живёт, пока жива раскладка.
-    let v = unsafe { &*p.cast::<[f64; 2]>() };
-    v[0] as f32 + v[1] as f32 * basis / 100.0
+    unsafe { &*p.cast::<Kept>() }.0.at(basis)
 }
 
 impl Tree<'_> {
@@ -1092,6 +1126,25 @@ impl Layout {
             self.ink_of(self.root, &mut ink);
         }
         self.ink = ink;
+        let place = |c: usize| self.ink(c).map(|r| (r.y, r.bottom()));
+        self.ordered = self.boxes.iter().map(|b| {
+            let all = &b.children;
+            all.len() > 16 && all.iter().all(|c| place(*c).is_some()) && all.windows(2).all(|w| {
+                let (a, b) = (place(w[0]), place(w[1]));
+                a.map(|p| p.0) <= b.map(|p| p.0) && a.map(|p| p.1) <= b.map(|p| p.1)
+            })
+        }).collect();
+    }
+    /// Дети коробки, которые могут попасть между `top` и `bottom`.
+    pub(crate) fn between(&self, b: usize, top: f32, bottom: f32) -> &[usize] {
+        let all = &self.boxes[b].children[..];
+        if !self.ordered.get(b).is_some_and(|o| *o) {
+            return all;
+        }
+        // Точка запаса на округление далёких координат.
+        let from = all.partition_point(|c| self.ink(*c).is_some_and(|r| r.bottom() < top - 1.0));
+        let to = all.partition_point(|c| self.ink(*c).is_some_and(|r| r.y <= bottom + 1.0));
+        &all[from..to.max(from)]
     }
     fn ink_of(&self, b: usize, out: &mut [Option<R>]) -> Option<R> {
         let x = &self.boxes[b];
@@ -1118,43 +1171,57 @@ impl Layout {
         if self.is_empty() {
             return;
         }
-        let root = self.root;
-        self.place(dom, root, NO_BOX, 0.0, 0.0);
+        if self.steps.is_empty() {
+            let mut steps = Vec::with_capacity(self.boxes.len());
+            self.plan(self.root, NO_BOX, &mut steps);
+            self.steps = steps;
+        }
+        let steps = std::mem::take(&mut self.steps);
+        for s in &steps {
+            self.place(dom, s);
+        }
+        self.steps = steps;
     }
 
-    fn place(&mut self, dom: &mut Dom, b: usize, anchor: usize, ox: f32, oy: f32) {
-        let loc = self.boxes[b].layout.location;
-        let (mut x, mut y) = (ox + loc.x, oy + loc.y);
+    /// Порядок расстановки: родитель раньше детей. Между раскладками он не
+    /// меняется, поэтому прокрутка не обходит дерево и стили заново.
+    fn plan(&self, b: usize, anchor: usize, out: &mut Vec<Step>) {
+        let x = &self.boxes[b];
+        out.push(Step {
+            b,
+            anchor,
+            at: (x.layout.location.x, x.layout.location.y),
+            sticky: x.css.position == Position::Sticky,
+            scrolls: x.node != NONE && x.css.scrolls() && !matches!(x.kind, BoxKind::Control(..)),
+        });
+        for c in x.children.iter().filter(|c| !is_absolute(&self.boxes[**c].css)).chain(&x.hoisted) {
+            self.plan(*c, b, out);
+        }
+    }
+
+    fn place(&mut self, dom: &mut Dom, s: &Step) {
+        let (b, anchor) = (s.b, s.anchor);
+        let (ox, oy) = if anchor == NO_BOX { (0.0, 0.0) } else { self.boxes[anchor].inner };
+        let (mut x, mut y) = (ox + s.at.0, oy + s.at.1);
         self.boxes[b].anchor = anchor;
-        if self.boxes[b].css.position == Position::Sticky {
+        if s.sticky {
             let (dx, dy) = self.sticky(b, anchor, x, y);
             x += dx;
             y += dy;
         }
         self.boxes[b].x = x;
         self.boxes[b].y = y;
-        let node = self.boxes[b].node;
         let mut scroll = (0.0, 0.0);
-        if node != NONE && self.boxes[b].css.scrolls() && !matches!(self.boxes[b].kind, BoxKind::Control(..)) {
+        if s.scrolls {
             let (w, h) = self.scroll_size(b);
             let p = self.padding_box(b);
-            if let Some(e) = dom.elem_mut(node) {
+            if let Some(e) = dom.elem_mut(self.boxes[b].node) {
                 e.scroll.0 = e.scroll.0.clamp(0.0, (w - p.w).max(0.0));
                 e.scroll.1 = e.scroll.1.clamp(0.0, (h - p.h).max(0.0));
                 scroll = e.scroll;
             }
         }
         self.boxes[b].inner = (x - scroll.0, y - scroll.1);
-        for list in [false, true] {
-            let n = if list { self.boxes[b].hoisted.len() } else { self.boxes[b].children.len() };
-            for i in 0..n {
-                let c = if list { self.boxes[b].hoisted[i] } else { self.boxes[b].children[i] };
-                if !list && is_absolute(&self.boxes[c].css) {
-                    continue;
-                }
-                self.place(dom, c, b, x - scroll.0, y - scroll.1);
-            }
-        }
     }
 
     /// Сдвиг sticky: держит элемент у края прокрутки, но внутри родителя.

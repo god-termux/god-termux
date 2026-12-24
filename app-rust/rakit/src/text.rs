@@ -1,6 +1,6 @@
 //! Текст: что раскладке нужно от шрифтов, и кэш измеренных строк.
 use crate::style::{FontStyle, Style};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -70,6 +70,9 @@ pub struct Shaper {
     fonts: HashMap<FontKey, Arc<Vec<FontId>>>,
     metrics: HashMap<(FontId, u32), FontMetrics>,
     runs: HashMap<(FontId, u32, Box<str>), (Arc<Vec<Glyph>>, u32)>,
+    /// Знаки, которые в шрифте есть. Отказ не хранится: шрифт иероглифов
+    /// читается позже остальных.
+    known: HashSet<(FontId, char)>,
     age: u32,
 }
 
@@ -77,13 +80,14 @@ const MAX_RUNS: usize = 20_000;
 
 impl Shaper {
     pub fn new(engine: Box<dyn TextEngine>) -> Shaper {
-        Shaper { engine, fonts: HashMap::new(), metrics: HashMap::new(), runs: HashMap::new(), age: 0 }
+        Shaper { engine, fonts: HashMap::new(), metrics: HashMap::new(), runs: HashMap::new(), known: HashSet::new(), age: 0 }
     }
     /// Забывает всё измеренное: набор шрифтов изменился.
     pub fn reset(&mut self) {
         self.fonts.clear();
         self.metrics.clear();
         self.runs.clear();
+        self.known.clear();
     }
     /// Раз за раскладку: старые строки уходят из кэша.
     pub fn tick(&mut self) {
@@ -127,7 +131,7 @@ impl Shaper {
                 main
             } else {
                 // Знак, которого нет нигде, рисует основной шрифт.
-                fonts.iter().copied().find(|f| self.engine.has_glyph(*f, c)).unwrap_or(main)
+                fonts.iter().copied().find(|f| self.known.contains(&(*f, c)) || self.engine.has_glyph(*f, c) && self.known.insert((*f, c))).unwrap_or(main)
             };
             // Составные знаки остаются со своей буквой.
             let joins = matches!(c as u32, 0x300..=0x36f | 0x200d | 0xfe00..=0xfe0f);

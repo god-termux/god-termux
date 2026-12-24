@@ -65,6 +65,8 @@ pub struct Stats {
     pub nodes: usize,
     pub styled: usize,
     pub layouts: usize,
+    /// Всего раскладок с запуска.
+    pub laid: usize,
 }
 
 /// Слои отладочной разметки.
@@ -111,6 +113,8 @@ pub struct Ui {
     pub(crate) pointers: Vec<Pointer>,
     pub(crate) pointer: usize,
     pub(crate) focus: Focus,
+    /// Элементы под `:hover`, `:active` и `:focus`.
+    pub(crate) stated: Vec<Id>,
     pub(crate) fling: Option<crate::input::Fling>,
     /// Рисовать и то, что за краем экрана: тест сверяет так отсечение.
     #[doc(hidden)]
@@ -143,6 +147,7 @@ impl Ui {
             images: HashMap::new(),
             faces: HashSet::new(),
             pointers: vec![Pointer::default()],
+            stated: vec![],
             pointer: 0,
             focus: Focus::default(),
             fling: None,
@@ -240,12 +245,16 @@ impl Ui {
                 let added = (self.loader)(&f.src)
                     .map_err(|e| e.to_string())
                     .and_then(|data| self.shaper.engine.add_font(&f.family, f.weight, f.italic, Arc::new(data)));
+                let ready = added.is_ok();
                 if let Err(m) = added {
                     let message = format!("cannot load the font '{}': {m}", f.src);
                     self.world.log.push(Diagnostic { severity: Severity::Error, file: l.path.clone(), pos: Pos::default(), message });
                 }
-                self.faces.insert(key);
-                self.shaper.reset();
+                // Шрифт, которого пока нет, ищется снова при перезагрузке страницы.
+                if ready {
+                    self.faces.insert(key);
+                    self.shaper.reset();
+                }
             }
         }
         Some((plan, linked, files))
@@ -320,8 +329,9 @@ impl Ui {
                 continue;
             }
             let (main, root) = (doc.path.clone(), doc.root);
+            // До чтения: правка посреди него не должна потеряться.
+            let now = stamp(path);
             let Some(read) = self.read(&main) else {
-                let now = stamp(path);
                 if let Some(d) = self.slots[index as usize].doc.as_mut() {
                     d.files.insert(path.into(), now);
                 }
@@ -330,7 +340,12 @@ impl Ui {
             // Состояние переживает перезагрузку по id элементов.
             let mut kept: HashMap<String, (Option<Control>, (f32, f32), bool)> = HashMap::new();
             let focus = self.focused();
+            // Без id прокрутка находит своё место по пути от корня.
+            let mut places: Vec<(Vec<(Arc<str>, usize)>, (f32, f32))> = Vec::new();
             self.world.dom.walk(root, &mut |id, e| {
+                if e.id().is_none() && e.scroll != (0.0, 0.0) {
+                    places.push((self.world.dom.path(root, id), e.scroll));
+                }
                 if let Some(name) = e.id() {
                     let dirty = matches!(
                         &e.control,
@@ -349,6 +364,13 @@ impl Ui {
                         found.push((id, k));
                     }
                 });
+            }
+            if let Some(root) = self.slot(index).map(|d| d.root) {
+                for (path, scroll) in places {
+                    if let Some(e) = self.world.dom.follow(root, &path).and_then(|i| self.world.dom.elem_mut(i)) {
+                        e.scroll = scroll;
+                    }
+                }
             }
             let mut again = None;
             for (id, (control, scroll, focused)) in found {
@@ -379,8 +401,15 @@ impl Ui {
         }
         self.check_files();
     }
+    /// Забывает размеры картинок: их файлы могли появиться или измениться.
+    pub fn forget_images(&mut self) {
+        if !std::mem::take(&mut self.images).is_empty() {
+            self.world.relayout = true;
+        }
+    }
     /// Перечитывает изменённые файлы сразу, не дожидаясь своей очереди.
-    pub fn check_files(&mut self) {
+    /// `true`, если что-то перечитано.
+    pub fn check_files(&mut self) -> bool {
         self.watch_clock = 0.0;
         let mut changed = BTreeSet::new();
         for i in &self.order {
@@ -391,9 +420,14 @@ impl Ui {
                 }
             }
         }
-        for p in changed {
-            self.file_changed(&p);
+        for p in &changed {
+            // Страница и её стили, изменённые вместе, читаются один раз.
+            let fresh = |d: &Doc| d.files.get(p).is_some_and(|t| *t != stamp(p));
+            if self.order.iter().any(|i| self.slot(*i).is_some_and(fresh)) {
+                self.file_changed(p);
+            }
         }
+        !changed.is_empty()
     }
 
     // ------------------------------------------------------------ экран
@@ -469,6 +503,9 @@ impl Ui {
         self.world.localize = Some(Box::new(f));
         self.models_dirty = true;
     }
+    pub fn clear_localize(&mut self) {
+        self.models_dirty |= self.world.localize.take().is_some();
+    }
     /// Перевод из файла `ключ=значение`; строки с `#` это примечания.
     pub fn load_language(&mut self, path: &str) -> bool {
         let Ok(text) = self.read_text(path) else { return false };
@@ -543,7 +580,9 @@ impl Ui {
             let scope = e.scope;
             let Some(h) = binds.on.iter().find(|h| h.on == on) else { continue };
             let index = self.world.dom.node(*up).doc;
-            let args: Vec<Value> = h.args.iter().map(|a| self.world.eval(a, scope, index, h.pos)).collect();
+            // С неизвестным значением функция не вызывается: о нём уже сказано.
+            let args = h.args.iter().map(|a| self.world.try_eval(a, scope, index, h.pos)).collect::<Option<Vec<Value>>>();
+            let Some(args) = args else { return true };
             if let Some(f) = self.world.functions.get_mut(&h.name) {
                 f(&crate::bind::Call { name: &h.name, args: &args });
                 self.models_dirty = true;
@@ -780,12 +819,17 @@ impl Ui {
         self.dirty || self.models_dirty || self.input_running() || self.moving.iter().any(|i| motions(&self.world, *i).any(Motion::running))
     }
 
+    /// Кадры нужны только бесконечным анимациям: их можно рисовать реже.
+    pub fn only_endless(&self) -> bool {
+        !self.dirty && !self.models_dirty && !self.input_running() && self.moving.iter().all(|i| motions(&self.world, *i).all(Motion::endless))
+    }
+
     /// Двигает время и пересчитывает то, что изменилось. `true`, если
     /// картинка стала другой.
     pub fn update(&mut self, dt: f32) -> bool {
         let dt = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
         self.poll_files(dt);
-        self.stats = Stats { nodes: self.world.dom.len(), ..Stats::default() };
+        self.stats = Stats { nodes: self.world.dom.len(), laid: self.stats.laid, ..Stats::default() };
         let mut fired = Vec::new();
         let scrolled = self.advance_input(dt);
         let mut moved = false;
@@ -828,7 +872,9 @@ impl Ui {
                     styled: 0,
                 };
                 let root = pass.doc.root;
+                pass.doc.report.share(true);
                 pass.run(root, None, Dirty::Clean, true);
+                pass.doc.report.share(false);
                 self.stats.styled += pass.styled;
                 for (pos, message) in std::mem::take(&mut d.report.new) {
                     self.world.log.push(Diagnostic { severity: Severity::Warning, file: d.path.clone(), pos, message });
@@ -854,6 +900,7 @@ impl Ui {
                 d.layout.locate(&mut self.world.dom);
                 d.layout.measure_ink();
                 self.stats.layouts += 1;
+                self.stats.laid += 1;
                 (placed, changed) = (true, true);
             }
             self.slots[i as usize].doc = Some(d);
@@ -889,9 +936,13 @@ impl Ui {
         if let Some(i) = self.images.get(path) {
             return *i;
         }
-        let size = (self.loader)(path).ok().and_then(|b| image_size(&b));
+        let real = (self.loader)(path).ok().and_then(|b| image_size(&b));
+        let size = real.filter(|s| s.0.max(s.1) <= MAX_IMAGE);
         if size.is_none() {
-            let message = "cannot read the image: expected a PNG file".into();
+            let message = match real {
+                Some((w, h)) => format!("cannot read the image: {w} x {h} is larger than {MAX_IMAGE} x {MAX_IMAGE}"),
+                None => "cannot read the image: expected a PNG file".into(),
+            };
             self.world.log.push(Diagnostic { severity: Severity::Warning, file: path.into(), pos: Pos::default(), message });
         }
         self.images.insert(path.into(), size);
@@ -926,7 +977,10 @@ fn stamp(path: &str) -> Option<std::time::SystemTime> {
 }
 
 /// Размер из заголовка PNG.
-fn image_size(b: &[u8]) -> Option<(f32, f32)> {
+/// Больше этого видеокарта не примет, а память кончится.
+pub(crate) const MAX_IMAGE: f32 = 8192.0;
+
+pub(crate) fn image_size(b: &[u8]) -> Option<(f32, f32)> {
     if b.len() < 24 || !b.starts_with(b"\x89PNG\r\n\x1a\n") {
         return None;
     }
@@ -989,7 +1043,7 @@ impl Restyle<'_> {
             let mut c = self.doc.rules.compute(&self.world.dom, id, parent.map(|p| &**p), self.screen, self.doc.rem, None, &mut self.doc.report);
             if parent.is_none() {
                 if let (Some(f), true) = (self.font, c.style.font_family.is_empty()) {
-                    c.style.font_family = Arc::new(vec![f.clone()]);
+                    Arc::make_mut(&mut c.style).font_family = Arc::new(vec![f.clone()]);
                 }
                 let rem = c.style.fs();
                 down |= rem != self.doc.rem;
@@ -998,9 +1052,9 @@ impl Restyle<'_> {
             visible = shown && c.style.display != Display::None;
             let size = self.doc.layout.rect(id).map_or((0.0, 0.0), |r| (r.w, r.h));
             let had_box = self.doc.layout.rect(id).is_some();
-            let style = Arc::new(c.style);
+            let style = c.style;
             let Some(e) = self.world.dom.elem_mut(id) else { return };
-            let same = e.base.as_ref().is_some_and(|b| *b == style);
+            let same = e.base.as_ref().is_some_and(|b| Arc::ptr_eq(b, &style) || *b == style);
             down |= !same;
             let mut look = Look { rules: &self.doc.rules, screen: self.screen, rem: self.doc.rem, size };
             let old = e.base.take();
@@ -1108,17 +1162,28 @@ fn show(world: &mut World, doc: &mut Doc, screen: &Screen, at: Option<(Id, &Arc<
     if style.font_size != base.font_size {
         let own = e.motion.as_deref().map_or(vec![], |m| m.values(&base, size));
         let font = Some(style.fs());
-        let mut fresh = doc.rules.compute(&world.dom, id, at.map(|a| &**a.1), screen, doc.rem, font, &mut doc.report).style;
+        let mut style_now = doc.rules.compute(&world.dom, id, at.map(|a| &**a.1), screen, doc.rem, font, &mut doc.report).style;
+        let fresh = Arc::make_mut(&mut style_now);
         if fresh.font_family.is_empty() {
             fresh.font_family = base.font_family.clone();
         }
         down.iter().chain(&own).for_each(|s| fresh.set(s.clone()));
-        style = Arc::new(fresh);
+        style = style_now;
     }
     let Some(e) = world.dom.elem_mut(id) else { return };
-    if !Arc::ptr_eq(&style, &e.style) && *style != *e.style {
-        doc.relayout |= !fits(&style, &e.style);
-        doc.swaps.push((std::mem::replace(&mut e.style, style.clone()), style));
+    if !e.source.as_ref().is_some_and(|s| Arc::ptr_eq(&style, s)) {
+        if e.source.is_none() {
+            // Начальный стиль один на всех, коробок с ним нет.
+            doc.relayout |= *style != *e.style && !fits(&style, &e.style);
+            e.style = Arc::new((*style).clone());
+        } else if *style != *e.style {
+            doc.relayout |= !fits(&style, &e.style);
+            // Стиль каскада у соседей общий, а раскладка ищет коробки по
+            // адресу стиля: у каждого элемента он свой.
+            let own = Arc::new((*style).clone());
+            doc.swaps.push((std::mem::replace(&mut e.style, own.clone()), own));
+        }
+        e.source = Some(style);
     }
     for (i, slot) in [&mut e.before, &mut e.after].into_iter().enumerate() {
         let (Some(p), Some(old)) = (&e.pseudo[i], slot) else { continue };

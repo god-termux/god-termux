@@ -146,14 +146,13 @@ impl Ui {
             s.focus_visible = self.focus.visible || self.is_text(f);
             dom.chain(f).for_each(|i| want.entry(i).or_default().focus_within = true);
         }
-        let mut old = Vec::new();
-        for (i, n) in dom.nodes.iter().enumerate() {
-            if let crate::dom::Kind::Element(e) = &n.kind {
-                if e.state != want.get(&(i as Id)).copied().unwrap_or_default() {
-                    old.push(i as Id);
-                }
-            }
-        }
+        // Состояние есть только у тех, кому его дали в прошлый раз.
+        let mut old: Vec<Id> = self.stated.iter().copied().chain(want.keys().copied()).collect();
+        old.sort_unstable();
+        old.dedup();
+        old.retain(|i| (*i as usize) < dom.nodes.len() && dom.elem(*i).is_some_and(|e| e.state != want.get(i).copied().unwrap_or_default()));
+        self.stated.clear();
+        self.stated.extend(want.keys());
         for id in old {
             // Потомков состояние касается, только если об этом сказано в правилах.
             let reach = self.slot(self.world.dom.node(id).doc).map_or_else(Default::default, |d| d.rules.reach);
@@ -270,7 +269,10 @@ impl Ui {
         if p.touch && p.buttons != 0 && p.slide.is_none() && !p.page {
             let far = (x - p.start.0, y - p.start.1);
             let len = far.0.hypot(far.1);
-            if let Some(at) = self.alive(self.pointers[n].press).filter(|_| len > SLOP) {
+            let at = self.alive(self.pointers[n].press).filter(|_| len > SLOP);
+            if let Some(id) = at.filter(|i| far.0.abs() > far.1.abs() && matches!(self.control(*i), Some(Control::Range { .. }))) {
+                self.start_slide(id);
+            } else if let Some(at) = at {
                 let axes = match self.scrolls_both(at) {
                     true => (1.0, 1.0),
                     false if far.0.abs() > far.1.abs() => (1.0, 0.0),
@@ -344,24 +346,17 @@ impl Ui {
             if button == Button::Primary {
                 let alone = self.pointers.iter().all(|p| p.buttons == 0);
                 let p = &mut self.pointers[n];
-                (p.click, p.select, p.start, p.moved) = (hover, hover, (p.x, p.y), (0.0, 0.0));
+                // Палец по полю не выделяет: каретка встанет, когда он отпущен.
+                let select = hover.filter(|_| !p.touch);
+                (p.click, p.select, p.start, p.moved) = (hover, select, (p.x, p.y), (0.0, 0.0));
                 let at = self.alive(hover);
                 if alone && !self.pointers[n].touch {
                     self.focus_on_press(at);
                 }
-                if let Some(id) = at {
-                    self.start_slide(id);
-                }
-                if let Some(id) = at.filter(|i| self.is_text(*i)) {
-                    self.place_caret(id, false);
-                }
-                let touch = self.pointers[n].touch;
-                self.press_page(at, clicks, touch);
-                if clicks > 1 {
-                    if let Some(id) = at {
-                        self.select_in_field(id, clicks);
-                    }
-                    self.pointers[n].select = None;
+                // Палец мог начать прокрутку: ползунок, каретку и выделение
+                // он трогает, когда отпущен на месте.
+                if !self.pointers[n].touch || clicks > 1 && !caught {
+                    self.press_at(at, clicks);
                 }
             } else {
                 self.pointers[n].click = None;
@@ -393,6 +388,7 @@ impl Ui {
                 let (click, release) = (p.click.take(), p.hover);
                 (p.select, p.page) = (None, false);
                 let touch = p.touch;
+                let still = (p.x - p.start.0).hypot(p.y - p.start.1) <= SLOP;
                 p.axes = (1.0, 1.0);
                 if let Some(v) = p.pan.take() {
                     if let Some(at) = press.filter(|_| v.0.hypot(v.1) > 50.0) {
@@ -402,9 +398,13 @@ impl Ui {
                 self.end_slide();
                 self.sync_states();
                 if let (Some(a), Some(b)) = (self.alive(click), self.alive(release)) {
-                    if touch && self.pointers.iter().all(|p| p.buttons == 0) {
+                    let here = still || self.world.dom.is_inside(b, a);
+                    if touch && here && self.pointers.iter().all(|p| p.buttons == 0) {
                         // Палец ставит фокус, когда стало ясно, что это не прокрутка.
                         self.focus_on_press(Some(a));
+                        self.press_at(Some(a), 1);
+                        self.pointers[n].page = false;
+                        self.end_slide();
                     }
                     self.click(a, b);
                 }
@@ -417,6 +417,24 @@ impl Ui {
             return used;
         }
         self.pointer_used()
+    }
+
+    /// Нажатие двигает ползунок, ставит каретку и начинает выделение.
+    fn press_at(&mut self, at: Option<Id>, clicks: u32) {
+        let n = self.pointer;
+        if let Some(id) = at {
+            self.start_slide(id);
+        }
+        if let Some(id) = at.filter(|i| self.is_text(*i)) {
+            self.place_caret(id, false);
+        }
+        self.press_page(at, clicks, self.pointers[n].touch);
+        if clicks > 1 {
+            if let Some(id) = at {
+                self.select_in_field(id, clicks);
+            }
+            self.pointers[n].select = None;
+        }
     }
 
     /// Палец задержался на месте: выделяет слово под ним и открывает
@@ -442,6 +460,11 @@ impl Ui {
         }
         self.sync_states();
         true
+    }
+
+    /// Стоит ли палец на текстовом поле.
+    pub fn over_field(&self) -> bool {
+        self.alive(self.pointers[self.pointer].press).is_some_and(|i| self.is_text(i))
     }
 
     /// Щелчок без движения указателя.
@@ -802,6 +825,19 @@ impl Ui {
     }
     /// `change` текстового поля, если с прошлого раза текст стал другим.
     fn settle_text(&mut self, id: Id) {
+        if matches!(self.control(id), Some(Control::Text(f)) if f.half_number) {
+            // Числа так и не набрали: возвращается то, что в модели.
+            self.with_field(id, |f| f.half_number = false);
+            if let Some(v) = self.bound(id) {
+                let was = match self.control(id) {
+                    Some(Control::Text(f)) => f.settled.clone(),
+                    _ => String::new(),
+                };
+                self.world.set_control(id, &v);
+                // Модель могла измениться раньше, чем текст стёрли.
+                self.with_field(id, |f| f.settled = was);
+            }
+        }
         if let Some(Control::Text(f)) = self.world.dom.elem_mut(id).and_then(|e| e.control.as_mut()) {
             if f.settled != f.text {
                 f.settled = f.text.clone();
@@ -997,7 +1033,14 @@ impl Ui {
     fn edit(&mut self, id: Id, f: impl FnOnce(&mut crate::form::Field) -> bool) -> bool {
         let Some(Control::Text(old)) = self.control(id).cloned() else { return false };
         let mut new = old.clone();
-        if !f(&mut new) || new.text == old.text || !self.write(id, new.text.as_str().into()) {
+        if !f(&mut new) {
+            return false;
+        }
+        let same = new.text == old.text;
+        if !same {
+            new.half_number = half_number(new.text.trim()) && matches!(self.bound(id), Some(Value::Num(_)));
+        }
+        if !same && !new.half_number && !self.write(id, new.text.as_str().into()) {
             return false;
         }
         if let Some(e) = self.world.dom.elem_mut(id) {
@@ -1005,8 +1048,17 @@ impl Ui {
         }
         self.world.touch(id, Dirty::Own);
         self.dirty = true;
-        self.input_event(id);
+        if !same {
+            self.input_event(id);
+        }
         true
+    }
+    /// Значение модели, с которым связан элемент формы.
+    fn bound(&mut self, id: Id) -> Option<Value> {
+        let e = self.world.dom.elem(id)?;
+        let (scope, (name, pos)) = (e.scope, e.binds.value.clone()?);
+        let doc = self.world.dom.node(id).doc;
+        Some(self.world.eval(&crate::expr::Expr::Name(name.to_string()), scope, doc, pos))
     }
     fn with_field(&mut self, id: Id, f: impl FnOnce(&mut crate::form::Field)) {
         if let Some(Control::Text(x)) = self.world.dom.elem_mut(id).and_then(|e| e.control.as_mut()) {
@@ -1127,14 +1179,30 @@ impl Ui {
         let dot = bullet(&mut self.shaper, &css);
         let shown = f.shown(dot);
         let x = x - area.x + f.scroll;
-        // Ближайшая граница между знаками.
-        let mut best = (0, x.abs());
-        let mut i = 0;
+        // Строка меряется один раз, а точно только у ближайших границ.
+        let gap = css.letter_spacing.or0(0.0);
+        let runs = self.shaper.shape(&css, &shown);
+        let mut glyphs = runs.iter().flat_map(|r| r.glyphs.iter().map(|g| (r.start + g.start as usize, g.advance))).peekable();
+        let (mut marks, mut pen, mut from) = (vec![(0, 0.0f32)], 0.0f32, 0);
+        let (mut i, mut end) = (0, 0);
         while i < f.text.len() {
-            i = next_char(&f.text, i);
-            let d = (self.shaper.width(&css, &shown[..f.to_shown(i, dot)]) - x).abs();
+            let next = next_char(&f.text, i);
+            // У пароля вместо каждого знака точка.
+            end += if f.password { f.text[i..next].chars().count() * dot.len_utf8() } else { next - i };
+            i = next;
+            while let Some((_, w)) = glyphs.next_if(|g| g.0 < end) {
+                pen += w;
+            }
+            pen += gap * shown[from..end].chars().count() as f32;
+            from = end;
+            marks.push((i, pen));
+        }
+        let near = (0..marks.len()).min_by(|a, b| (marks[*a].1 - x).abs().total_cmp(&(marks[*b].1 - x).abs())).unwrap_or(0);
+        let mut best = (0, f32::INFINITY);
+        for (at, _) in &marks[near.saturating_sub(2)..(near + 3).min(marks.len())] {
+            let d = (self.shaper.width(&css, &shown[..f.to_shown(*at, dot)]) - x).abs();
             if d < best.1 {
-                best = (i, d);
+                best = (*at, d);
             }
         }
         self.with_field(id, |f| f.go(best.0, extend));
@@ -1238,6 +1306,14 @@ impl Ui {
     }
     pub fn clear_selection(&mut self) {
         self.dirty |= self.selection.take().is_some();
+    }
+    /// Выделен ли текст; дешевле, чем собирать его целиком.
+    pub fn has_selected_text(&self) -> bool {
+        let field = self.focused().and_then(|i| self.control(i));
+        if let Some(Control::Text(f)) = field.filter(|c| matches!(c, Control::Text(f) if f.caret != f.anchor)) {
+            return !f.password;
+        }
+        self.selection.is_some_and(|s| s.anchor != s.focus) && !self.selected_text().is_empty()
     }
     /// Выделенный текст поля или страницы.
     pub fn selected_text(&self) -> String {
@@ -1360,4 +1436,10 @@ fn tab_index(s: Option<&str>) -> Option<i64> {
     let end = digits.bytes().take_while(|b| b.is_ascii_digit()).count();
     let n = digits[..end].parse::<i64>().ok()? * sign;
     (i32::MIN as i64..=i32::MAX as i64).contains(&n).then_some(n)
+}
+
+/// Начало числа, которое ещё не набрали: `-`, `1e`, `1e-`.
+fn half_number(t: &str) -> bool {
+    let head = t.strip_suffix(['-', '+']).unwrap_or(t).strip_suffix(['e', 'E']);
+    matches!(t, "" | "-" | "+" | "." | "-." | "+.") || head.is_some_and(|n| n.parse::<f64>().is_ok())
 }

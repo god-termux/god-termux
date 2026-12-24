@@ -5,6 +5,7 @@ use skrifa::instance::{Location, Size};
 use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::raw::TableProvider;
 use skrifa::{FontRef, GlyphId, MetadataProvider};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 struct Face {
@@ -28,6 +29,8 @@ pub struct FileFonts {
     pub fallbacks: Vec<FontId>,
     /// Номер ещё не прочитанного шрифта иероглифов.
     late: Option<u32>,
+    /// Готовые планы шейпинга: их сборка дороже самой строки.
+    plans: HashMap<(u32, harfrust::Script), harfrust::ShapePlan>,
 }
 
 /// Файлы Android: имя в CSS, толщина и путь.
@@ -43,7 +46,11 @@ const SYSTEM: &[(&str, (u16, u16), bool, &str)] = &[
 ];
 /// Большой шрифт иероглифов читается, когда такой знак встретился.
 const LATE: &str = "/system/fonts/NotoSansCJK-Regular.ttc";
-const LATE_FROM: char = '\u{1100}';
+/// Письменности этого шрифта. Стрелок, значков и эмодзи в нём искать не
+/// стоит: чтение 32 МБ заметно, а рисуют их другие шрифты.
+fn is_late(c: char) -> bool {
+    matches!(c as u32, 0x1100..=0x11ff | 0x2e80..=0x9fff | 0xa960..=0xa97f | 0xac00..=0xd7ff | 0xf900..=0xfaff | 0xfe30..=0xfe4f | 0xff00..=0xffef | 0x1b000..=0x1b16f | 0x1f200..=0x1f2ff | 0x20000..=0x3ffff)
+}
 
 impl FileFonts {
     pub fn new() -> Self {
@@ -192,10 +199,11 @@ impl TextEngine for FileFonts {
     }
     fn has_glyph(&mut self, font: FontId, c: char) -> bool {
         if self.late == Some(font.0) {
-            if c < LATE_FROM {
+            if !is_late(c) {
                 return false;
             }
             self.late = None;
+            self.plans.retain(|k, _| k.0 != font.0);
             if let Ok(data) = std::fs::read(LATE) {
                 let f = &mut self.faces[font.0 as usize];
                 f.data = Arc::new(data);
@@ -233,7 +241,9 @@ impl TextEngine for FileFonts {
         buffer.push_str(text);
         buffer.set_direction(harfrust::Direction::LeftToRight);
         buffer.guess_segment_properties();
-        let shaped = shaper.shape(buffer, &[]);
+        let script = buffer.script();
+        let plan = self.plans.entry((font.0, script)).or_insert_with(|| harfrust::ShapePlan::new(&shaper, harfrust::Direction::LeftToRight, Some(script), None, &[]));
+        let shaped = shaper.shape_with_plan(plan, buffer, &[]);
         let place = |(info, pos): (&harfrust::GlyphInfo, &harfrust::GlyphPosition)| Glyph {
             id: info.glyph_id,
             start: info.cluster,
@@ -266,6 +276,7 @@ mod tests {
         let last = *list.last().unwrap();
         assert!(f.has_glyph(list[0], 'Ж') && !f.has_glyph(last, 'Ж'));
         assert!(f.faces[last.0 as usize].data.is_empty(), "без иероглифов файл не читается");
+        assert!(!f.has_glyph(last, '🚀') && f.faces[last.0 as usize].data.is_empty(), "эмодзи в нём не ищут");
         assert!(f.has_glyph(last, '漢'));
         let g = f.shape(last, 16.0, "漢");
         assert!(g[0].id > 0 && (g[0].advance - 16.0).abs() < 1.0);

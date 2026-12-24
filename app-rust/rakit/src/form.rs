@@ -29,6 +29,8 @@ pub struct Field {
     pub password: bool,
     /// Насколько текст ушёл влево, чтобы каретка была видна.
     pub scroll: f32,
+    /// Начало числа, которое модель ещё не приняла: пусто, `-` или `-.`.
+    pub half_number: bool,
     /// Текст при фокусе или прошлом `change`.
     pub settled: String,
 }

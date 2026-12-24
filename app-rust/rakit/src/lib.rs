@@ -21,6 +21,8 @@ pub mod input;
 pub mod paint;
 pub mod nav;
 #[cfg(feature = "raster")]
+mod cover;
+#[cfg(feature = "raster")]
 pub mod raster;
 pub mod show;
 #[cfg(feature = "raster")]

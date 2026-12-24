@@ -92,7 +92,7 @@ type Hit<'a> = (u8, u32, (u16, u16, u16), u32, &'a [Decl]);
 
 /// Стили элемента и его псевдоэлементов.
 pub struct Computed {
-    pub style: Style,
+    pub style: Arc<Style>,
     pub before: Option<Style>,
     pub after: Option<Style>,
     pub placeholder: Option<Style>,
@@ -188,7 +188,7 @@ impl Rules {
     pub fn compute(&self, dom: &Dom, id: Id, parent: Option<&Style>, screen: &Screen, rem: f32, font: Option<f32>, log: &mut Report) -> Computed {
         let mut hits: [Vec<Hit>; 4] = Default::default();
         let Some(e) = dom.elem(id) else {
-            return Computed { style: Style::initial(), before: None, after: None, placeholder: None };
+            return Computed { style: Arc::new(Style::initial()), before: None, after: None, placeholder: None };
         };
         let mut try_list = |list: Option<&Vec<Entry>>| {
             for x in list.into_iter().flatten() {
@@ -201,7 +201,7 @@ impl Rules {
                         Some(PseudoElement::Before) => 1,
                         Some(PseudoElement::After) => 2,
                         Some(PseudoElement::Placeholder) => 3,
-                        Some(PseudoElement::FileButton) => continue,
+                        Some(PseudoElement::Other) => continue,
                     };
                     hits[slot].push((*author as u8, rule.layer, sel.spec, x.order, &rule.decls));
                 }
@@ -220,7 +220,19 @@ impl Rules {
         }
         let [own, before, after, placeholder] = hits;
         let is_root = parent.is_none();
-        let style = build(own, parent, screen, rem, is_root, font, log);
+        // Свои стили элемента и размер из GPUI в ключ не входят.
+        let alone = e.inline.is_some() || is_root || font.is_some() || log.ready.is_none();
+        let key = parent.filter(|_| !alone).map(|p| (p as *const Style as usize, sorted(own.clone()).iter().map(|d| *d as *const Decl as usize).collect::<Vec<_>>()));
+        let style = match key.as_ref().and_then(|k| log.ready.as_ref()?.get(k)) {
+            Some(s) => s.clone(),
+            None => {
+                let s = Arc::new(build(own, parent, screen, rem, is_root, font, log));
+                if let (Some(k), Some(r)) = (key, &mut log.ready) {
+                    r.insert(k, s.clone());
+                }
+                s
+            }
+        };
         let rem = if is_root { style.fs() } else { rem };
         let mut pseudo = |h: Vec<Hit>| (!h.is_empty()).then(|| build(h, Some(&style), screen, rem, false, None, log));
         let shown = |s: Style| (matches!(s.content, crate::style::Content::Text(_)) && s.display != Display::None).then_some(s);
@@ -236,8 +248,15 @@ impl Rules {
 pub struct Report {
     seen: HashSet<(u32, u32, Arc<str>)>,
     pub new: Vec<(Pos, String)>,
+    /// Готовые стили за один проход: у соседей с одними правилами и одним
+    /// родителем они одинаковы.
+    ready: Option<HashMap<(usize, Vec<usize>), Arc<Style>>>,
 }
 impl Report {
+    /// Начало и конец прохода: вне его адреса родителей могут повториться.
+    pub fn share(&mut self, on: bool) {
+        self.ready = on.then(HashMap::new);
+    }
     fn once(&mut self, pos: Pos, name: &Arc<str>, message: String) {
         if self.seen.insert((pos.line, pos.col, name.clone())) {
             self.new.push((pos, message));

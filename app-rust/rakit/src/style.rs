@@ -242,6 +242,11 @@ macro_rules! properties {
                 let i = INITIAL.get_or_init(Style::initial);
                 Style { $($field: if $inh { parent.$field.clone() } else { i.$field.clone() },)* vars: parent.vars.clone(), ratio: parent.ratio }
             }
+            /// Общий начальный стиль: элемент держит его, пока не прошёл каскад.
+            pub fn first() -> Arc<Style> {
+                static FIRST: std::sync::OnceLock<Arc<Style>> = std::sync::OnceLock::new();
+                FIRST.get_or_init(|| Arc::new(Style::initial())).clone()
+            }
             pub fn get(&self, p: Prop) -> Set { match p { $(Prop::$var => Set::$var(self.$field.clone())),* } }
             pub fn set(&mut self, v: Set) { match v { $(Set::$var(v) => self.$field = v),* } }
             pub fn same(&self, o: &Style, p: Prop) -> bool { match p { $(Prop::$var => self.$field == o.$field),* } }
@@ -990,8 +995,42 @@ pub fn longhands(name: &str) -> Option<&'static [Prop]> {
     })
 }
 
+/// Слои фона: части между запятыми вне скобок.
+pub fn layers(value: &[Tok]) -> Vec<&[Tok]> {
+    let mut depth = 0;
+    value
+        .split(|t| {
+            match t {
+                Tok::Func(_) | Tok::Open(_) => depth += 1,
+                Tok::Close(_) => depth -= 1,
+                _ => {}
+            }
+            depth == 0 && *t == Tok::Comma
+        })
+        .collect()
+}
+
 /// Разбирает значение полного или сокращённого свойства.
 pub fn parse_value(name: &str, value: &[Tok], base: &str) -> Option<Vec<Set>> {
+    if name.starts_with("background") && name != "background-color" {
+        let list = layers(value);
+        if let [first, .., last] = list[..] {
+            // Виден один слой, верхний. Цвет в CSS стоит только в нижнем.
+            if list.iter().any(|l| l.is_empty()) {
+                return None;
+            }
+            let mut out = parse_value(name, first, base)?;
+            let color = |v: &[Set]| v.iter().position(|s| matches!(s, Set::BackgroundColor(_)));
+            let low = parse_value(name, last, base)?;
+            if let (Some(a), Some(b)) = (color(&out), color(&low)) {
+                if !matches!(&out[a], Set::BackgroundColor(Color::Rgba(c)) if c.a == 0.0) {
+                    return None;
+                }
+                out[a] = low[b].clone();
+            }
+            return Some(out);
+        }
+    }
     let mut s = S::new(value, base);
     let s = &mut s;
     if let Some(p) = Prop::find(name) {

@@ -621,3 +621,348 @@ fn press_restyles_only_what_rules_need() {
     p.ui.update(0.0);
     assert_eq!(p.css("b4", "color"), "rgb(0, 255, 0)");
 }
+
+/// Стили одинаковых элементов считаются один раз, но меняются порознь.
+#[test]
+fn equal_elements_change_apart() {
+    let mut p = page(
+        "body { margin: 0 } .a { height: 40px; background-color: #f00 } .a b { color: #f00 } .a:hover { background-color: #0f0 } .a:hover b { color: #0f0 }",
+        "<div class=a><b>one</b></div><div class=a><b>two</b></div><div class=a><b>three</b></div><div class=a style='background-color: #00f'><b>four</b></div>",
+    );
+    let count = |p: &mut Page, c: &str| format!("{:?}", p.ui.paint()).matches(c).count();
+    let (red, green, blue) = ("color: Rgba { r: 1.0, g: 0.0, b: 0.0", "color: Rgba { r: 0.0, g: 1.0, b: 0.0", "color: Rgba { r: 0.0, g: 0.0, b: 1.0");
+    assert_eq!((count(&mut p, red), count(&mut p, green), count(&mut p, blue)), (7, 0, 1));
+    for y in [20.0, 60.0, 20.0] {
+        p.ui.pointer_move(20.0, y);
+        p.ui.update(0.0);
+        assert_eq!(p.ui.stats().layouts, 0);
+        assert_eq!((count(&mut p, red), count(&mut p, green), count(&mut p, blue)), (5, 2, 1), "{y}");
+    }
+    p.ui.pointer_leave();
+    p.ui.update(0.0);
+    assert_eq!((count(&mut p, red), count(&mut p, green)), (7, 0));
+}
+
+#[test]
+fn endless_animations_are_told_apart() {
+    let css = "#a { height: 20px; animation: x 1s linear infinite, y 0.005s } @keyframes y { to { color: red } } #b { height: 20px; transition: opacity 0.2s } #b:hover { opacity: 0.5 } @keyframes x { to { opacity: 0 } }";
+    let mut p = page(css, "<div id=a></div><div id=b></div>");
+    p.ui.update(0.01);
+    assert!(p.ui.animating() && p.ui.only_endless());
+    // Переход рядом с ней идёт в полном темпе и кончается сам.
+    let r = p.ui.rect(p.ui.query(p.doc, "#b").unwrap()).unwrap();
+    p.ui.pointer_move(r.x + 5.0, r.y + 5.0);
+    p.ui.update(0.01);
+    p.ui.update(0.01);
+    assert!(!p.ui.only_endless());
+    p.ui.update(0.3);
+    p.ui.update(0.01);
+    assert!(p.ui.animating() && p.ui.only_endless());
+}
+
+#[test]
+fn unfinished_css_does_not_break_the_page() {
+    for css in ["@keyframes a{from{", "@keyframes a{from{color:red", "@keyframes a{", "@keyframes a{from{color:red}", "@keyframes a", "a::", "b{background:,"] {
+        let mut out = vec![];
+        rakit::css::parse_sheet(css, "", &mut rakit::diag::Log { file: "a.css".into(), out: &mut out });
+    }
+}
+
+#[test]
+fn percents_in_min_max_and_clamp() {
+    let mut p = page(
+        "#a { width: min(100%, 300px) } #b { width: min(50%, 300px) } #c { width: clamp(100px, 10% + 10px, 200px) }
+         #d { width: calc(max(25%, 50px) + 1em) } #e { padding-left: max(10%, 5px); width: 0 } #g { display: grid; grid-template-columns: min(50%, 90px) 1fr }",
+        "<div id=a></div><div id=b></div><div id=c></div><div id=d></div><div id=e></div><div id=g><i id=h></i><i id=k></i></div>",
+    );
+    let wide = |p: &Page| ["a", "b", "c", "d", "e", "h"].map(|i| p.ui.bounds(p.id(i)).unwrap().w);
+    assert_eq!(wide(&p), [300.0, 200.0, 100.0, 116.0, 40.0, 90.0]);
+    p.ui.set_viewport(200.0, 300.0, 1.0);
+    p.ui.update(0.0);
+    assert_eq!(wide(&p), [200.0, 100.0, 100.0, 66.0, 20.0, 90.0], "итог идёт за шириной экрана");
+    let mut p = page("#a { width: min(50%, 300px); height: 10px; transition: width 1s linear } #a.on { width: 0 }", "<div id=a data-class-on=\"n > 1\"></div>");
+    p.ui.set("m", "n", 2.0);
+    p.ui.update(0.0);
+    p.ui.update(0.5);
+    assert_eq!(p.ui.bounds(p.id("a")).unwrap().w, 100.0, "переход считает и такие длины");
+}
+
+#[test]
+fn calc_in_angles_times_and_colors() {
+    let mut p = page(
+        "#a { transform: rotate(calc(45deg * 2)); transition: opacity calc(0.1s * 2 + 100ms); color: rgb(calc(100 + 50) 0 0 / calc(25% * 2)) }
+         #b { background-image: linear-gradient(red, 30%, blue) } #d { grid-gap: 7px }
+         #e, #a::marker { width: 33px } #a::selection { color: red }",
+        "<div id=a></div><div id=b></div><div id=c></div><div id=d></div><div id=e></div>",
+    );
+    p.files.lock().unwrap().get_mut("p.css").unwrap().push_str("#c { background: linear-gradient(red, blue) no-repeat, linear-gradient(lime, blue) red }");
+    p.ui.file_changed("p.css");
+    p.ui.update(0.0);
+    let said = p.ui.take_diagnostics();
+    assert!(said.len() == 1 && said[0].to_string().contains("one layer"), "{said:?}");
+    assert_eq!((p.css("c", "background-color"), p.css("c", "background-image")), ("rgb(255, 0, 0)".into(), "linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255))".into()));
+    assert_eq!(p.css("a", "transform"), "rotate(90deg)");
+    assert_eq!(p.css("a", "transition-duration"), "0.3s");
+    assert_eq!(p.css("a", "color"), "rgba(150, 0, 0, 0.5)");
+    assert_eq!(p.css("b", "background-image"), "linear-gradient(rgb(255, 0, 0), 30%, rgb(0, 0, 255))");
+    assert_eq!(p.css("d", "row-gap"), "7px");
+    assert_eq!(p.css("e", "width"), "33px");
+}
+
+#[test]
+fn gradient_hint_moves_the_middle() {
+    let mut p = page("#a { width: 100px; height: 100px; background-image: linear-gradient(#000, 25%, #fff) }", "<div id=a></div>");
+    let stops = p.ui.paint().iter().find_map(|i| match &i.draw {
+        Draw::Fill { fill: Fill::Linear { stops, .. }, .. } => Some(stops.clone()),
+        _ => None,
+    });
+    let stops: Vec<(f32, f32)> = stops.unwrap().iter().map(|s| (s.0, s.1.r)).collect();
+    assert_eq!(stops, [(0.0, 0.0), (0.25, 0.5), (1.0, 1.0)]);
+}
+
+#[test]
+fn endless_animation_without_duration_is_over() {
+    let mut p = page("@keyframes s { to { opacity: 0 } } #a { animation: s infinite }", "<div id=a>a</div>");
+    p.ui.update(0.1);
+    p.ui.update(0.1);
+    assert!(!p.ui.animating());
+}
+
+#[test]
+fn broken_condition_hides() {
+    let mut p = page("", "<p id=ok data-if=\"!n || n\">a</p>");
+    let html = p.files.lock().unwrap()["p.html"].replace("!n || n", "!missing");
+    p.files.lock().unwrap().insert("p.html".into(), html);
+    p.ui.file_changed("p.html");
+    p.ui.update(0.0);
+    assert!(p.ui.find(p.doc, "ok").and_then(|e| p.ui.rect(e)).is_none());
+}
+
+#[test]
+fn number_field_can_be_cleared() {
+    let mut p = page("", "<input id=t data-value=\"n\"><input id=u>");
+    p.click("t");
+    p.ui.key(Key::SelectAll);
+    p.ui.key(Key::Delete);
+    let text = |p: &mut Page| {
+        p.ui.key(Key::SelectAll);
+        p.ui.selected_text()
+    };
+    p.ui.update(0.0);
+    assert_eq!((text(&mut p), p.ui.get("m", "n").unwrap()), ("".into(), 1.0.into()), "поле пустое, в модели прежнее число");
+    p.ui.text_input("-");
+    p.ui.text_input("7");
+    p.ui.update(0.0);
+    assert_eq!((text(&mut p), p.ui.get("m", "n").unwrap()), ("-7".into(), (-7.0).into()));
+    p.ui.key(Key::Delete);
+    p.click("u");
+    p.click("t");
+    assert_eq!(text(&mut p), "-7", "без числа поле возвращает значение модели");
+    // Число со степенью набирается по знаку и стирается с конца.
+    p.ui.key(Key::SelectAll);
+    for c in ["1", "e", "5"] {
+        p.ui.text_input(c);
+    }
+    assert_eq!((text(&mut p), p.ui.get("m", "n").unwrap()), ("1e5".into(), 100000.0.into()));
+    p.ui.key(Key::End);
+    p.ui.key(Key::Backspace);
+    assert_eq!(text(&mut p), "1e");
+    p.ui.text_input("-7");
+    // Замена на тот же текст снимает выделение.
+    p.ui.key(Key::SelectAll);
+    p.ui.text_input("-7");
+    assert_eq!(p.ui.selected_text(), "");
+}
+
+#[test]
+fn typed_text_outlives_the_type() {
+    let mut p = page("", "<input id=t type=password>");
+    p.ui.update(0.0);
+    p.click("t");
+    p.ui.text_input("тайна");
+    assert!(p.ui.focused_password());
+    let t = p.id("t");
+    p.ui.set_attribute(t, "type", Some("text"));
+    p.ui.update(0.0);
+    assert!(!p.ui.focused_password());
+    p.ui.key(Key::SelectAll);
+    assert_eq!(p.ui.selected_text(), "тайна");
+}
+
+/// Палец меняет ползунок только касанием на месте или движением вбок.
+#[test]
+fn finger_scrolls_over_a_slider() {
+    let mut p = page(
+        "#s { height: 100px; overflow: auto } #r { display: block; width: 200px; height: 40px; margin: 0 } #z { height: 500px }",
+        "<div id=s><input type=range id=r data-value=\"n\" min=0 max=100><div id=z></div></div>",
+    );
+    p.ui.set("m", "n", 50.0);
+    p.ui.update(0.0);
+    let n = |p: &Page| p.ui.get("m", "n").unwrap().as_f64().unwrap();
+    p.ui.set_pointer(1, true);
+    p.press(180.0, 30.0);
+    assert_eq!(n(&p), 50.0, "касание само ничего не меняет");
+    for y in [20.0, 10.0, 0.0] {
+        p.ui.pointer_move(180.0, y);
+        p.ui.update(0.016);
+    }
+    p.ui.pointer_button(Button::Primary, false);
+    assert_eq!(n(&p), 50.0, "вертикальная протяжка прокручивает");
+    let s = p.id("s");
+    assert!(p.ui.scroll(s).unwrap().1 > 10.0);
+    // Касание летящей страницы только останавливает её.
+    assert!(p.ui.moving_by_hand());
+    p.press(180.0, 5.0);
+    p.ui.pointer_button(Button::Primary, false);
+    assert_eq!(n(&p), 50.0);
+    p.ui.set_scroll(s, 0.0, 0.0);
+    p.ui.update(0.0);
+    p.press(100.0, 20.0);
+    p.ui.pointer_move(150.0, 22.0);
+    p.ui.pointer_move(192.0, 22.0);
+    assert_eq!(n(&p), 100.0, "вбок ползунок идёт за пальцем");
+    p.ui.pointer_button(Button::Primary, false);
+    p.press(8.0, 20.0);
+    p.ui.pointer_button(Button::Primary, false);
+    assert_eq!(n(&p), 0.0, "касание на месте ставит ползунок");
+}
+
+#[test]
+fn caret_lands_near_the_finger_in_a_long_field() {
+    let mut p = page("#t { width: 380px; letter-spacing: 1px }", "<input id=t>");
+    p.click("t");
+    let long = "мир и word fi ".repeat(1500);
+    p.ui.text_input(&long);
+    p.ui.key(Key::Home);
+    p.ui.update(0.0);
+    let start = std::time::Instant::now();
+    let r = p.ui.bounds(p.id("t")).unwrap();
+    p.press(r.x + 4.0, r.y + 5.0);
+    p.ui.pointer_move(r.x + 200.0, r.y + 5.0);
+    p.ui.pointer_button(Button::Primary, false);
+    assert!(start.elapsed().as_millis() < 1500, "{:?}", start.elapsed());
+    let got = p.ui.selected_text();
+    assert!(long.starts_with(&got) && (12..60).contains(&got.chars().count()), "{got}");
+}
+
+#[test]
+fn reload_keeps_the_scroll_without_an_id() {
+    let mut p = page("section { height: 100px; overflow: auto } section div { height: 900px }", "<section></section><section><div></div></section>");
+    let s = p.ui.query_all(p.doc, "section").unwrap()[1];
+    p.ui.set_scroll(s, 0.0, 70.0);
+    p.ui.update(0.0);
+    p.files.lock().unwrap().get_mut("p.html").unwrap().push_str("<!-- -->");
+    p.ui.file_changed("p.html");
+    p.ui.update(0.0);
+    let s = p.ui.query_all(p.doc, "section").unwrap()[1];
+    assert_eq!(p.ui.scroll(s), Some((0.0, 70.0)));
+}
+
+#[test]
+fn huge_blur_and_tiny_repeats_are_cheap() {
+    let mut p = page(
+        "#a { text-shadow: 0 0 9999px red; transform: rotate(3deg); box-shadow: inset 0 0 9999px red } #b { width: 390px; height: 4000px; background-image: linear-gradient(red, blue); background-size: 1px 1px }",
+        "<div id=a>text</div><div id=b></div>",
+    );
+    let start = std::time::Instant::now();
+    assert!(p.ui.snapshot(&mut Default::default()).is_some());
+    let mut tiles = rakit::tiles::Tiles::default();
+    p.ui.compose(&mut tiles, &mut |p| p);
+    assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+    assert!(!tiles.is_empty());
+    p.ui.set_viewport(400.0, 20.0, 1.0);
+    p.ui.update(0.0);
+    p.ui.compose(&mut tiles, &mut |p| p);
+    let all = tiles.len();
+    tiles.trim();
+    assert!(tiles.len() < all && tiles.take_gone().len() == all - tiles.len(), "лишние плитки отданы");
+}
+
+/// Палец, ушедший с поля или ползунка, их не трогает.
+#[test]
+fn finger_that_left_does_nothing() {
+    let mut p = page(
+        "#t, #r { display: block; width: 200px; height: 30px; margin: 0; padding: 0 } #z { height: 100px }",
+        "<input id=t value=\"some long text\"><input type=range id=r data-value=\"n\" min=0 max=100><div id=z></div><button id=b data-on-click=\"run(missing)\">b</button>",
+    );
+    p.ui.set_pointer(1, true);
+    p.press(100.0, 45.0);
+    p.ui.pointer_move(102.0, 100.0);
+    p.ui.pointer_button(Button::Primary, false);
+    assert_eq!(p.ui.get("m", "n").unwrap(), 1.0.into());
+    p.press(20.0, 10.0);
+    p.ui.pointer_move(22.0, 100.0);
+    p.ui.pointer_button(Button::Primary, false);
+    assert!(p.ui.focused_field().is_none(), "фокус не ставится");
+    p.click("t");
+    p.press(20.0, 10.0);
+    p.ui.pointer_move(90.0, 10.0);
+    p.ui.pointer_button(Button::Primary, false);
+    assert!(p.ui.focused_field().is_some() && p.ui.selected_text().is_empty(), "движение пальца по полю не выделяет");
+    p.click("b");
+    assert!(p.actions().is_empty(), "с неизвестным значением функция не вызывается");
+}
+
+#[test]
+fn a_checkbox_keeps_the_number() {
+    let mut p = page("", "<input type=checkbox id=c data-value=\"n\">");
+    p.click("c");
+    assert_eq!(p.ui.get("m", "n").unwrap(), 0.0.into());
+    p.click("c");
+    assert_eq!(p.ui.get("m", "n").unwrap(), 1.0.into());
+}
+
+#[test]
+fn line_height_and_layers_follow_css() {
+    let p = page(
+        "#a { line-height: min(100%, 40px) } #b { background-color: blue } @supports (grid-gap: 1px) { #b { width: 50px } }",
+        "<div id=a>a</div><div id=b>b</div>",
+    );
+    assert_eq!((p.ui.bounds(p.id("a")).unwrap().h, p.ui.bounds(p.id("b")).unwrap().w), (16.0, 50.0));
+    assert!(rakit::style::parse_value("background-color", &[], "").is_none());
+}
+
+/// Длинный текст рисует только видимые строки, а картинка от этого не меняется.
+#[test]
+fn long_text_paints_what_is_seen() {
+    let text: String = (0..3000).map(|i| format!("line {i}\n")).collect();
+    let mut p = page("body { height: 300px; overflow: auto } pre { margin: 0; text-shadow: 3px 4px 2px red }", &format!("<pre id=t>{text}</pre>"));
+    let body = p.id("body");
+    p.ui.set_scroll(body, 0.0, 31000.0);
+    p.ui.update(0.0);
+    let items = p.ui.paint().iter().filter(|i| matches!(i.draw, Draw::Text { .. })).count();
+    assert!((30..80).contains(&items), "{items}");
+    // Сдвинутый издалека элемент виден, хотя его строка за экраном.
+    let far = "x<br>".repeat(100);
+    let mut p = page("body { height: 300px } #t { height: 100px } #s { position: relative; top: -1900px }", &format!("<div id=t>{far}<span id=s>here</span></div>"));
+    let at = p.ui.bounds(p.id("s")).unwrap();
+    assert!(at.y > 0.0 && at.y < 300.0, "{at:?}");
+    let seen = |i: &rakit::paint::Item| matches!(&i.draw, Draw::Text { glyphs, .. } if glyphs.len() == 4);
+    assert!(p.ui.paint().iter().any(seen));
+}
+
+/// Самая глубокая страница помещается в половину стека потока рисования.
+#[test]
+fn deep_nesting_fits_the_stack() {
+    let run = || {
+        for kind in ["block", "flex", "grid", "inline-block", "inline"] {
+            let mut p = page(&format!("div {{ display: {kind}; padding: 1px }}"), "<p id=a>a</p>");
+            let deep = |n: usize| format!("<html><head><link rel=stylesheet href=p.css></head><body>{}<button>x</button>{}</body></html>", "<div>".repeat(n), "</div>".repeat(n));
+            p.files.lock().unwrap().insert("ok.html".into(), deep(60));
+            p.files.lock().unwrap().insert("deep.html".into(), deep(9000));
+            assert!(p.ui.load("ok.html").is_some());
+            p.ui.update(0.0);
+            p.ui.paint();
+            p.ui.pointer_move(5.0, 5.0);
+            assert!(p.ui.load("deep.html").is_none());
+            assert!(p.ui.take_diagnostics().iter().any(|d| d.to_string().contains("nest deeper")));
+            // Шаблон зовёт сам себя со дна.
+            let own = format!("<html><body><template id=x-a>{}<x-a></x-a>{}</template><x-a></x-a></body></html>", "<div>".repeat(60), "</div>".repeat(60));
+            p.files.lock().unwrap().insert("own.html".into(), own);
+            assert!(p.ui.load("own.html").is_some());
+            p.ui.update(0.0);
+            p.ui.paint();
+        }
+    };
+    std::thread::Builder::new().stack_size(1 << 20).spawn(run).unwrap().join().unwrap();
+}

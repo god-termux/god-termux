@@ -57,6 +57,10 @@ struct Parser<'a, 'b, 'c> {
 }
 
 /// Разбирает файл. `None`, если в нём есть ошибки (они уже в журнале).
+/// Обход дерева, стили и раскладка рекурсивны, а у потока рисования Android
+/// всего 2 МБ стека. Сколько уходит на уровень, меряет `tests/behaviour.rs`.
+const MAX_DEPTH: usize = 64;
+
 pub fn parse(src: &str, log: &mut Log) -> Option<TplElement> {
     let src = src.strip_prefix('\u{feff}').unwrap_or(src);
     let mut p = Parser { src, at: 0, pos: Pos { line: 1, col: 1 }, log, failed: false };
@@ -214,6 +218,9 @@ impl Parser<'_, '_, '_> {
                 }
                 if closed || is_void(&element.tag) {
                     push(&mut open, &mut roots, Tpl::Element(element));
+                } else if open.len() >= MAX_DEPTH {
+                    self.fail(start, format!("the elements nest deeper than {MAX_DEPTH} levels"));
+                    break;
                 } else {
                     open.push(element);
                 }
@@ -371,12 +378,26 @@ impl Parser<'_, '_, '_> {
 const MAX_TEMPLATE_DEPTH: usize = 32;
 const MAX_TEMPLATE_NODES: usize = 100_000;
 
+fn too_deep() -> String {
+    format!("the elements nest deeper than {MAX_DEPTH} levels: the rest does not show")
+}
+
 /// Подставляет шаблоны `<template id="my-tag">` вместо `<my-tag>`.
 pub fn expand_templates(root: &mut TplElement, log: &mut Log) {
     let mut templates = HashMap::new();
     collect(root, &mut templates, log);
     let mut budget = MAX_TEMPLATE_NODES;
-    root.children = expand(std::mem::take(&mut root.children), &templates, 0, &mut budget, log);
+    root.children = expand(std::mem::take(&mut root.children), &templates, 0, 1, &mut budget, log);
+    // Шаблоны вкладываются друг в друга: лишнее обрезается.
+    let mut open = vec![(root, 0)];
+    while let Some((e, depth)) = open.pop() {
+        if depth >= MAX_DEPTH && !e.children.is_empty() {
+            log.warn(e.pos, too_deep());
+            e.children.clear();
+        }
+        let inner = e.children.iter_mut().filter_map(|c| if let Tpl::Element(e) = c { Some(e) } else { None });
+        open.extend(inner.map(|e| (e, depth + 1)));
+    }
 }
 
 fn collect(e: &mut TplElement, out: &mut HashMap<String, Vec<Tpl>>, log: &mut Log) {
@@ -404,12 +425,18 @@ fn collect(e: &mut TplElement, out: &mut HashMap<String, Vec<Tpl>>, log: &mut Lo
     e.children = kept;
 }
 
-fn expand(nodes: Vec<Tpl>, t: &HashMap<String, Vec<Tpl>>, depth: usize, budget: &mut usize, log: &mut Log) -> Vec<Tpl> {
+/// `level` это глубина элемента: шаблон может звать сам себя.
+fn expand(nodes: Vec<Tpl>, t: &HashMap<String, Vec<Tpl>>, depth: usize, level: usize, budget: &mut usize, log: &mut Log) -> Vec<Tpl> {
     nodes
         .into_iter()
         .map(|node| {
             let Tpl::Element(mut e) = node else { return node };
             if e.done {
+                return Tpl::Element(e);
+            }
+            if level >= MAX_DEPTH && !(e.children.is_empty() && t.get(&e.tag).is_none()) {
+                log.warn(e.pos, too_deep());
+                e.children.clear();
                 return Tpl::Element(e);
             }
             if let Some(content) = t.get(&e.tag) {
@@ -419,12 +446,12 @@ fn expand(nodes: Vec<Tpl>, t: &HashMap<String, Vec<Tpl>>, depth: usize, budget: 
                     return Tpl::Element(e);
                 }
                 let mut given = Vec::new();
-                open_slots(expand(std::mem::take(&mut e.children), t, depth, budget, log), &mut given);
+                open_slots(expand(std::mem::take(&mut e.children), t, depth, level + 1, budget, log), &mut given);
                 let filled = fill_slots(content, &given, budget);
-                e.children = expand(filled, t, depth + 1, budget, log);
+                e.children = expand(filled, t, depth + 1, level + 1, budget, log);
                 e.done = true;
             } else {
-                e.children = expand(std::mem::take(&mut e.children), t, depth, budget, log);
+                e.children = expand(std::mem::take(&mut e.children), t, depth, level + 1, budget, log);
             }
             Tpl::Element(e)
         })

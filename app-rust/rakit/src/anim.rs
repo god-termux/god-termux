@@ -108,9 +108,15 @@ impl Motion {
     pub fn is_empty(&self) -> bool {
         self.transits.is_empty() && self.anims.is_empty()
     }
-    /// Идёт ли что-нибудь, что меняет кадр.
+    /// Идёт ли что-нибудь, что меняет кадр. Бесконечная анимация без
+    /// длительности даёт 0 × ∞, то есть не число, и сразу закончена.
     pub fn running(&self) -> bool {
-        !self.transits.is_empty() || self.anims.iter().any(|a| !a.paused && !(a.time >= a.delay + a.duration * a.count))
+        !self.transits.is_empty() || self.anims.iter().any(|a| !a.paused && (a.time < a.delay || a.time < a.delay + a.duration * a.count))
+    }
+
+    /// Идёт только то, что само не кончится: значки загрузки и подобное.
+    pub fn endless(&self) -> bool {
+        self.transits.is_empty() && self.anims.iter().all(|a| a.paused || a.time >= a.delay && (a.count.is_infinite() || a.time >= a.delay + a.duration * a.count))
     }
 
     /// Каскад дал новый стиль. `shown` это то, что было видно до этого.

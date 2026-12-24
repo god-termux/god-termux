@@ -83,6 +83,8 @@ pub struct Elem {
     pub base: Option<Arc<Style>>,
     /// Стиль, который видно: каскад плюс переходы и анимации.
     pub style: Arc<Style>,
+    /// Общий стиль, с которого снят `style`.
+    pub source: Option<Arc<Style>>,
     pub before: Option<Arc<Style>>,
     pub after: Option<Arc<Style>>,
     /// Стиль из каскада и движение `::before` и `::after`.
@@ -205,6 +207,27 @@ impl Dom {
     }
     pub fn is_inside(&self, id: Id, root: Id) -> bool {
         self.chain(id).any(|i| i == root)
+    }
+    /// Путь к элементу: имя и номер среди соседей с тем же именем.
+    pub fn path(&self, root: Id, id: Id) -> Vec<(Arc<str>, usize)> {
+        let mut out = Vec::new();
+        let mut at = id;
+        while at != root {
+            let (Some(e), up) = (self.elem(at), self.node(at).parent) else { break };
+            if up == NONE {
+                break;
+            }
+            let same = self.node(up).children.iter().take_while(|c| **c != at).filter(|c| self.elem(**c).is_some_and(|x| x.tag == e.tag));
+            out.push((e.tag.clone(), same.count()));
+            at = up;
+        }
+        out.reverse();
+        out
+    }
+    pub fn follow(&self, root: Id, path: &[(Arc<str>, usize)]) -> Option<Id> {
+        path.iter().try_fold(root, |at, (tag, n)| {
+            self.node(at).children.iter().copied().filter(|c| self.elem(*c).is_some_and(|e| e.tag == *tag)).nth(*n)
+        })
     }
     /// Элементы поддерева в порядке документа.
     pub fn walk(&self, root: Id, f: &mut dyn FnMut(Id, &Elem)) {

@@ -118,44 +118,44 @@ pub enum Expr {
 
 /// Откуда выражение берёт значения.
 pub trait Env {
+    /// О неизвестном имени сообщает сама среда: ей виднее, где его нет.
     fn get(&mut self, name: &str) -> Option<Value>;
     fn call(&mut self, name: &str, args: &[Value]) -> Option<Value>;
     fn report(&mut self, message: String);
 }
 
 impl Expr {
+    /// Ошибка внутри обрывает всё выражение, и значения у него нет: иначе
+    /// `!missing` было бы истиной.
     pub fn eval(&self, env: &mut dyn Env) -> Value {
-        match self {
+        self.run(env).unwrap_or(Value::Null)
+    }
+    pub fn run(&self, env: &mut dyn Env) -> Option<Value> {
+        Some(match self {
             Expr::Lit(v) => v.clone(),
-            Expr::Name(n) => env.get(n).unwrap_or_else(|| {
-                env.report(format!("the value '{n}' is not bound in the model"));
-                Value::Null
-            }),
+            Expr::Name(n) => env.get(n)?,
             Expr::Call(n, args) => {
-                let args: Vec<Value> = args.iter().map(|a| a.eval(env)).collect();
-                env.call(n, &args).unwrap_or_else(|| {
-                    env.report(format!("the function '{n}' is not registered"));
-                    Value::Null
-                })
+                let args = args.iter().map(|a| a.run(env)).collect::<Option<Vec<Value>>>()?;
+                match env.call(n, &args) {
+                    Some(v) => v,
+                    None => {
+                        env.report(format!("the function '{n}' is not registered"));
+                        return None;
+                    }
+                }
             }
-            Expr::Not(e) => Value::Bool(!e.eval(env).truthy()),
-            Expr::Bin(Op::And, a, b) => {
-                let left = a.eval(env);
-                if left.truthy() { b.eval(env) } else { left }
-            }
-            Expr::Bin(Op::Or, a, b) => {
-                let left = a.eval(env);
-                if left.truthy() { left } else { b.eval(env) }
-            }
+            Expr::Not(e) => Value::Bool(!e.run(env)?.truthy()),
+            Expr::Bin(Op::And, a, b) => Value::Bool(a.run(env)?.truthy() && b.run(env)?.truthy()),
+            Expr::Bin(Op::Or, a, b) => Value::Bool(a.run(env)?.truthy() || b.run(env)?.truthy()),
             Expr::Bin(op, a, b) => {
-                let (a, b) = (a.eval(env), b.eval(env));
+                let (a, b) = (a.run(env)?, b.run(env)?);
                 Value::Bool(match op {
                     Op::Eq => a == b,
                     Op::Ne => a != b,
                     _ => {
                         let (Value::Num(x), Value::Num(y)) = (&a, &b) else {
                             env.report(format!("'{}' compares only numbers", op.text()));
-                            return Value::Bool(false);
+                            return None;
                         };
                         match op {
                             Op::Lt => x < y,
@@ -166,7 +166,7 @@ impl Expr {
                     }
                 })
             }
-        }
+        })
     }
 }
 
@@ -314,7 +314,7 @@ impl P<'_> {
             }
             return Err("a text has no end quote".into());
         }
-        if c.is_ascii_digit() || c == '-' || c == '.' {
+        if c.is_ascii_digit() || matches!(c, '-' | '+' | '.') {
             let b = self.s.as_bytes();
             let mut end = 1;
             while end < b.len()
@@ -426,7 +426,10 @@ mod tests {
                 "hp" => Some(25.into()),
                 "item.name" => Some("меч".into()),
                 "f" => Some(0.1f32.into()),
-                _ => None,
+                _ => {
+                    self.report(format!("нет {n}"));
+                    None
+                }
             }
         }
         fn call(&mut self, n: &str, a: &[Value]) -> Option<Value> {
@@ -442,13 +445,15 @@ mod tests {
     #[test]
     fn values() {
         assert_eq!(ev("hp < 30 && hp >= 25"), "true");
-        assert_eq!(ev("!(hp == 25) || 'x'"), "x");
+        assert_eq!(ev("!(hp == 25) || 'x'"), "true");
         assert_eq!(ev("join(item.name, 2, true, 'a\\'b')"), "меч+2+true+a'b");
         assert_eq!(ev("-1.5"), "-1.5");
         assert_eq!(ev("f"), "0.1");
         assert_eq!(ev("'1' == 1"), "false");
         let mut t = T(vec![]);
-        assert_eq!(parse("'a' < 1").unwrap().eval(&mut t), Value::Bool(false));
+        assert_eq!(parse("'a' < 1").unwrap().eval(&mut t), Value::Null);
+        assert_eq!(parse("!zz").unwrap().eval(&mut T(vec![])), Value::Null, "ошибка обрывает выражение");
+        assert_eq!(ev("+5"), "5");
         assert_eq!(parse("zz").unwrap().eval(&mut t), Value::Null);
         assert_eq!(t.0.len(), 2);
     }

@@ -8,7 +8,8 @@ use crate::text::{FontId, Seg};
 use crate::value::{Affine, Rgba};
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 
 /// Рисунок больше этого, в точках экрана, делится на куски: при прокрутке
 /// дорисовываются только те, что появились.
@@ -16,13 +17,69 @@ const LARGE: f32 = 200_000.0;
 /// Сторона куска.
 const PIECE: f32 = 256.0;
 /// Столько кадров плитка живёт без дела.
-const KEEP: u64 = 120;
+const KEEP: u64 = 40;
 
 /// Шаг рисования на видеокарте. Всё в пикселях CSS, `mask` обрезает.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Op<T> {
     Quad { rect: R, radii: [f32; 4], color: Rgba, borders: [f32; 4], border: Rgba, mask: R },
     Tile { rect: R, image: T, mask: R },
+}
+
+/// Плитка, которую надо нарисовать.
+struct Job {
+    key: u64,
+    size: (u32, u32),
+    item: Item,
+    base: Affine,
+}
+impl Job {
+    /// Шрифты и картинки читает только основной поток.
+    fn alone(&self) -> bool {
+        matches!(&self.item.draw, Draw::Text { .. } | Draw::Nine { .. } | Draw::Fill { fill: Fill::Image { .. }, .. })
+    }
+    fn paint(&self, raster: &mut Raster, outline: &mut Outline, load: &mut Loader) -> Option<Pixmap> {
+        let mut pix = Pixmap::new(self.size.0, self.size.1)?;
+        raster.draw(&mut pix, std::slice::from_ref(&self.item), self.base, outline, load);
+        Some(pix)
+    }
+}
+/// Меньше стольких точек лишние потоки не окупаются.
+const SHARE: u64 = 200_000;
+
+/// Рисует плитки. Большую работу делят до четырёх потоков.
+fn paint_all(jobs: &[Job], raster: &mut Raster, outline: &mut Outline, load: &mut Loader) -> Vec<Option<Pixmap>> {
+    raster.trim();
+    let mut done: Vec<Option<Pixmap>> = jobs.iter().map(|_| None).collect();
+    let free: Vec<usize> = (0..jobs.len()).filter(|i| !jobs[*i].alone()).collect();
+    let area: u64 = free.iter().map(|i| jobs[*i].size.0 as u64 * jobs[*i].size.1 as u64).sum();
+    // Число ядер на Android читается из файлов, это полмиллисекунды.
+    static CORES: OnceLock<usize> = OnceLock::new();
+    let cores = || *CORES.get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get()));
+    let more = if area < SHARE { 0 } else { cores().min(4).min(free.len()) - 1 };
+    let next = AtomicUsize::new(0);
+    let work = || {
+        let (mut raster, mut out) = (Raster::default(), vec![]);
+        while let Some(i) = free.get(next.fetch_add(1, Ordering::Relaxed)) {
+            out.push((*i, jobs[*i].paint(&mut raster, &mut |_, _, _| None, &mut |_| None)));
+        }
+        out
+    };
+    std::thread::scope(|s| {
+        // Поток мог не создаться: тогда его долю сделают остальные.
+        let threads: Vec<_> = (0..more).filter_map(|_| std::thread::Builder::new().name("rakit".into()).spawn_scoped(s, work).ok()).collect();
+        for (i, job) in jobs.iter().enumerate().filter(|j| j.1.alone()) {
+            done[i] = job.paint(raster, outline, load);
+        }
+        let mut parts = work();
+        threads.into_iter().filter_map(|t| t.join().ok()).for_each(|p| parts.extend(p));
+        parts.into_iter().for_each(|(i, p)| done[i] = p);
+    });
+    // Сорвавшийся поток уносит свои плитки с собой.
+    for i in free.into_iter().filter(|i| done[*i].is_none()).collect::<Vec<_>>() {
+        done[i] = jobs[i].paint(raster, outline, load);
+    }
+    done
 }
 
 struct Tile<T> {
@@ -209,6 +266,16 @@ fn blank(d: &Draw, at: &R) -> bool {
     at.x >= hole.x + by && at.y >= hole.y + by && at.right() <= hole.right() - by && at.bottom() <= hole.bottom() - by
 }
 
+/// Кусок коробки между её рамками и углами: один цвет.
+fn plain(d: &Draw, at: &R) -> Option<Rgba> {
+    let Draw::Box { rect, radii, color, borders, .. } = d else { return None };
+    let by = radii.iter().fold(0f32, |a, r| a.max(r.0).max(r.1)) + 0.01;
+    let i = rect.inset(*borders);
+    let inside = at.x >= i.x && at.y >= i.y && at.right() <= i.right() && at.bottom() <= i.bottom();
+    let far = at.x >= rect.x + by && at.right() <= rect.right() - by || at.y >= rect.y + by && at.bottom() <= rect.bottom() - by;
+    (inside && far).then_some(*color)
+}
+
 /// Дальние края тени на кусок не влияют. Они ставятся на одно и то же
 /// расстояние, и вдоль всей стороны годится одна плитка.
 fn near(d: &Draw, at: &R) -> Option<Draw> {
@@ -254,6 +321,15 @@ impl<T: Clone> Tiles<T> {
         self.gone.extend(self.map.drain().map(|t| t.1.image));
         self.raster = Raster::default();
         self.boxes.clear();
+    }
+    /// Оставляет только плитки последнего кадра: страница стоит на месте.
+    pub fn trim(&mut self) {
+        let frame = self.frame;
+        self.drop_old(|used| used < frame);
+    }
+    fn drop_old(&mut self, is_old: impl Fn(u64) -> bool) {
+        let old: Vec<u64> = self.map.iter().filter(|t| is_old(t.1.used)).map(|t| *t.0).collect();
+        self.gone.extend(old.iter().filter_map(|k| self.map.remove(k)).map(|t| t.image));
     }
     pub fn len(&self) -> usize {
         self.map.len()
@@ -301,10 +377,7 @@ impl<T: Clone> Tiles<T> {
 
     /// Кусок рисунка `at` из запаса или нарисованный заново.
     #[allow(clippy::too_many_arguments)]
-    fn tile(
-        &mut self, item: &Item, draw: &Draw, m: Affine, at: R, (mask, hard): (R, bool), screen: &R, k: f32, outline: &mut Outline, load: &mut Loader,
-        make: &mut dyn FnMut(Pixmap) -> T, out: &mut Vec<Op<T>>,
-    ) {
+    fn tile(&mut self, item: &Item, draw: &Draw, m: Affine, at: R, (mask, hard): (R, bool), screen: &R, k: f32, jobs: &mut Vec<Job>, out: &mut Vec<Op<u64>>) {
         // Плитка на целых точках экрана.
         let area = if hard { at.cut(&mask) } else { at };
         let (x0, y0) = ((area.x * k + 0.01).floor(), (area.y * k + 0.01).floor());
@@ -325,29 +398,23 @@ impl<T: Clone> Tiles<T> {
             p.clip(&item.clip);
         }
         let key = p.h.finish();
-        let image = match self.map.get_mut(&key) {
-            Some(t) => {
-                t.used = self.frame;
-                t.image.clone()
-            }
-            None => {
-                let Some(mut pix) = Pixmap::new(w as u32, h as u32) else { return };
-                let one = [Item { m, clip: if hard { item.clip.clone() } else { None }, draw: draw.clone() }];
-                self.raster.draw(&mut pix, &one, Affine([k, 0.0, 0.0, k, -x0, -y0]), outline, load);
-                self.fresh += 1;
-                let image = make(pix);
-                self.map.insert(key, Tile { image: image.clone(), used: self.frame });
-                image
-            }
-        };
-        out.push(Op::Tile { rect: R { x: ox, y: oy, w: w / k, h: h / k }, image, mask: if hard { *screen } else { mask } });
+        if let Some(t) = self.map.get_mut(&key) {
+            t.used = self.frame;
+        } else if !jobs.iter().any(|j| j.key == key) {
+            let item = Item { m, clip: if hard { item.clip.clone() } else { None }, draw: draw.clone() };
+            jobs.push(Job { key, size: (w as u32, h as u32), item, base: Affine([k, 0.0, 0.0, k, -x0, -y0]) });
+        }
+        out.push(Op::Tile { rect: R { x: ox, y: oy, w: w / k, h: h / k }, image: key, mask: if hard { *screen } else { mask } });
     }
 
     /// Готовит кадр. `make` превращает нарисованную плитку в картинку хозяина.
     pub fn compose(&mut self, items: &[Item], screen: R, k: f32, outline: &mut Outline, load: &mut Loader, make: &mut dyn FnMut(Pixmap) -> T) -> Vec<Op<T>> {
         self.frame += 1;
         self.fresh = 0;
-        let mut out = Vec::with_capacity(items.len());
+        if self.boxes.len() > crate::raster::GLYPHS {
+            self.boxes.clear();
+        }
+        let (mut out, mut jobs): (Vec<Op<u64>>, _) = (Vec::with_capacity(items.len()), vec![]);
         for item in items {
             let shift = is_shift(&item.m);
             // Сдвиг вносится в рисунок. Рамки уже стоят на целых точках экрана,
@@ -380,7 +447,7 @@ impl<T: Clone> Tiles<T> {
                 }
             }
             if at.w * k * at.h * k <= LARGE {
-                self.tile(item, &draw, m, at, (mask, hard), &screen, k, outline, load, make, &mut out);
+                self.tile(item, &draw, m, at, (mask, hard), &screen, k, &mut jobs, &mut out);
                 continue;
             }
             // Сетка кусков стоит на рисунке, а не на экране.
@@ -402,16 +469,34 @@ impl<T: Clone> Tiles<T> {
                         continue;
                     }
                     let c = cut(&item.clip, &piece, &screen, k);
+                    if let Some(color) = plain(&draw, &piece).filter(|_| shift && !c.1 && whole(&piece)) {
+                        if color.a > 0.0 && !c.0.is_empty() {
+                            out.push(Op::Quad { rect: piece, radii: [0.0; 4], color, borders: [0.0; 4], border: Rgba::CLEAR, mask: c.0 });
+                        }
+                        continue;
+                    }
                     if !c.0.is_empty() && meets(&piece, &c.0) {
                         let close = if shift { near(&draw, &piece) } else { None };
-                        self.tile(item, close.as_ref().unwrap_or(&draw), m, piece, c, &screen, k, outline, load, make, &mut out);
+                        self.tile(item, close.as_ref().unwrap_or(&draw), m, piece, c, &screen, k, &mut jobs, &mut out);
                     }
                 }
             }
         }
+        for (job, pix) in jobs.iter().zip(paint_all(&jobs, &mut self.raster, outline, load)) {
+            if let Some(pix) = pix {
+                self.fresh += 1;
+                self.map.insert(job.key, Tile { image: make(pix), used: self.frame });
+            }
+        }
+        let out = out.into_iter().filter_map(|op| {
+            Some(match op {
+                Op::Tile { rect, image, mask } => Op::Tile { rect, image: self.map.get(&image)?.image.clone(), mask },
+                Op::Quad { rect, radii, color, borders, border, mask } => Op::Quad { rect, radii, color, borders, border, mask },
+            })
+        });
+        let out = out.collect();
         let frame = self.frame;
-        let old: Vec<u64> = self.map.iter().filter(|t| t.1.used + KEEP < frame).map(|t| *t.0).collect();
-        self.gone.extend(old.iter().filter_map(|k| self.map.remove(k)).map(|t| t.image));
+        self.drop_old(|used| used + KEEP < frame);
         out
     }
 }

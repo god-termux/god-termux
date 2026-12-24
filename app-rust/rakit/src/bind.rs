@@ -94,7 +94,7 @@ impl Plan {
     pub fn new(t: &TplElement, in_model: bool, log: &mut Log) -> Plan {
         let mut b = Binds { pos: t.pos, ..Binds::default() };
         let mut attrs = Vec::new();
-        let own_model = t.attr("data-model").is_some_and(|m| !m.is_empty());
+        let own_model = t.attr("data-model").is_some_and(|m| !m.trim().is_empty());
         for a in &t.attrs {
             let bad = |log: &mut Log, what: &str| log.warn(a.pos, what);
             if let Some((_, on)) = EVENTS.iter().find(|e| e.0 == a.name) {
@@ -118,8 +118,8 @@ impl Plan {
                 continue;
             }
             match a.name.as_str() {
-                "data-model" if a.value.is_empty() => bad(log, "the data-model value is empty: it uses no model"),
-                "data-model" => b.model = Some(a.value.as_str().into()),
+                "data-model" if a.value.trim().is_empty() => bad(log, "the data-model value is empty: it uses no model"),
+                "data-model" => b.model = Some(a.value.trim().into()),
                 "data-if" => match expr::parse(&a.value) {
                     Ok(e) => b.cond = Some(e),
                     Err(m) => bad(log, &format!("the data-if value is not valid: {m}")),
@@ -143,13 +143,13 @@ impl Plan {
                     _ => bad(log, "the data-value value is not valid: expected the name of a value, such as audio.volume"),
                 },
                 "data-l10n" if t.tag == "input" => bad(log, "data-l10n has no effect on an input element"),
-                "data-l10n" if a.value.is_empty() => bad(log, "the data-l10n value is empty: the element keeps its children"),
+                "data-l10n" if a.value.trim().is_empty() => bad(log, "the data-l10n value is empty: the element keeps its children"),
                 "data-l10n" => {
                     if t.children.iter().any(|c| matches!(c, Tpl::Element(_))) {
                         bad(log, "the text of data-l10n replaces the children of the element");
                     }
-                    let parts = parse_text(&a.value, |m| log.warn(a.pos, m));
-                    b.l10n = Some(parts.unwrap_or_else(|| vec![Part::Text(a.value.clone())]));
+                    let parts = parse_text(a.value.trim(), |m| log.warn(a.pos, m));
+                    b.l10n = Some(parts.unwrap_or_else(|| vec![Part::Text(a.value.trim().into())]));
                 }
                 n if n.starts_with("data-on-") => bad(log, &format!("the event attribute '{n}' is not supported")),
                 n => {
@@ -252,6 +252,18 @@ fn walk(v: &Value, path: &str) -> Option<Value> {
     }
 }
 
+/// Тип значения приложения сохраняется: набранный текст числа станет числом,
+/// а то, что ничем не станет, не записывается.
+fn keep_kind(old: Option<Value>, new: Value) -> Result<Value, &'static str> {
+    match (old, new) {
+        (Some(Value::Num(_)), Value::Str(s)) => s.trim().parse::<f64>().ok().filter(|n| n.is_finite()).map(Value::Num).ok_or("a number"),
+        (Some(Value::Num(_)), Value::Bool(b)) => Ok(Value::Num(b as u8 as f64)),
+        (Some(Value::Str(_)), Value::Num(_) | Value::Bool(_)) => Err("a text"),
+        (Some(Value::Bool(_)), Value::Num(n)) => Ok(Value::Bool(n != 0.0)),
+        (Some(Value::Bool(_)), Value::Str(_)) => Err("true or false"),
+        (_, v) => Ok(v),
+    }
+}
 /// Записывает значение на то место, где его нашёл бы `lookup`.
 pub fn store(map: &mut BTreeMap<String, Value>, path: &str, value: Value) -> bool {
     if let Some(v) = map.get_mut(path) {
@@ -289,18 +301,18 @@ impl Env for Eyes<'_> {
                 }
                 Scope::Model(model, _) => {
                     // Про отсутствующую модель сообщает её элемент.
-                    let Some(m) = self.models.get(model) else { return Some(Value::Null) };
+                    let Some(m) = self.models.get(model) else { return None };
                     if let Some(v) = lookup(m, name) {
                         return Some(v);
                     }
                     self.errors.push(format!("the value '{name}' is not bound in the model '{model}'"));
-                    return Some(Value::Null);
+                    return None;
                 }
-                _ => return Some(Value::Null),
+                _ => return None,
             }
         };
         self.errors.push(format!("the item '{item_name}' has no value '{name}'"));
-        Some(Value::Null)
+        None
     }
     fn call(&mut self, name: &str, args: &[Value]) -> Option<Value> {
         self.functions.get_mut(name).map(|f| f(&Call { name, args }))
@@ -344,8 +356,12 @@ impl World {
     }
 
     pub fn eval(&mut self, e: &Expr, scope: u32, doc: u32, pos: Pos) -> Value {
+        self.try_eval(e, scope, doc, pos).unwrap_or(Value::Null)
+    }
+    /// `None`, если в выражении ошибка.
+    pub fn try_eval(&mut self, e: &Expr, scope: u32, doc: u32, pos: Pos) -> Option<Value> {
         let mut eyes = Eyes { scopes: &self.scopes, scope, models: &self.models, functions: &mut self.functions, errors: vec![] };
-        let v = e.eval(&mut eyes);
+        let v = e.run(&mut eyes);
         for m in eyes.errors {
             self.fail(doc, pos, m, Severity::Error);
         }
@@ -374,6 +390,7 @@ impl World {
                     };
                     // Поле элемента списка: меняется запись в самом списке модели.
                     let Value::Map(mut m) = old else { return Err(format!("the item '{item}' has no value '{rest}'")) };
+                    let value = keep_kind(lookup(&m, rest), value).map_err(|kind| format!("the value '{name}' is {kind}"))?;
                     if !store(Arc::make_mut(&mut m), rest, value) {
                         return Err(format!("the item '{item}' has no value '{rest}'"));
                     }
@@ -389,15 +406,11 @@ impl World {
                 }
                 Scope::Model(model, _) => {
                     let map = self.models.get_mut(&model).ok_or_else(|| format!("the model '{model}' is missing"))?;
-                    // Тип значения приложения сохраняется.
-                    let value = match (lookup(map, name), value) {
-                        (None, _) => return Err(format!("the value '{name}' is not bound in the model '{model}'")),
-                        (Some(Value::Num(_)), Value::Str(s)) => match s.trim().parse::<f64>() {
-                            Ok(n) if n.is_finite() => Value::Num(n),
-                            _ => return Err(format!("the value '{name}' is a number")),
-                        },
-                        (_, v) => v,
-                    };
+                    let old = lookup(map, name);
+                    if old.is_none() {
+                        return Err(format!("the value '{name}' is not bound in the model '{model}'"));
+                    }
+                    let value = keep_kind(old, value).map_err(|kind| format!("the value '{name}' is {kind}"))?;
                     store(map, name, value);
                     return Ok(model);
                 }
@@ -497,7 +510,8 @@ impl World {
             host: vec![],
             inline: None,
             base: None,
-            style: Arc::new(Style::initial()),
+            source: None,
+            style: Style::first(),
             before: None,
             after: None,
             pseudo: [None, None],
@@ -779,7 +793,7 @@ impl World {
             Some(Control::Text(f)) => {
                 let t = one_line(&v.to_string());
                 // «1.» пока печатают число, это то же самое число.
-                let same = f.text == t || matches!(v, Value::Num(n) if f.text.trim().parse() == Ok(*n));
+                let same = f.text == t || matches!(v, Value::Num(n) if f.half_number || f.text.trim().parse() == Ok(*n));
                 if !same {
                     f.settled = t.clone();
                     f.set(t);
@@ -840,7 +854,12 @@ impl World {
                 }
             }
             "type" if e.control.is_some() => {
-                e.control = control_of(e);
+                let new = control_of(e);
+                let old = std::mem::replace(&mut e.control, new);
+                // «Показать пароль»: набранный текст остаётся.
+                if let (Some(Control::Text(new)), Some(Control::Text(old))) = (&mut e.control, old) {
+                    *new = crate::form::Field { password: new.password, ..old };
+                }
                 self.relayout = true;
             }
             _ => {}

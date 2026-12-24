@@ -115,9 +115,18 @@ pub struct Flow {
     atomics: std::collections::HashMap<usize, Arc<Style>>,
     /// Элементы, чьё начало перешло на следующую строку.
     pending: Vec<u32>,
+    /// Прошлый итог: ширина, начало и размеры. Taffy меряет одно и то же
+    /// по нескольку раз.
+    same: Option<(f32, (f32, f32), Lines)>,
+    /// Самая широкая и самая узкая ширина содержимого.
+    widths: [Option<f32>; 2],
 }
 
 impl Flow {
+    /// Только текст: итог зависит от одной ширины.
+    fn is_plain(&self) -> bool {
+        !self.units.iter().any(|u| matches!(u.what, What::Atomic(..) | What::Float(_) | What::Abs(_)))
+    }
     pub(crate) fn restyle(&mut self, fix: &dyn Fn(&mut Arc<Style>)) {
         fix(&mut self.css);
         self.spans.iter_mut().for_each(|s| fix(&mut s.css));
@@ -186,6 +195,8 @@ impl<'t, 'a, 'i> FlowBuilder<'t, 'a, 'i> {
             xs: vec![],
             atomics: Default::default(),
             pending: vec![],
+            same: None,
+            widths: [None; 2],
         };
         FlowBuilder { t, input, flow, last_space: false, line_start: true }
     }
@@ -335,7 +346,7 @@ impl<'t, 'a, 'i> FlowBuilder<'t, 'a, 'i> {
         let gap = letter_spacing(css);
         let index = self.flow.texts.len() as u32;
         let wraps = if css.wraps() { WRAPS } else { 0 };
-        let tab = shaper.width(css, " ") * TAB_SPACES;
+        let tab = if text.contains('\t') { shaper.width(css, " ") * TAB_SPACES } else { 0.0 };
         let mut glyphs: Vec<(FontId, Glyph)> = Vec::new();
         for run in shaper.shape(css, &text) {
             let m = shaper.font_metrics(run.font, css.fs());
@@ -649,12 +660,17 @@ impl Work<'_> {
         for s in open {
             span(*s, None);
         }
+        // Глифы одного текста дают строке одно и то же.
+        let mut seen = None;
         for i in from..to {
             let u = self.unit(i);
             match u.what {
-                What::Glyph(t, _) => {
-                    let t = &f.texts[t as usize];
-                    span(t.span, Some(t.tall));
+                What::Glyph(n, _) => {
+                    let t = &f.texts[n as usize];
+                    if seen != Some(n) {
+                        seen = Some(n);
+                        span(t.span, Some(t.tall));
+                    }
                     has_solid |= !self.hangs(u);
                 }
                 What::Open(s) | What::Close(s) => {
@@ -796,6 +812,7 @@ fn run_box(t: &mut Tree, node: NodeId, inputs: LayoutInput, mut ctx: Option<&mut
         c.apply_content_box_inset([left, right]);
     }
     let mut result: Option<Lines> = None;
+    let plain = flow.is_plain();
     // Высота в процентах внутри строк считается от заданной высоты коробки.
     let known_height = inputs.known_dimensions.height.or_else(|| ts.size.height.into_option()).map(|h| (h - top - bottom).max(0.0));
     let mut out = taffy::compute_leaf_layout(inputs, &&*ts, resolve_calc, |known, space| {
@@ -814,7 +831,19 @@ fn run_box(t: &mut Tree, node: NodeId, inputs: LayoutInput, mut ctx: Option<&mut
                 c.apply_content_box_inset([left, right]);
             }
         }
-        let lines = layout_lines(t, &mut flow, width, known_height, (left, top), &mut ctx, inputs.run_mode == RunMode::PerformLayout);
+        let free = plain && ctx.as_ref().is_none_or(|c| !c.has_active_floats(top));
+        let lines = match flow.same.take().filter(|s| free && s.0 == width && s.1 == (left, top)) {
+            Some((.., lines)) => {
+                // Между расчётами `shrink` ставит края для нулевой ширины.
+                set_edges(&mut flow, width);
+                lines
+            }
+            None => layout_lines(t, &mut flow, width, known_height, (left, top), &mut ctx, inputs.run_mode == RunMode::PerformLayout),
+        };
+        if free {
+            let copy = Lines { height: lines.height, over: lines.over, first: lines.first, last: lines.last, oof: OofCandidates::new() };
+            flow.same = Some((width, (left, top), copy));
+        }
         let size = Size { width, height: lines.height };
         result = Some(lines);
         size
@@ -866,7 +895,11 @@ fn definite(ts: &crate::layout::TStyle, base: Option<f32>) -> bool {
 
 /// Ширина по содержимому: fit-content в доступном месте.
 fn shrink(t: &mut Tree, flow: &mut Flow, space: AvailableSpace, height: Option<f32>) -> f32 {
+    let plain = flow.is_plain();
     let mut measure = |t: &mut Tree, max: bool| {
+        if let Some(w) = flow.widths[max as usize].filter(|_| plain) {
+            return w;
+        }
         set_edges(flow, 0.0);
         let mut placed = std::collections::HashMap::new();
         for i in 0..flow.units.len() {
@@ -877,7 +910,9 @@ fn shrink(t: &mut Tree, flow: &mut Flow, space: AvailableSpace, height: Option<f
                 placed.insert(i, Placed { size, margin: edges(&css, 0.0).0, ..Default::default() });
             }
         }
-        Work { f: flow, placed, extent: Extent { ascent: 0.0, descent: 0.0 }, width: None }.intrinsic(max)
+        let w = Work { f: flow, placed, extent: Extent { ascent: 0.0, descent: 0.0 }, width: None }.intrinsic(max);
+        flow.widths[max as usize] = Some(w);
+        w
     };
     // Вверх до 1/64: посчитанная ширина обязана вместить свой же текст.
     let up = |w: f32| (w * 64.0).ceil() / 64.0;

@@ -22,8 +22,16 @@ for action in ui.take_actions() { /* вызовы из data-on-click */ }
 для видеокарты, `Ui::snapshot` рисует кадр на процессоре. После простоя ограничивайте время кадра сами.
 
 В God Terminal всё это делает `src/rakit_page.rs`. Своя страница лежит в `~/.config/god-termux/rakit/index.html`.
-Ей доступны модель `app` (`sessions`, `font_size`, `dark`) и функции `run(команда)`, `copy(текст)`, `toast(текст)`,
-`settings()` и `close()`.
+Ей доступны модель `app` и функции `run(команда)`, `copy(текст)`, `toast(текст)`, `settings()`, `close()` и
+`create()` (кладёт в эту папку пример). Значения модели: `sessions`, `font_size`, `dark` даёт терминал; `level`,
+`motion`, `command`, `path` и `list` нужны примеру.
+
+- Сама страница не прокручивается, как и в Rakit UI: дайте `body` высоту `100vh` и `overflow: auto`.
+- Перевод для `data-l10n` берётся из `lang.txt` рядом со страницей, строки вида `ключ=текст`.
+- «Назад» и кнопка B геймпада зовут `data-on-back`, а без него закрывают страницу. Enter, пробел, центр
+  крестовины и кнопка A нажимают то, что в фокусе.
+- Имена звуков (`-rk-sound-*`, `data-sound-*`) и вид курсора библиотека отдаёт, но приложение их не использует.
+- Элементы вкладываются не глубже 64 уровней: у потока рисования Android 2 МБ стека.
 
 ## Проверка
 
@@ -47,10 +55,15 @@ cargo test --features raster
 - вместо C API интерфейс Rust, вместо HarfBuzz и FreeType крейты harfrust и skrifa;
 - flex, grid, block и float считает taffy;
 - рисованием занимается приложение, готовых шейдеров нет;
-- из картинок читаются только PNG.
+- из картинок читаются только PNG, не больше 8192 на 8192;
+- у фона виден один слой, верхний; размытие ограничено 200 точками экрана.
+
+Из версии Rakit UI новее той, что в foxy-engine, нет логических свойств (`margin-inline`), цветов `oklch()` и
+`color-mix()`, `@property` и математики сложнее `calc()`, `min()`, `max()` и `clamp()`.
 
 ## Замеры
 
 Кадр ядра: `cargo test --release --features raster --test speed -- --ignored --nocapture --test-threads 1`.
+Там же `opening_parts` (из чего складывается открытие), `price_of_kinds` (цена видов рисунка) и `price_of_length` (300 и 3000 строк).
 
 Окно целиком, из `app-rust`: `cargo test --release --lib -- --ignored --nocapture measure_long` (ещё `measure_demo` и `measure_leak`). В Termux по умолчанию рисует программный Vulkan. Чтобы мерить на Mali, нужна папка со ссылками `libvulkan.so` и `libvulkan.so.1` на `/system/lib64/libvulkan.so` в `LD_LIBRARY_PATH`.

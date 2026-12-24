@@ -89,7 +89,9 @@ struct Space {
 pub struct Scene {
     steps: Vec<Step>,
     /// Есть только у коробок, до которых дошёл обход.
-    spaces: Vec<Option<Space>>,
+    /// Номер места коробки в `spaces` плюс один: ноль, если его не считали.
+    space_of: Vec<u32>,
+    spaces: Vec<Space>,
 }
 
 fn tone(a: Filter, b: &Filter) -> Filter {
@@ -162,10 +164,16 @@ struct Layer {
     seen: Seen,
 }
 
-impl Walk<'_> {
+impl<'a> Walk<'a> {
     fn hidden(&self, b: usize, seen: Seen) -> bool {
         let (Some(s), Some(r)) = (seen, self.l.ink(b)) else { return false };
         r.x >= s.right() || r.y >= s.bottom() || r.right() <= s.x || r.bottom() <= s.y
+    }
+    fn children(&self, b: usize, seen: Seen) -> &'a [usize] {
+        match seen {
+            Some(s) => self.l.between(b, s.y, s.bottom()),
+            None => &self.l.boxes[b].children,
+        }
     }
     /// Видимое место внутри коробки.
     fn within(&self, b: usize, seen: Seen) -> Seen {
@@ -201,7 +209,7 @@ impl Walk<'_> {
     }
     fn collect(&self, b: usize, alpha: f32, t: Filter, seen: Seen, out: &mut Vec<Layer>) {
         let seen = self.within(b, seen);
-        for &c in self.l.boxes[b].children.iter().filter(|c| !self.hidden(**c, seen)) {
+        for &c in self.children(b, seen).iter().filter(|c| !self.hidden(**c, seen)) {
             let (alpha, t) = self.around(b, c, alpha, t);
             if self.is_layer(c, b) {
                 let s = &self.l.boxes[c].css;
@@ -241,7 +249,7 @@ impl Walk<'_> {
             self.steps.push(Step { what: What2::Lines, b, alpha, tone: t });
         }
         let seen = self.within(b, seen);
-        for &c in &self.l.boxes[b].children {
+        for &c in self.children(b, seen) {
             if !self.hidden(c, seen) && !self.is_layer(c, b) {
                 let (alpha, tone) = self.around(b, c, alpha, t);
                 self.steps.push(Step { what: What2::Box, b: c, alpha, tone });
@@ -279,7 +287,7 @@ fn clip_axes(l: &Layout, b: usize) -> (bool, bool) {
 impl Scene {
     /// Сцена документа; с `seen` только то, что может быть видно в этом месте.
     pub fn new(l: &Layout, ratio: f32, seen: Option<R>) -> Scene {
-        let mut out = Scene { steps: vec![], spaces: vec![None; l.boxes.len()] };
+        let mut out = Scene { steps: vec![], space_of: vec![0; l.boxes.len()], spaces: vec![] };
         if l.is_empty() {
             return out;
         }
@@ -295,35 +303,39 @@ impl Scene {
         }
         out
     }
+    fn space(&self, b: usize) -> Option<&Space> {
+        self.spaces.get((*self.space_of.get(b)?).checked_sub(1)? as usize)
+    }
     /// Считает место коробки и всех, на ком она стоит.
     fn settle(&mut self, l: &Layout, b: usize, ratio: f32) {
-        if self.spaces[b].is_some() {
+        if self.space_of[b] > 0 {
             return;
         }
         let mut chain = vec![b];
         while let Some(&top) = chain.last() {
             let a = l.boxes[top].anchor;
-            if a == NO_BOX || self.spaces[a].is_some() {
+            if a == NO_BOX || self.space_of[a] > 0 {
                 break;
             }
             chain.push(a);
         }
         const TOP: Space = Space { m: Affine::ONE, clip: None, inside: None };
         while let Some(b) = chain.pop() {
-            let outer = self.spaces.get(l.boxes[b].anchor).and_then(|s| s.as_ref());
+            let outer = self.space(l.boxes[b].anchor);
             let own = space(l, b, outer.unwrap_or(&TOP), ratio);
-            self.spaces[b] = Some(own);
+            self.spaces.push(own);
+            self.space_of[b] = self.spaces.len() as u32;
         }
     }
 
     /// Точка экрана в координатах коробки; `None` у вырожденного `transform`.
     pub fn local(&self, b: usize, x: f32, y: f32) -> Option<(f32, f32)> {
-        Some(self.spaces.get(b)?.as_ref()?.m.invert()?.at(x, y))
+        Some(self.space(b)?.m.invert()?.at(x, y))
     }
 
     /// Матрица коробки на экране.
     pub fn matrix(&self, b: usize) -> Affine {
-        self.spaces.get(b).and_then(|s| s.as_ref()).map_or(Affine::ONE, |s| s.m)
+        self.space(b).map_or(Affine::ONE, |s| s.m)
     }
 
     /// Верхний элемент под точкой.
@@ -334,7 +346,7 @@ impl Scene {
                 return None;
             }
             let b = &l.boxes[step.b];
-            let space = self.spaces[step.b].as_ref()?;
+            let space = self.space(step.b)?;
             let (lx, ly) = space.m.invert()?.at(x, y);
             let mut hits = match &b.kind {
                 BoxKind::Lines(f) if step.what == What2::Lines => {
@@ -451,7 +463,7 @@ impl Painter<'_> {
         // Номера глифов нужны только выделению.
         let bases = if self.marked.is_some() { glyph_bases(self.l) } else { HashMap::new() };
         for step in &scene.steps {
-            let Some(space) = scene.spaces[step.b].as_ref().filter(|s| step.alpha > 0.0 && self.on_screen(step.b, s)) else { continue };
+            let Some(space) = scene.space(step.b).filter(|s| step.alpha > 0.0 && self.on_screen(step.b, s)) else { continue };
             let pen = Pen { space, alpha: step.alpha, tone: step.tone };
             let css = self.l.boxes[step.b].css.clone();
             match step.what {
@@ -680,9 +692,32 @@ impl Painter<'_> {
         let (ox, oy) = l.boxes[b].inner;
         let cuts = self.cuts(b, f);
         let visible = |s: &Style| s.visibility == Visibility::Visible;
+        // Части по строкам: перебор всех частей для каждой строки у длинного
+        // текста занимает секунды.
+        let sorted = |lines: Vec<u32>| {
+            let mut all: Vec<usize> = (0..lines.len()).collect();
+            all.sort_by_key(|i| lines[*i]);
+            let ends: Vec<usize> = (0..=f.lines.len()).map(|n| all.partition_point(|i| (lines[*i] as usize) < n)).collect();
+            (all, ends)
+        };
+        let (texts, text_ends) = sorted(f.parts.iter().map(|p| p.line).collect());
+        let (frames, frame_ends) = sorted(f.span_parts.iter().map(|p| p.line).collect());
+        // У длинного текста видны лишь несколько строк. Запас тот же, что у коробки.
+        // Сдвинутый элемент может оказаться где угодно, с ним рисуется всё.
+        let far = (f.lines.len() > 30).then(|| (l.own_ink(b), l.border_box(b).y));
+        let far = far.filter(|(ink, top)| {
+            !f.spans.iter().any(|s| s.css.position == Position::Relative || s.padding[0].max(s.padding[2]) > top - ink.y)
+        });
         for n in 0..f.lines.len() {
+            if let Some((ink, top)) = &far {
+                let by = top - ink.y;
+                let r = R { x: ink.x, y: oy + f.lines[n].top - by, w: ink.w, h: f.lines[n].height + 2.0 * by };
+                if self.screen.cut(&crate::layout::bounds(&pen.space.m, &r)).is_empty() {
+                    continue;
+                }
+            }
             // Фон строчных элементов под текстом своей строки, внешние снизу.
-            let mut spans: Vec<_> = f.span_parts.iter().filter(|p| p.line as usize == n).collect();
+            let mut spans: Vec<_> = frames[frame_ends[n]..frame_ends[n + 1]].iter().map(|i| &f.span_parts[*i]).collect();
             spans.sort_by_key(|p| p.span);
             for p in spans {
                 let s = &f.spans[p.span as usize];
@@ -695,7 +730,7 @@ impl Painter<'_> {
                 self.background(&pen, &r, &s.css.clone(), false, [p.first, p.last]);
                 self.outline(&pen, &r, &s.css.clone());
             }
-            for p in f.parts.iter().filter(|p| p.line as usize == n) {
+            for p in texts[text_ends[n]..text_ends[n + 1]].iter().map(|i| &f.parts[*i]) {
                 let t = &f.texts[p.text as usize];
                 if !visible(&t.css) {
                     continue;
@@ -739,7 +774,7 @@ impl Painter<'_> {
                     let (dx, dy) = (s.x.or0(0.0), s.y.or0(0.0));
                     for (font, list) in &runs {
                         let glyphs = list.iter().map(|g| GlyphAt { x: g.x + dx, y: g.y + dy, ..*g }).collect();
-                        self.put(&pen, false, Draw::Text { font: *font, size, color, blur: s.blur.or0(0.0).max(0.0), glyphs });
+                        self.put(&pen, false, Draw::Text { font: *font, size, color, blur: s.blur.or0(0.0).max(0.0) / 2.0, glyphs });
                     }
                 }
                 let color = tone.apply(ink).fade(alpha);
@@ -831,8 +866,13 @@ impl Painter<'_> {
                 })
                 .collect::<Vec<_>>()
         };
-        for n in 0..f.lines.len() {
-            let all: Vec<(f32, bool)> = f.parts.iter().filter(|p| p.line as usize == n).flat_map(ends).collect();
+        let mut lines: Vec<Vec<(f32, bool)>> = vec![vec![]; f.lines.len()];
+        for p in &f.parts {
+            if let Some(l) = lines.get_mut(p.line as usize) {
+                l.extend(ends(p));
+            }
+        }
+        for (n, all) in lines.iter().enumerate() {
             if all.iter().any(|(x, space)| !space && *x > limit + 0.01) {
                 let cut = limit - dots;
                 let at = all.iter().map(|e| e.0).filter(|x| *x <= cut + 0.01).fold(left, f32::max);
@@ -1083,7 +1123,14 @@ fn places(stops: &[Stop], len: f32, ink: Rgba, look: &dyn Fn(Rgba) -> Rgba) -> V
             prev = i;
         }
     }
-    stops.iter().zip(at).map(|(s, a)| (a.unwrap_or(0.0), look(s.color.get(ink)))).collect()
+    let color = |i: usize| stops[i].color.map(|c| look(c.get(ink)));
+    let at = at.into_iter().map(|a| a.unwrap_or(0.0)).enumerate();
+    at.map(|(i, a)| {
+        // Подсказка не бывает крайней, и рядом с ней нет другой подсказки.
+        let between = || Some(color(i.checked_sub(1)?)?.mix(color((i + 1).min(last))?, 0.5));
+        (a, color(i).or_else(between).unwrap_or(Rgba::CLEAR))
+    })
+    .collect()
 }
 
 /// Цветные полосы коробки для отладки: поля, рамка, отступы, содержимое.

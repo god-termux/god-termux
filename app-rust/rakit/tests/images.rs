@@ -93,3 +93,77 @@ fn tiles_match_direct_drawing() {
     }
     assert!(bad.is_empty(), "{bad:?}");
 }
+
+/// Тени и градиенты по формуле против общего пути: лишний поворот на
+/// ничтожный угол заставляет рисовать точка за точкой.
+#[test]
+fn formulas_match_the_plain_way() {
+    let mut bad = vec![];
+    for css in [
+        "border-radius: 16px; box-shadow: 0 4px 12px #000",
+        "border-radius: 40px 8px 0 24px; box-shadow: 6px 10px 30px 4px #000",
+        "box-shadow: 0 0 3px #f00",
+        "border-radius: 50%; box-shadow: 0 0 50px #00f",
+        "border-radius: 16px; box-shadow: inset 0 4px 12px #000",
+        "border-radius: 20px; background-image: linear-gradient(135deg, #2f6bff, #7a3cff 60%, #ff5c8a)",
+        "background-image: linear-gradient(to right, #f00 50%, #00f 50%)",
+        "background-image: radial-gradient(#f00 50%, #00f 50%)",
+        "background-image: linear-gradient(#f008, #0000)",
+        "border-radius: 80% 0; box-shadow: 0 0 12px #000",
+        "border-radius: 80% 0; box-shadow: inset 0 0 12px #000",
+        "border-radius: 24px 4px; box-shadow: 0 0 12px #000",
+        "background-image: linear-gradient(to right, #f00 1px, #fff 1px); background-size: 4px 4px",
+        "background-image: linear-gradient(to right, #f00 1px, #fff 1px, #fff 300px, #00f 300px, #00f 301px, #fff 301px); background-size: 9000px 100%",
+        "background-image: radial-gradient(#ff0, #00f8 70%, #0f0)",
+        "background-image: linear-gradient(45deg, #000, #fff); background-size: 40px 30px",
+    ] {
+        let shot = |extra: &str| {
+            let css = format!("body {{ margin: 60px }} div {{ width: 180px; height: 120px; {css}; {extra} }}");
+            let mut ui = rakit::ui::Ui::new(Box::new(rakit::fonts::FileFonts::new().with_system()));
+            ui.set_loader(Box::new(move |p| Ok(if p.ends_with(".html") { "<!DOCTYPE html><html><head><link rel='stylesheet' href='s.css'></head><body><div></div></body></html>".into() } else { css.clone().into() })));
+            ui.set_viewport(300.0, 240.0, 2.0);
+            ui.load("p.html").unwrap();
+            ui.update(0.0);
+            ui.snapshot(&mut rakit::raster::Raster::default()).unwrap()
+        };
+        let (a, b) = (shot(""), shot("transform: rotate(0.0001deg)"));
+        if css.contains("to right, #f00 50%") {
+            for p in [&a, &b] {
+                let at = |x: u32| p.pixel(x * 2, 240).map(|p| (p.red(), p.blue())).unwrap();
+                assert_eq!((at(100), at(200)), ((255, 0), (0, 255)));
+            }
+        }
+        let d: Vec<u32> = a.data().iter().zip(b.data()).map(|(a, b)| a.abs_diff(*b) as u32).collect();
+        let (mean, worst) = (d.iter().sum::<u32>() as f32 / d.len() as f32, d.iter().max().unwrap());
+        println!("{css}: в среднем {mean:.3}, хуже всего {worst}");
+        // Общий путь приближает размытие тремя средними, формула точнее:
+        // на пологих краях больших теней расходятся несколько единиц.
+        if mean >= 0.6 || *worst >= 16 {
+            bad.push(format!("{css}: {mean} {worst}"));
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// Большая тень не обрезается краем плитки: ни у коробки, ни у уменьшенного текста.
+#[test]
+fn big_shadows_are_not_cut() {
+    use rakit::tiles::{flatten, Tiles};
+    use std::sync::Arc;
+    for css in ["width: 100px; height: 100px; box-shadow: 0 0 300px #000", "font-size: 80px; transform: scale(.5); text-shadow: 0 0 200px #000"] {
+        let css = format!("body {{ margin: 200px }} div {{ {css} }}");
+        let mut ui = rakit::ui::Ui::new(Box::new(rakit::fonts::FileFonts::new().with_system()));
+        ui.set_loader(Box::new(move |p| Ok(if p.ends_with(".html") { "<!DOCTYPE html><html><head><link rel='stylesheet' href='s.css'></head><body><div>text</div></body></html>".into() } else { css.clone().into() })));
+        ui.set_viewport(500.0, 500.0, 2.75);
+        ui.load("p.html").unwrap();
+        ui.update(0.0);
+        let whole = ui.snapshot(&mut Raster::default()).unwrap();
+        let ops = ui.compose(&mut Tiles::default(), &mut Arc::new);
+        let mut pix = rakit::raster::Pixmap::new(whole.width(), whole.height()).unwrap();
+        pix.data_mut().fill(255);
+        flatten(&ops, &mut pix, 2.75);
+        let worst = whole.data().iter().zip(pix.data()).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+        println!("хуже всего {worst}");
+        assert!(worst <= 6, "{worst}");
+    }
+}
