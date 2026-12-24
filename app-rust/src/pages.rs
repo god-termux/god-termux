@@ -77,6 +77,8 @@ pub struct SettingsInfo {
     pub toolbar_nav: bool,
     pub show_pane_titles: bool,
     pub profiler: bool,
+    /// Включён ли PanVK и что с ним.
+    pub gpu_driver: Option<(bool, String)>,
     /// Узнаются при открытии страницы, а не в каждом кадре.
     pub storage: bool,
     pub background: bool,
@@ -1057,6 +1059,10 @@ pub fn render_page(
                             nav_row(&p, "st-arch", "Arch Linux ARM", "Оболочка и пакеты pacman", PageCmd::OpenMod(PageKind::Arch), on.clone())))
                         .child(nav_row(&p, "st-glibc", "Совместимость Linux", "glibc Arch и пути FHS", PageCmd::OpenMod(PageKind::Glibc), on.clone())),
                 )
+                .children(st.gpu_driver.as_ref().map(|_| section(&p, "ВИДЕОКАРТА")))
+                .children(st.gpu_driver.as_ref().map(|(enabled, status)| {
+                    card(&p).child(toggle_row(&p, "st-gpu", "Драйвер PanVK", status, *enabled, ui(UiCommand::ToggleGpuDriver), on.clone()))
+                }))
                 .child(section(&p, "ДИАГНОСТИКА"))
                 .child(
                     card(&p)

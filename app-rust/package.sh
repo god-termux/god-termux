@@ -30,7 +30,8 @@ case "${1:-}" in
             echo "Использование: ./package.sh --standalone [ID] [--repackage]" >&2
             exit 2
         fi
-        if ! LC_ALL=C grep -aqF 'dev.godtty.bootstrap.placeholder' "$native"; then
+        # The compiler may inline the marker's bytes, so look for the text of the relocation error.
+        if ! LC_ALL=C grep -aqF 'нужен переносимый bootstrap' "$native"; then
             echo "Сначала соберите библиотеку с bootstrap через ./build-native.sh" >&2
             exit 1
         fi
@@ -53,9 +54,18 @@ if ! $repackage; then
     # Android unpacks and allows running only files named like libraries.
     if [[ ${GODTTY_TEST:-} == 1 ]]; then cp "${native%/*}/examples/wlshot" "$out/lib/arm64-v8a/libwlshot.so"; fi
 fi
+# The packed GPU driver and its number, see gpu-driver/README.md. Without it the app has no such option.
+driver=$PWD/gpu-driver/driver.xz
+rm -rf "$out/assets/gpu"
+if [[ -s $driver ]]; then
+    mkdir -p "$out/assets/gpu"
+    cp "$driver" "$out/assets/gpu/"
+    sha256sum "$driver" | cut -c1-16 >"$out/assets/gpu/id"
+fi
 cd "$out"
 cp base.apk unsigned.apk
 zip -q unsigned.apk classes.dex lib/arm64-v8a/*.so
+if [[ -d assets/gpu ]]; then zip -q unsigned.apk assets/gpu/{id,driver.xz}; fi
 if [[ ${1:-} == --standalone ]]; then
     zip -q unsigned.apk assets/termux/{manifest.json,bootstrap.bin,runtime.bin}
     # A separate key keeps this clean-install build away from the companion's public test key.

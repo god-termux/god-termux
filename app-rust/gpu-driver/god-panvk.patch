@@ -1,0 +1,890 @@
+--- a/src/panfrost/lib/kmod/kbase_kmod.c
++++ b/src/panfrost/lib/kmod/kbase_kmod.c
+@@ -318,6 +318,8 @@
+    return kbase_dev->dma_heap_fd >= 0;
+ }
+ 
++__thread bool kbase_kmod_import_gpu_only;
++
+ uint64_t
+ kbase_kmod_page_size(void)
+ {
+@@ -2822,7 +2824,7 @@
+     * CSF (v10+): on by default only for a GPU without IO coherency whose
+     * kernel has no system-uncached heap (the submit cleans the list too). */
+    const unsigned bo_arch = pan_arch(dev->props.gpu_id);
+-   if ((kbase_dev->is_csf || bo_arch <= 9) &&
++   if ((kbase_dev->is_csf || bo_arch <= 9) && !kbase_kmod_import_gpu_only &&
+        !kbase_bo->cpu_gpu_coherent && kbase_bo->cpu_ptr &&
+        !(kmod_flags & PAN_KMOD_BO_FLAG_WB_MMAP) &&
+        debug_get_bool_option("PANVK_KBASE_IMPORT_SYNC",
+--- a/src/panfrost/lib/kmod/kbase_kmod.h
++++ b/src/panfrost/lib/kmod/kbase_kmod.h
+@@ -223,6 +223,10 @@
+ int kbase_kmod_bo_sparse_src(const struct pan_kmod_bo *bo, uint64_t offset_B,
+                              uint64_t size_B, struct kbase_sparse_src *src);
+ 
++/* Set while this thread imports buffers the CPU never writes, such as those of
++ * a window: they need no cache clean before each submit. */
++extern __thread bool kbase_kmod_import_gpu_only;
++
+ #if defined(__cplusplus)
+ } // extern "C"
+ #endif
+--- a/src/panfrost/vulkan/jm/panvk_cmd_buffer.h
++++ b/src/panfrost/vulkan/jm/panvk_cmd_buffer.h
+@@ -218,9 +218,4 @@
+                                       const mesa_shader_stage *stages,
+                                       struct vk_shader **const shaders);
+ 
+-/* If a job was added to reset the heap, it's job id is returned in 'job_id'
+- * so that it can be used in dependencies */
+-VkResult panvk_per_arch(cmd_init_poly_heap)(struct panvk_cmd_buffer *cmdbuf,
+-                                            unsigned *job_id);
+-
+ #endif
+--- a/src/panfrost/vulkan/jm/panvk_vX_cmd_buffer.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_cmd_buffer.c
+@@ -572,43 +572,6 @@
+    return cmdbuf->cur_batch;
+ }
+ 
+-VkResult
+-panvk_per_arch(cmd_init_poly_heap)(struct panvk_cmd_buffer *cmdbuf,
+-                                   unsigned *job_id)
+-{
+-   struct panvk_device *dev = to_panvk_device(cmdbuf->vk.base.device);
+-   struct panvk_batch *batch = cmdbuf->cur_batch;
+-
+-   /* The first time poly_heap is used in a primary command buffer, we need to
+-    * reset the heap bottom position. */
+-   if (cmdbuf->state.uses_poly_heap ||
+-       cmdbuf->vk.level == VK_COMMAND_BUFFER_LEVEL_SECONDARY) {
+-      *job_id = 0;
+-      return VK_SUCCESS;
+-   }
+-
+-   struct pan_ptr job =
+-      pan_pool_alloc_desc(&cmdbuf->desc_pool.base, WRITE_VALUE_JOB);
+-   if (!job.gpu)
+-      return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+-
+-   pan_section_pack(job.cpu, WRITE_VALUE_JOB, PAYLOAD, payload) {
+-      payload.type = MALI_WRITE_VALUE_TYPE_IMMEDIATE_32;
+-      payload.address = panvk_priv_mem_dev_addr(dev->poly_heap.state) +
+-         offsetof(struct poly_heap, bottom);
+-      payload.immediate_value = 0;
+-   }
+-
+-   *job_id =
+-      pan_jc_add_job(&batch->vtc_jc, MALI_JOB_TYPE_WRITE_VALUE, false, false,
+-                     0, 0, &job, false);
+-   util_dynarray_append(&batch->jobs, job.cpu);
+-
+-   cmdbuf->state.uses_poly_heap = true;
+-
+-   return VK_SUCCESS;
+-}
+-
+ VKAPI_ATTR VkResult VKAPI_CALL
+ panvk_per_arch(EndCommandBuffer)(VkCommandBuffer commandBuffer)
+ {
+@@ -809,7 +772,8 @@
+          panvk_device_adjust_bo_flags(device, PAN_KMOD_BO_FLAG_WB_MMAP),
+       .slab_size = 64 * 1024,
+       .label = "Command buffer descriptor pool",
+-      .prealloc = true,
++      /* Applications allocate more command buffers than they record. */
++      .prealloc = false,
+       .owns_bos = true,
+       .needs_locking = false,
+    };
+--- a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
+@@ -259,7 +259,8 @@
+              v67_ov ? queue->last_vtc_atom : queue->in_dep,
+              v67_ov ? dep_type(queue, queue->last_vtc_atom) : BASE_JD_DEP_TYPE_ORDER,
+              batch->frag_jc.first_job != 0 && queue->frag_warmed_up);
+-         assert(vtc_atom);
++         if (unlikely(!vtc_atom))
++            vk_queue_set_lost(&queue->vk, "job chain not accepted");
+          note_submitted(queue, vtc_atom);
+          queue->last_vtc_atom = vtc_atom; /* v67b */
+          queue->in_dep = 0;
+@@ -329,7 +330,8 @@
+                                              frag_ov ? dep_type(queue, queue->last_frag_atom)
+                                                      : BASE_JD_DEP_TYPE_ORDER,
+                                              false);
+-         assert(frag_atom);
++         if (unlikely(!frag_atom))
++            vk_queue_set_lost(&queue->vk, "fragment job not accepted");
+          note_submitted(queue, frag_atom);
+          queue->half_frag_atom[batch->heap_half & 1] = frag_atom; /* v67b */
+          queue->last_frag_atom = frag_atom; queue->last_any_atom = frag_atom;
+@@ -632,7 +634,8 @@
+    panvk_mem_report(dev, false);
+    panvk_compile_heap_trim();
+ 
+-   return VK_SUCCESS;
++   /* The sync objects are set by now, so nobody waits for the lost work. */
++   return vk_queue_is_lost(&queue->vk) ? VK_ERROR_DEVICE_LOST : VK_SUCCESS;
+ }
+ 
+ VkResult
+--- a/src/panfrost/vulkan/panvk_device_memory.c
++++ b/src/panfrost/vulkan/panvk_device_memory.c
+@@ -19,6 +19,10 @@
+ #include "vk_debug_utils.h"
+ #include "vk_log.h"
+ 
++#if defined(HAVE_PAN_KMOD_KBASE)
++#include "lib/kmod/kbase_kmod.h"
++#endif
++
+ static void
+ panvk_memory_emit_report(struct panvk_device *device,
+                          const struct panvk_device_memory *mem,
+@@ -101,7 +105,21 @@
+          fd_info->handleType == VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT ||
+          fd_info->handleType == VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT);
+ 
++#if defined(HAVE_PAN_KMOD_KBASE)
++      /* A picture of another process, such as the window of a client.  Who
++       * writes a dma-buf with the CPU brackets that with DMA_BUF_IOCTL_SYNC,
++       * so it does not need a cache clean of its whole size on each submit. */
++      const VkMemoryDedicatedAllocateInfo *picture = vk_find_struct_const(
++         pAllocateInfo->pNext, MEMORY_DEDICATED_ALLOCATE_INFO);
++      kbase_kmod_import_gpu_only =
++         fd_info->handleType ==
++            VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT &&
++         picture && picture->image != VK_NULL_HANDLE;
++#endif
+       mem->bo = pan_kmod_bo_import(device->kmod.dev, fd_info->fd);
++#if defined(HAVE_PAN_KMOD_KBASE)
++      kbase_kmod_import_gpu_only = false;
++#endif
+       if (!mem->bo) {
+          result = panvk_error(device, VK_ERROR_INVALID_EXTERNAL_HANDLE);
+          goto err_destroy_mem;
+--- a/src/panfrost/vulkan/panvk_vX_device.c
++++ b/src/panfrost/vulkan/panvk_vX_device.c
+@@ -1157,6 +1157,9 @@
+    }
+ #endif
+ 
++   /* v9 shades varyings into the tiler heap.  A growable BO has 2 MiB of
++    * memory from the start, so do not make one that nothing uses. */
++#if PAN_ARCH < 9
+    result = panvk_priv_bo_create(
+       device,
+       PANVK_JM_MAX_VERTICES_INDIRECT * PANVK_JM_MAX_PER_VTX_ATTRIBUTES_INDIRECT_SIZE,
+@@ -1166,7 +1169,6 @@
+    if (result != VK_SUCCESS)
+       goto err_free_priv_bos;
+ 
+-#if PAN_ARCH < 9
+    /* Tessellation (jm-v7 014): tess control output, per-patch counts and
+     * tessellator output, reused by every tessellated draw (panvk_gs.h).
+     */
+@@ -1225,11 +1227,8 @@
+                        pan_sample_positions_buffer_size());
+ 
+ #if PAN_ARCH >= 10
++   /* The job manager backend has no user of the poly heap. */
+    simple_mtx_init(&device->poly_heap.init_lock, mtx_plain);
+-#else
+-   result = panvk_per_arch(device_init_poly_heap)(device);
+-   if (result != VK_SUCCESS)
+-      goto err_free_priv_bos;
+ #endif
+ 
+ #if PAN_ARCH >= 10
+--- a/src/panfrost/vulkan/panvk_wsi.c
++++ b/src/panfrost/vulkan/panvk_wsi.c
+@@ -53,6 +53,11 @@
+ #ifdef VK_USE_PLATFORM_ANDROID_KHR
+ #include <android/native_window.h>
+ #include <android/hardware_buffer.h>
++#include <dlfcn.h>
++#include <errno.h>
++#include <unistd.h>
++#include <system/window.h>
++#include "util/libsync.h"
+ #include "util/log.h"
+ #include "util/os_time.h"
+ #include "util/timespec.h"
+@@ -67,17 +72,48 @@
+ #include "vk_object.h"
+ #include "vk_android.h"
+ 
++/* Part of libnativewindow since Android 8, but not of the NDK. */
++AHardwareBuffer *
++ANativeWindowBuffer_getHardwareBuffer(struct ANativeWindowBuffer *buffer);
++
+ struct panvk_android_swapchain_image {
+    struct wsi_image base;
+    AHardwareBuffer *ahb;
++
++   /* Zero copy: the window's own buffer behind ahb. */
++   struct ANativeWindowBuffer *buffer;
++   /* Signals when the display has let go of the buffer, or -1. */
++   int release_fd;
++   /* Dequeued from the window and not queued back. */
++   bool dequeued;
+ };
+ 
++struct panvk_android_swapchain;
++
++struct panvk_android_surface {
++   VkIcdSurfaceAndroid base;
++   /* The swapchain connected to the window. */
++   struct panvk_android_swapchain *connected;
++};
++
++#define PANVK_ANDROID_MAX_IMAGES 8
++
+ struct panvk_android_swapchain {
+    struct wsi_swapchain base;
+    ANativeWindow *window;
+    uint32_t next_image;
+    uint64_t completed_present_id;
+-   struct panvk_android_swapchain_image images[4];
++   struct panvk_android_swapchain_image images[PANVK_ANDROID_MAX_IMAGES];
++
++   /* Zero copy: the images are the window's own buffers.  The present thread
++    * queues them to the window and dequeues the next ones.  Set while the
++    * swapchain is connected to the window.
++    */
++   struct panvk_android_surface *surface;
++   bool zero_copy;
++   uint32_t stopping;
++   /* ANativeWindow_lock() connects to the window as the CPU. */
++   bool copying;
+ 
+    /* PANVK_ANDROID_PRESENT_THREAD: vkQueuePresentKHR queues the image and
+     * returns.  The present thread waits for the image's present fence,
+@@ -88,7 +124,7 @@
+    thrd_t present_thread;
+    struct wsi_queue present_queue;
+    struct wsi_queue acquire_queue;
+-   uint64_t present_ids[4];
++   uint64_t present_ids[PANVK_ANDROID_MAX_IMAGES];
+    /* Guards completed_present_id while the present thread runs. */
+    mtx_t present_mutex;
+    struct u_cnd_monotonic present_cond;
+@@ -159,7 +195,6 @@
+ {
+    static const VkSurfaceFormatKHR formats[] = {
+       { VK_FORMAT_R8G8B8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR },
+-      { VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR },
+       { VK_FORMAT_R8G8B8A8_SRGB,  VK_COLOR_SPACE_SRGB_NONLINEAR_KHR },
+    };
+    VK_OUTARRAY_MAKE_TYPED(VkSurfaceFormatKHR, out, pSurfaceFormats, pSurfaceFormatCount);
+@@ -180,7 +215,6 @@
+ {
+    static const VkSurfaceFormatKHR formats[] = {
+       { VK_FORMAT_R8G8B8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR },
+-      { VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR },
+       { VK_FORMAT_R8G8B8A8_SRGB,  VK_COLOR_SPACE_SRGB_NONLINEAR_KHR },
+    };
+    VK_OUTARRAY_MAKE_TYPED(VkSurfaceFormat2KHR, out, pSurfaceFormats, pSurfaceFormatCount);
+@@ -250,13 +284,32 @@
+ {
+    struct panvk_android_swapchain *chain = (struct panvk_android_swapchain *)swapchain;
+ 
++   if (chain->copying && p_atomic_read(&chain->stopping))
++      return VK_ERROR_OUT_OF_DATE_KHR;
++
+    if (chain->has_present_thread) {
+       /* Only images the present thread is done with come back. */
+       VkResult result =
+          wsi_queue_pull(&chain->acquire_queue, image_index, info->timeout);
+       if (result == VK_TIMEOUT && info->timeout == 0)
+          return VK_NOT_READY;
+-      return result;
++      if (result != VK_SUCCESS || !chain->zero_copy)
++         return result;
++
++      if (*image_index >= chain->base.image_count) {
++         /* The window is gone.  Later acquires must see it too. */
++         wsi_queue_push(&chain->acquire_queue, UINT32_MAX);
++         return VK_ERROR_OUT_OF_DATE_KHR;
++      }
++
++      struct panvk_android_swapchain_image *image =
++         &chain->images[*image_index];
++      if (image->release_fd >= 0) {
++         sync_wait(image->release_fd, -1);
++         close(image->release_fd);
++         image->release_fd = -1;
++      }
++      return VK_SUCCESS;
+    }
+ 
+     uint32_t idx = chain->next_image;
+@@ -376,6 +429,186 @@
+    }
+ }
+ 
++/* Its memory comes later, with chain->images[i].ahb. */
++static VkResult
++panvk_android_swapchain_create_image(struct panvk_android_swapchain *chain,
++                                     uint32_t i,
++                                     const VkSwapchainCreateInfoKHR *pCreateInfo)
++{
++   VK_FROM_HANDLE(vk_device, dev, chain->base.device);
++
++   VkExternalMemoryImageCreateInfo emici = {
++      .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
++      .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID,
++   };
++   VkImageCreateInfo ici = {
++      .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
++      .pNext = &emici,
++      .imageType = VK_IMAGE_TYPE_2D,
++      .format = pCreateInfo->imageFormat,
++      .extent = {pCreateInfo->imageExtent.width, pCreateInfo->imageExtent.height, 1},
++      .mipLevels = 1,
++      .arrayLayers = 1,
++      .samples = VK_SAMPLE_COUNT_1_BIT,
++      .tiling = VK_IMAGE_TILING_OPTIMAL,
++      .usage = pCreateInfo->imageUsage,
++      .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
++      .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
++   };
++   return dev->dispatch_table.CreateImage(chain->base.device, &ici,
++                                          &chain->base.alloc,
++                                          &chain->images[i].base.image);
++}
++
++/* Puts the image into chain->images[i].ahb. */
++static VkResult
++panvk_android_swapchain_bind_image(struct panvk_android_swapchain *chain,
++                                   uint32_t i)
++{
++   VkDevice device = chain->base.device;
++   VK_FROM_HANDLE(vk_device, dev, device);
++   VkResult result;
++
++   /* Ours and still undefined: the no-mapper linear probe may write it. */
++   vk_android_set_owned_ahb(chain->images[i].ahb);
++
++   VkAndroidHardwareBufferPropertiesANDROID ahb_props = {
++      .sType = VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_PROPERTIES_ANDROID,
++   };
++   result = panvk_GetAndroidHardwareBufferPropertiesANDROID(device, chain->images[i].ahb, &ahb_props);
++   if (result != VK_SUCCESS)
++      goto out;
++
++   uint32_t chosen_mi = 0;
++   for (uint32_t m = 0; m < 32; m++) {
++      if (ahb_props.memoryTypeBits & (1u << m)) {
++         chosen_mi = m;
++         break;
++      }
++   }
++
++   VkImportAndroidHardwareBufferInfoANDROID imp = {
++      .sType = VK_STRUCTURE_TYPE_IMPORT_ANDROID_HARDWARE_BUFFER_INFO_ANDROID,
++      .buffer = chain->images[i].ahb,
++   };
++   VkMemoryDedicatedAllocateInfo dai = {
++      .sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO,
++      .pNext = &imp,
++      .image = chain->images[i].base.image,
++   };
++   VkMemoryAllocateInfo mai = {
++      .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
++      .pNext = &dai,
++      .allocationSize = ahb_props.allocationSize,
++      .memoryTypeIndex = chosen_mi,
++   };
++   result = dev->dispatch_table.AllocateMemory(device, &mai, &chain->base.alloc, &chain->images[i].base.memory);
++   if (result != VK_SUCCESS)
++      goto out;
++
++   VkBindImageMemoryInfo bmi = {
++      .sType = VK_STRUCTURE_TYPE_BIND_IMAGE_MEMORY_INFO,
++      .image = chain->images[i].base.image,
++      .memory = chain->images[i].base.memory,
++      .memoryOffset = 0,
++   };
++   result = dev->dispatch_table.BindImageMemory2(device, 1, &bmi);
++
++out:
++   vk_android_set_owned_ahb(NULL);
++   return result;
++}
++
++/* Android has this function since 11, but not in the NDK. */
++static int
++panvk_android_set_dequeue_timeout(ANativeWindow *window, int64_t timeout_ns)
++{
++   void *lib = dlopen("libnativewindow.so", RTLD_NOW);
++   int (*set)(ANativeWindow *, int64_t) =
++      lib ? dlsym(lib, "ANativeWindow_setDequeueTimeout") : NULL;
++   int err = set ? set(window, timeout_ns) : -ENOSYS;
++   if (lib)
++      dlclose(lib);
++   return err;
++}
++
++/* The window makes its buffers one by one, and only as many as it needs: far
++ * fewer than it may ask for.  Returns the image of this one or UINT32_MAX. */
++static uint32_t
++panvk_android_swapchain_find_image(struct panvk_android_swapchain *chain,
++                                   struct ANativeWindowBuffer *buffer)
++{
++   uint32_t i = 0;
++   while (i < chain->base.image_count && chain->images[i].buffer &&
++          chain->images[i].buffer != buffer)
++      i++;
++   if (i == chain->base.image_count)
++      return UINT32_MAX;
++
++   struct panvk_android_swapchain_image *image = &chain->images[i];
++   if (image->buffer)
++      return i;
++
++   buffer->common.incRef(&buffer->common);
++   image->buffer = buffer;
++   image->ahb = ANativeWindowBuffer_getHardwareBuffer(buffer);
++   AHardwareBuffer_acquire(image->ahb);
++#if defined(HAVE_PAN_KMOD_KBASE)
++   kbase_kmod_import_gpu_only = true;
++#endif
++   VkResult result = panvk_android_swapchain_bind_image(chain, i);
++#if defined(HAVE_PAN_KMOD_KBASE)
++   kbase_kmod_import_gpu_only = false;
++#endif
++   if (result != VK_SUCCESS) {
++      mesa_logw("panvk: window buffer %u: %d", i, result);
++      return UINT32_MAX;
++   }
++   mesa_logi("panvk: window buffer %u of %u", i + 1, chain->base.image_count);
++   return i;
++}
++
++/* Takes a free buffer from the window for vkAcquireNextImageKHR. */
++static bool
++panvk_android_swapchain_dequeue(struct panvk_android_swapchain *chain)
++{
++   struct ANativeWindowBuffer *buffer = NULL;
++   int fd = -1;
++   int err;
++   /* A hidden window may lend nothing for long: look whether to stop. */
++   do {
++      err = chain->window->dequeueBuffer(chain->window, &buffer, &fd);
++   } while (err == -ETIMEDOUT && !p_atomic_read(&chain->stopping));
++   if (err) {
++      mesa_logw("panvk: dequeueBuffer: %d", err);
++      return false;
++   }
++
++   uint32_t i = panvk_android_swapchain_find_image(chain, buffer);
++   if (i == UINT32_MAX) {
++      /* Or the window has replaced its buffers, e.g. for another size. */
++      chain->window->cancelBuffer(chain->window, buffer, fd);
++      return false;
++   }
++   chain->images[i].release_fd = fd;
++   chain->images[i].dequeued = true;
++   wsi_queue_push(&chain->acquire_queue, i);
++   return true;
++}
++
++static bool
++panvk_android_swapchain_queue(struct panvk_android_swapchain *chain,
++                              uint32_t image_index)
++{
++   struct panvk_android_swapchain_image *image = &chain->images[image_index];
++
++   image->dequeued = false;
++   int err = chain->window->queueBuffer(chain->window, image->buffer, -1);
++   if (err)
++      mesa_logw("panvk: queueBuffer: %d", err);
++   return !err;
++}
++
+ static int
+ panvk_android_swapchain_present_main(void *data)
+ {
+@@ -395,7 +628,12 @@
+       result = chain->base.wsi->WaitForFences(chain->base.device, 1,
+                                               &chain->base.fences[image_index],
+                                               true, UINT64_MAX);
+-      if (result == VK_SUCCESS)
++      bool ok = true;
++      /* A frame the GPU did not finish stays off the screen. */
++      if (chain->zero_copy)
++         ok = result == VK_SUCCESS &&
++              panvk_android_swapchain_queue(chain, image_index);
++      else if (result == VK_SUCCESS)
+          panvk_android_swapchain_post(chain, image_index);
+ 
+       mtx_lock(&chain->present_mutex);
+@@ -404,7 +642,10 @@
+       u_cnd_monotonic_broadcast(&chain->present_cond);
+       mtx_unlock(&chain->present_mutex);
+ 
+-      wsi_queue_push(&chain->acquire_queue, image_index);
++      if (!chain->zero_copy)
++         wsi_queue_push(&chain->acquire_queue, image_index);
++      else if (!ok || !panvk_android_swapchain_dequeue(chain))
++         wsi_queue_push(&chain->acquire_queue, UINT32_MAX);
+    }
+ 
+    return 0;
+@@ -418,7 +659,7 @@
+    if (wsi_queue_init(&chain->present_queue, chain->base.image_count + 1) !=
+        VK_SUCCESS)
+       return;
+-   if (wsi_queue_init(&chain->acquire_queue, chain->base.image_count + 1) !=
++   if (wsi_queue_init(&chain->acquire_queue, chain->base.image_count + 2) !=
+        VK_SUCCESS)
+       goto fail_acquire_queue;
+    if (mtx_init(&chain->present_mutex, mtx_plain) != thrd_success)
+@@ -426,7 +667,7 @@
+    if (u_cnd_monotonic_init(&chain->present_cond) != thrd_success)
+       goto fail_cond;
+ 
+-   for (uint32_t i = 0; i < chain->base.image_count; i++)
++   for (uint32_t i = 0; i < chain->base.image_count && !chain->zero_copy; i++)
+       wsi_queue_push(&chain->acquire_queue, i);
+ 
+    if (thrd_create(&chain->present_thread,
+@@ -455,7 +696,8 @@
+    const VkPresentRegionKHR *damage)
+ {
+    struct panvk_android_swapchain *chain = (struct panvk_android_swapchain *)swapchain;
+-   if (image_index >= chain->base.image_count)
++   if (image_index >= chain->base.image_count ||
++       (chain->copying && p_atomic_read(&chain->stopping)))
+       return VK_ERROR_OUT_OF_DATE_KHR;
+ 
+    if (chain->has_present_thread) {
+@@ -484,14 +726,11 @@
+    return VK_SUCCESS;
+ }
+ 
+-static VkResult
+-panvk_android_swapchain_destroy(
+-   struct wsi_swapchain *swapchain,
+-   const VkAllocationCallbacks *pAllocator)
++/* Finishes the queued presents and gives the window back. */
++static void
++panvk_android_swapchain_stop(struct panvk_android_swapchain *chain)
+ {
+-   struct panvk_android_swapchain *chain = (struct panvk_android_swapchain *)swapchain;
+-   VK_FROM_HANDLE(vk_device, dev, swapchain->device);
+-
++   p_atomic_set(&chain->stopping, 1);
+    if (chain->has_present_thread) {
+       /* The thread posts the presents still queued, then exits. */
+       wsi_queue_push(&chain->present_queue, UINT32_MAX);
+@@ -503,6 +742,36 @@
+       chain->has_present_thread = false;
+    }
+ 
++   if (!chain->surface)
++      return;
++
++   for (uint32_t i = 0; i < chain->base.image_count; i++) {
++      struct panvk_android_swapchain_image *image = &chain->images[i];
++      if (!image->dequeued)
++         continue;
++      chain->window->cancelBuffer(chain->window, image->buffer,
++                                  image->release_fd);
++      image->release_fd = -1;
++      image->dequeued = false;
++   }
++   panvk_android_set_dequeue_timeout(chain->window, -1);
++   native_window_api_disconnect(chain->window, chain->copying
++                                                  ? NATIVE_WINDOW_API_CPU
++                                                  : NATIVE_WINDOW_API_EGL);
++   chain->surface->connected = NULL;
++   chain->surface = NULL;
++}
++
++static VkResult
++panvk_android_swapchain_destroy(
++   struct wsi_swapchain *swapchain,
++   const VkAllocationCallbacks *pAllocator)
++{
++   struct panvk_android_swapchain *chain = (struct panvk_android_swapchain *)swapchain;
++   VK_FROM_HANDLE(vk_device, dev, swapchain->device);
++
++   panvk_android_swapchain_stop(chain);
++
+    vk_android_set_owned_ahb(NULL);
+    for (uint32_t i = 0; i < chain->base.image_count; i++) {
+       if (chain->images[i].base.image != VK_NULL_HANDLE)
+@@ -511,6 +780,8 @@
+          dev->dispatch_table.FreeMemory(swapchain->device, chain->images[i].base.memory, pAllocator);
+       if (chain->images[i].ahb)
+          AHardwareBuffer_release(chain->images[i].ahb);
++      if (chain->images[i].buffer)
++         chain->images[i].buffer->common.decRef(&chain->images[i].buffer->common);
+    }
+ 
+    wsi_swapchain_finish(&chain->base);
+@@ -518,6 +789,112 @@
+    return VK_SUCCESS;
+ }
+ 
++/* Lets the application draw right into the window's buffers.  On failure the
++ * window is given back and the swapchain copies its own images instead. */
++static bool
++panvk_android_swapchain_connect(struct panvk_android_swapchain *chain,
++                                struct panvk_android_surface *surface,
++                                const VkSwapchainCreateInfoKHR *pCreateInfo,
++                                const VkAllocationCallbacks *pAllocator)
++{
++   VK_FROM_HANDLE(vk_device, dev, chain->base.device);
++   ANativeWindow *window = chain->window;
++   const char *step = "connect";
++   int err = native_window_api_connect(window, NATIVE_WINDOW_API_EGL);
++   if (err)
++      goto fail_connect;
++
++   chain->surface = surface;
++   surface->connected = chain;
++
++   const bool fifo = pCreateInfo->presentMode != VK_PRESENT_MODE_MAILBOX_KHR &&
++                     pCreateInfo->presentMode != VK_PRESENT_MODE_IMMEDIATE_KHR;
++   const uint64_t usage = AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT |
++                          AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE |
++                          AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN;
++   int kept = 0;
++
++   step = "setup";
++   err = native_window_set_buffers_format(window, HAL_PIXEL_FORMAT_RGBA_8888);
++   if (!err)
++      err = native_window_set_buffers_dimensions(window,
++                                                 pCreateInfo->imageExtent.width,
++                                                 pCreateInfo->imageExtent.height);
++   if (!err)
++      err = native_window_set_scaling_mode(
++         window, NATIVE_WINDOW_SCALING_MODE_SCALE_TO_WINDOW);
++   if (!err)
++      err = native_window_set_usage(window, usage);
++   if (!err)
++      err = window->setSwapInterval(window, fifo ? 1 : 0);
++   if (!err)
++      err = window->query(window, NATIVE_WINDOW_MIN_UNDEQUEUED_BUFFERS, &kept);
++   if (!err)
++      err = panvk_android_set_dequeue_timeout(window, 200 * 1000 * 1000);
++   if (err)
++      goto fail;
++
++   /* As Android's own Vulkan loader counts them. */
++   const uint32_t wanted = MAX2(pCreateInfo->minImageCount, fifo ? 2 : 3);
++   const uint32_t count = wanted - 1 + kept;
++   if (kept < 1 || count > PANVK_ANDROID_MAX_IMAGES) {
++      err = kept;
++      step = "count";
++      goto fail;
++   }
++   step = "buffer count";
++   err = native_window_set_buffer_count(window, count);
++   if (err)
++      goto fail;
++
++   chain->base.image_count = count;
++   step = "image";
++   for (uint32_t i = 0; i < count && !err; i++)
++      err = panvk_android_swapchain_create_image(chain, i, pCreateInfo);
++   if (err)
++      goto fail;
++
++   step = "thread";
++   chain->zero_copy = true;
++   panvk_android_swapchain_start_present_thread(chain);
++   if (!chain->has_present_thread)
++      goto fail;
++
++   /* The window lends only so many at once after the first frame. */
++   step = "dequeue";
++   bool lent = true;
++   for (uint32_t i = 0; i < count - kept && lent; i++)
++      lent = panvk_android_swapchain_dequeue(chain);
++   if (lent) {
++      mesa_logi("panvk: up to %u window buffers, no copy; asked for %u, the "
++                "window keeps %d", count, pCreateInfo->minImageCount, kept);
++      return true;
++   }
++
++fail:
++   chain->zero_copy = false;
++   chain->base.sw_fence_wait_in_present_thread = false;
++   panvk_android_swapchain_stop(chain);
++   p_atomic_set(&chain->stopping, 0);
++   for (uint32_t i = 0; i < ARRAY_SIZE(chain->images); i++) {
++      struct panvk_android_swapchain_image *image = &chain->images[i];
++      if (image->base.image != VK_NULL_HANDLE)
++         dev->dispatch_table.DestroyImage(chain->base.device, image->base.image, pAllocator);
++      if (image->base.memory != VK_NULL_HANDLE)
++         dev->dispatch_table.FreeMemory(chain->base.device, image->base.memory, pAllocator);
++      if (image->ahb)
++         AHardwareBuffer_release(image->ahb);
++      if (image->buffer)
++         image->buffer->common.decRef(&image->buffer->common);
++      memset(image, 0, sizeof(*image));
++      image->release_fd = -1;
++   }
++fail_connect:
++   mesa_logw("panvk: cannot draw into the window (%s: %d), copying frames",
++             step, err);
++   return false;
++}
++
+ static VkResult
+ panvk_wsi_android_create_swapchain(
+    VkIcdSurfaceBase *surface,
+@@ -554,8 +931,28 @@
+    chain->next_image = 0;
+ 
+    VkIcdSurfaceAndroid *android_surface = (VkIcdSurfaceAndroid *)surface;
++   struct panvk_android_surface *own_surface =
++      container_of(android_surface, struct panvk_android_surface, base);
+    chain->window = android_surface->window;
++   for (uint32_t i = 0; i < ARRAY_SIZE(chain->images); i++)
++      chain->images[i].release_fd = -1;
++
++   /* The window serves one swapchain: this one replaces the old. */
++   if (own_surface->connected)
++      panvk_android_swapchain_stop(own_surface->connected);
++
++   if (chain->window && debug_get_bool_option("PANVK_ANDROID_ZERO_COPY", true) &&
++       panvk_android_swapchain_connect(chain, own_surface, pCreateInfo,
++                                       pAllocator)) {
++      *swapchain_out = &chain->base;
++      return VK_SUCCESS;
++   }
++   chain->base.image_count = num_images;
++
+    if (chain->window) {
++      chain->copying = true;
++      chain->surface = own_surface;
++      own_surface->connected = chain;
+       ANativeWindow_setBuffersGeometry(chain->window,
+                                        pCreateInfo->imageExtent.width,
+                                        pCreateInfo->imageExtent.height,
+@@ -576,84 +973,14 @@
+          panvk_android_swapchain_destroy(&chain->base, pAllocator);
+          return VK_ERROR_INITIALIZATION_FAILED;
+       }
+-      /* Ours and still undefined: the no-mapper linear probe may write it. */
+-      vk_android_set_owned_ahb(chain->images[i].ahb);
+-
+-      VkExternalMemoryImageCreateInfo emici = {
+-         .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
+-         .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID,
+-      };
+-      VkImageCreateInfo ici = {
+-         .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+-         .pNext = &emici,
+-         .imageType = VK_IMAGE_TYPE_2D,
+-         .format = pCreateInfo->imageFormat,
+-         .extent = {pCreateInfo->imageExtent.width, pCreateInfo->imageExtent.height, 1},
+-         .mipLevels = 1,
+-         .arrayLayers = 1,
+-         .samples = VK_SAMPLE_COUNT_1_BIT,
+-         .tiling = VK_IMAGE_TILING_OPTIMAL,
+-         .usage = pCreateInfo->imageUsage,
+-         .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+-         .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+-      };
+-      result = dev->dispatch_table.CreateImage(device, &ici, pAllocator, &chain->images[i].base.image);
+-      if (result != VK_SUCCESS) {
+-         panvk_android_swapchain_destroy(&chain->base, pAllocator);
+-         return result;
+-      }
+-
+-      VkAndroidHardwareBufferPropertiesANDROID ahb_props = {
+-         .sType = VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_PROPERTIES_ANDROID,
+-      };
+-      result = panvk_GetAndroidHardwareBufferPropertiesANDROID(device, chain->images[i].ahb, &ahb_props);
+-      if (result != VK_SUCCESS) {
+-         panvk_android_swapchain_destroy(&chain->base, pAllocator);
+-         return result;
+-      }
+-
+-      uint32_t chosen_mi = 0;
+-      for (uint32_t m = 0; m < 32; m++) {
+-         if (ahb_props.memoryTypeBits & (1u << m)) {
+-            chosen_mi = m;
+-            break;
+-         }
+-      }
+-
+-      VkImportAndroidHardwareBufferInfoANDROID imp = {
+-         .sType = VK_STRUCTURE_TYPE_IMPORT_ANDROID_HARDWARE_BUFFER_INFO_ANDROID,
+-         .buffer = chain->images[i].ahb,
+-      };
+-      VkMemoryDedicatedAllocateInfo dai = {
+-         .sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO,
+-         .pNext = &imp,
+-         .image = chain->images[i].base.image,
+-      };
+-      VkMemoryAllocateInfo mai = {
+-         .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+-         .pNext = &dai,
+-         .allocationSize = ahb_props.allocationSize,
+-         .memoryTypeIndex = chosen_mi,
+-      };
+-      result = dev->dispatch_table.AllocateMemory(device, &mai, pAllocator, &chain->images[i].base.memory);
+-      if (result != VK_SUCCESS) {
+-         panvk_android_swapchain_destroy(&chain->base, pAllocator);
+-         return result;
+-      }
+-
+-      VkBindImageMemoryInfo bmi = {
+-         .sType = VK_STRUCTURE_TYPE_BIND_IMAGE_MEMORY_INFO,
+-         .image = chain->images[i].base.image,
+-         .memory = chain->images[i].base.memory,
+-         .memoryOffset = 0,
+-      };
+-      result = dev->dispatch_table.BindImageMemory2(device, 1, &bmi);
++      result = panvk_android_swapchain_create_image(chain, i, pCreateInfo);
++      if (result == VK_SUCCESS)
++         result = panvk_android_swapchain_bind_image(chain, i);
+       if (result != VK_SUCCESS) {
+          panvk_android_swapchain_destroy(&chain->base, pAllocator);
+          return result;
+       }
+    }
+-   vk_android_set_owned_ahb(NULL);
+ 
+    if (PANVK_PERF(ANDROID_PRESENT_THREAD))
+       panvk_android_swapchain_start_present_thread(chain);
+@@ -673,12 +1000,15 @@
+    if (!pCreateInfo || !pCreateInfo->window)
+       return VK_ERROR_INITIALIZATION_FAILED;
+ 
+-   VkIcdSurfaceAndroid *surface = vk_alloc2(
+-      &instance->alloc, pAllocator, sizeof(*surface), 8,
++   struct panvk_android_surface *own_surface = vk_alloc2(
++      &instance->alloc, pAllocator, sizeof(*own_surface), 8,
+       VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
+-   if (!surface)
++   if (!own_surface)
+       return VK_ERROR_OUT_OF_HOST_MEMORY;
+ 
++   own_surface->connected = NULL;
++   VkIcdSurfaceAndroid *surface = &own_surface->base;
++
+    surface->base.platform = VK_ICD_WSI_PLATFORM_ANDROID;
+    surface->window = pCreateInfo->window;
+    ANativeWindow_acquire(surface->window);
+--- a/src/vulkan/runtime/vk_queue.c
++++ b/src/vulkan/runtime/vk_queue.c
+@@ -661,7 +661,7 @@
+       if (signal_point != NULL)
+          submit->_signal_points[i] = signal_point;
+       if (unlikely(result != VK_SUCCESS))
+-         result = vk_queue_set_lost(queue, "Failed to unwrap sync signal");
++         return vk_queue_set_lost(queue, "Failed to unwrap sync signal");
+    }
+ 
+    /* For queues participating in emulation, redirect the submission to the

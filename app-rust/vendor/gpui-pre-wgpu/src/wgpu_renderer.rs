@@ -119,6 +119,14 @@ struct PathRasterizationVertex {
     bounds: Bounds<ScaledPixels>,
 }
 
+/// Android has one display, and an instance opened by `own_driver` does not know it.
+/// Elsewhere the instance has the display from `InstanceDescriptor::display`.
+#[cfg(not(target_family = "wasm"))]
+fn display_handle() -> Option<raw_window_handle::RawDisplayHandle> {
+    cfg!(target_os = "android").then(|| raw_window_handle::AndroidDisplayHandle::new().into())
+}
+
+#[derive(Clone)]
 pub struct WgpuSurfaceConfig {
     pub size: Size<DevicePixels>,
     pub transparent: bool,
@@ -462,13 +470,33 @@ impl WgpuRenderer {
     where
         W: HasWindowHandle + HasDisplayHandle + std::fmt::Debug + Send + Sync + Clone + 'static,
     {
+        let opened = Self::open(Rc::clone(&gpu_context), window, config.clone(), compositor_gpu);
+        #[cfg(target_os = "android")]
+        if let Err(error) = &opened
+            && crate::own_driver::give_up(&format!("{error:#}"))
+        {
+            gpu_context.borrow_mut().take();
+            return Self::open(gpu_context, window, config, compositor_gpu);
+        }
+        opened
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn open<W>(
+        gpu_context: GpuContext,
+        window: &W,
+        config: WgpuSurfaceConfig,
+        compositor_gpu: Option<CompositorGpuHint>,
+    ) -> anyhow::Result<Self>
+    where
+        W: HasWindowHandle + HasDisplayHandle + std::fmt::Debug + Send + Sync + Clone + 'static,
+    {
         let window_handle = window
             .window_handle()
             .map_err(|e| anyhow::anyhow!("Failed to get window handle: {e}"))?;
 
         let target = wgpu::SurfaceTargetUnsafe::RawHandle {
-            // Fall back to the display handle already provided via InstanceDescriptor::display.
-            raw_display_handle: None,
+            raw_display_handle: display_handle(),
             raw_window_handle: window_handle.as_raw(),
         };
 
@@ -1404,6 +1432,8 @@ impl WgpuRenderer {
                 self.atlas.clear();
                 self.needs_redraw = true;
                 self.failed_frame_count = 0;
+                #[cfg(target_os = "android")]
+                crate::own_driver::failed(&error);
                 return false;
             }
         } else {
@@ -1419,10 +1449,14 @@ impl WgpuRenderer {
                 return false;
             }
             wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated => {
+                #[cfg(target_os = "android")]
+                crate::own_driver::frame_missed();
                 surface.configure(&core.resources.device, &self.surface_config);
                 return false;
             }
             wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
+                #[cfg(target_os = "android")]
+                crate::own_driver::frame_missed();
                 return false;
             }
             wgpu::CurrentSurfaceTexture::Validation => {
@@ -1468,6 +1502,8 @@ impl WgpuRenderer {
         }
         let t_pr = std::time::Instant::now();
         core.resources.queue.present(frame);
+        #[cfg(target_os = "android")]
+        crate::own_driver::frame_shown();
         probe("gpu.3 present", t_pr.elapsed());
         true
     }
@@ -2715,6 +2751,8 @@ impl WgpuRenderer {
     /// (e.g. Android `TerminateWindow`) but you intend to re-create the
     /// surface later without losing cached atlas textures.
     pub fn unconfigure_surface(&mut self) {
+        #[cfg(target_os = "android")]
+        crate::own_driver::hidden();
         self.state = match std::mem::replace(&mut self.state, RendererState::Released) {
             RendererState::Ready { core, surface } => {
                 drop(surface);
@@ -2823,6 +2861,10 @@ impl WgpuRenderer {
 
     /// Nothing can be drawn until [`Self::recover`]: the device was lost or released.
     pub fn needs_recovery(&self) -> bool {
+        #[cfg(target_os = "android")]
+        if self.context.is_some() && crate::own_driver::switching() {
+            return true;
+        }
         self.device_lost() || matches!(self.state, RendererState::Released)
     }
 
@@ -2869,6 +2911,11 @@ impl WgpuRenderer {
             .borrow()
             .as_ref()
             .is_none_or(|ctx| ctx.device_lost());
+        #[cfg(target_os = "android")]
+        let switching = crate::own_driver::switching();
+        #[cfg(not(target_os = "android"))]
+        let switching = false;
+        let needs_new_context = needs_new_context || switching;
 
         let window_handle = window
             .window_handle()
@@ -2887,8 +2934,10 @@ impl WgpuRenderer {
         let surface = if needs_new_context {
             // Drop old resources to release Arc<Device>/Arc<Queue> and GPU resources
             self.state = RendererState::Released;
-            if gpu_context.borrow_mut().take().is_some() {
+            if gpu_context.borrow_mut().take().is_some() && !switching {
                 log::warn!("GPU device lost, recreating context...");
+                #[cfg(target_os = "android")]
+                crate::own_driver::give_up("the device was lost");
 
                 // Wait briefly for the GPU driver to stabilize, then try to
                 // recreate the context without software renderers. If this fails
@@ -2898,13 +2947,21 @@ impl WgpuRenderer {
             }
 
             let instance = WgpuContext::instance(Some(Box::new(window.clone())));
-            let surface = create_surface(&instance, window_handle.as_raw())?;
-            let new_context = WgpuContext::new_rejecting_software(
-                instance,
-                &surface,
-                &config,
-                self.compositor_gpu,
-            )?;
+            let opened = create_surface(&instance, window_handle.as_raw()).and_then(|surface| {
+                let context = WgpuContext::new_rejecting_software(
+                    instance,
+                    &surface,
+                    &config,
+                    self.compositor_gpu,
+                )?;
+                Ok((surface, context))
+            });
+            // The caller tries again, and then the system driver is used.
+            #[cfg(target_os = "android")]
+            if let Err(error) = &opened {
+                crate::own_driver::give_up(&format!("{error:#}"));
+            }
+            let (surface, new_context) = opened?;
             *gpu_context.borrow_mut() = Some(new_context);
             surface
         } else {
@@ -3281,8 +3338,7 @@ fn create_surface(
     unsafe {
         instance
             .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
-                // Fall back to the display handle already provided via InstanceDescriptor::display.
-                raw_display_handle: None,
+                raw_display_handle: display_handle(),
                 raw_window_handle,
             })
             .map_err(|e| anyhow::anyhow!("{e}"))

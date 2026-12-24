@@ -7,6 +7,7 @@ mod config;
 mod fastcard;
 mod icons;
 mod editor;
+mod gpu_driver;
 mod intake;
 mod java;
 mod jni_bridge;
@@ -1486,6 +1487,15 @@ impl Root {
                 }
                 self.modal = ModalState::None;
             }
+            UiCommand::ToggleGpuDriver => {
+                let on = {
+                    let mut c = lock(&self.core);
+                    let on = c.ui.gpu_driver != Some(true);
+                    c.ui.gpu_driver = Some(on);
+                    on
+                };
+                gpu_driver::set(on, &self.core);
+            }
             UiCommand::OpenPage(kind) => {
                 self.modal = ModalState::None;
                 self.drawer_open = false;
@@ -1799,8 +1809,12 @@ impl Render for Root {
                 toolbar_nav: self.nav_visible,
                 show_pane_titles: self.show_pane_titles,
                 profiler: self.hud,
+                gpu_driver: gpu_driver::status().map(|status| (c.ui.gpu_driver == Some(true), status)),
                 ..page_data.settings
             };
+            if gpu_driver::opening() {
+                c.repaint();
+            }
         }
         let props = self.props();
         let theme = ThemePalette::for_mode(self.dark);
@@ -2083,6 +2097,7 @@ fn android_main(app: android_activity::AndroidApp) {
     if !started {
         lock(&core).reopen(tx.clone());
     }
+    gpu_driver::start(&app, &core);
     let (blink_ms, alive) = {
         let c = lock(&core);
         (c.config.cursor_blink_ms, !c.sessions.is_empty())

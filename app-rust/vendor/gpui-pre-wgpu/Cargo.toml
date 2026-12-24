@@ -189,3 +189,11 @@ priority = -1
 [lints.rust.unexpected_cfgs]
 level = "allow"
 priority = 0
+
+[target.'cfg(target_os = "android")'.dependencies.ash]
+version = "0.38"
+default-features = false
+features = ["std"]
+
+[target.'cfg(target_os = "android")'.dependencies.libc]
+version = "0.2"

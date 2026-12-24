@@ -526,6 +526,10 @@ impl WgpuContext {
 
     #[cfg(not(target_family = "wasm"))]
     pub fn instance(display: Option<Box<dyn wgpu::wgt::WgpuHasDisplayHandle>>) -> wgpu::Instance {
+        #[cfg(target_os = "android")]
+        if let Some(instance) = crate::own_driver::instance(instance_flags()) {
+            return instance;
+        }
         wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::VULKAN,
             flags: instance_flags(),

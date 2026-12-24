@@ -13,6 +13,8 @@ pub(crate) struct Ui {
     pub pane_titles: bool,
     pub keep_screen_on: bool,
     pub windows: crate::wayland::Settings,
+    /// Драйвер PanVK вместо системного, см. `gpu_driver`. Пусто, пока не решено, подходит ли он.
+    pub gpu_driver: Option<bool>,
     /// Разрешение работать в фоне уже спрашивали.
     pub asked_background: bool,
 }
@@ -26,6 +28,7 @@ impl Default for Ui {
             pane_titles: true,
             keep_screen_on: false,
             windows: Default::default(),
+            gpu_driver: None,
             asked_background: false,
         }
     }

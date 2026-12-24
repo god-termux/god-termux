@@ -159,6 +159,7 @@ pub enum UiCommand {
     OpenSettings,
     OpenPage(PageKind),
     ToggleHud,
+    ToggleGpuDriver,
     OpenSplitMenu,
     SplitPane {
         pane_id: u32,
