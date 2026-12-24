@@ -1,7 +1,0 @@
-#!/data/data/com.termux/files/usr/bin/bash
-set -eu
-if [[ ! -x $PREFIX/arch/usr/bin/makepkg ]]; then
-    echo 'yay: для сборки AUR нужны makepkg и инструменты Arch. Установите pacman -S pacman base-devel git' >&2
-    exit 1
-fi
-exec "$PREFIX/bin/garch" run /usr/bin/makepkg "$@"

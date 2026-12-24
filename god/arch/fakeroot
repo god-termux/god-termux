@@ -1,0 +1,14 @@
+#!/usr/bin/bash
+# makepkg cannot work without fakeroot, and the real one needs System V IPC, for which Android kills the
+# process. Files keep the app's own owner: without root pacman could not set another one anyway.
+while (( $# )); do
+    case $1 in
+        -v|--version) echo 'fakeroot version 0 (god-termux)'; exit 0 ;;
+        --) shift; break ;;
+        -l|--lib|-s|-i|-b|--faked) shift 2 ;;
+        -*) shift ;;
+        *) break ;;
+    esac
+done
+if (( $# == 0 )); then set -- "${SHELL:-/usr/bin/bash}"; fi
+exec "$@"

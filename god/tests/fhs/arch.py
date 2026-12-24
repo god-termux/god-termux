@@ -185,4 +185,30 @@ printf "%s\\n" "$@"
     assert flags[flags.index("--dbpath")+1] == str(root / "var/lib/pacman")
     assert yay().stdout.splitlines()[-1] == "-Syu"
     assert yay("--root", "/").returncode == 2 and yay("--config", "/etc/unsafe").returncode == 2
-    print("PASS: yay shares the private Arch database and does not request root")
+    # git and makepkg live in Arch: yay reaches them by name through garch.
+    for tool in ("git", "makepkg"):
+        (tools / tool).symlink_to(repo / "god/arch/yay-guest")
+    garch = prefix / "bin/garch"
+    kept = garch.read_bytes() if garch.exists() else None
+    if garch.is_symlink() or garch.exists():
+        garch.unlink()
+    stub(garch, 'printf "%s\\n" "$@"')
+    def guest(tool, *args):
+        return subprocess.run([host / "bin/bash", tools / tool, *args], env={"PREFIX": tmp},
+                              text=True, capture_output=True, timeout=10)
+    for tool in ("git", "makepkg"):
+        program = root / "usr/bin" / tool
+        assert guest(tool).returncode == 1 and tool in guest(tool).stderr
+        stub(program, "exit 0")
+        assert guest(tool, "a b", "-C").stdout.splitlines() == ["run", "/usr/bin/" + tool, "a b", "-C"]
+        program.unlink()
+    garch.unlink()
+    if kept is not None:
+        garch.write_bytes(kept)
+        garch.chmod(0o700)
+    fake = lambda *args: subprocess.run([host / "bin/bash", repo / "god/arch/fakeroot", *args],
+                                        text=True, capture_output=True, timeout=10)
+    assert fake("-v").stdout.startswith("fakeroot version")
+    assert fake("--", host / "bin/bash", "-c", 'echo "$1"; exit 3', "x", "a b").stdout == "a b\n"
+    assert fake("--", host / "bin/bash", "-c", "exit 3").returncode == 3
+    print("PASS: yay shares the private Arch database, reaches git and makepkg and does not request root")

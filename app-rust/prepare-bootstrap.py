@@ -98,7 +98,7 @@ def runtime(temp, package=PACKAGE):
     for name in ("yay", "pacman-conf", "libalpm.so"):
         files["libexec/god-yay/" + name] = (arch / name).read_bytes()
     for dest, src in [("god-arch-bin/yay", "yay"), ("god-yay/pacman", "yay-pacman"), ("god-hook-bin/pacman", "hook-pacman"),
-                      ("god-yay/makepkg", "yay-makepkg"),
+                      ("god-yay/makepkg", "yay-guest"), ("god-yay/git", "yay-guest"), ("god-arch-bin/fakeroot", "fakeroot"),
                       ("god-arch-bin/termux-open", "termux-open"), ("god-arch-bin/xdg-open", "termux-open"),
                       ("god-arch-bin/termux-setup-storage", "termux-open")]:
         files["libexec/" + dest] = (GOD / "arch" / src).read_bytes().replace(ORIGINAL.encode(), package.encode())
@@ -187,7 +187,7 @@ def reuse_assets(out, app_id):
     paths = {entry["path"] for entry in info["runtime"]}
     if not {"libexec/god-fhs/SHA256SUMS", "bin/garch", "libexec/garch-pacman", "libexec/god-arch-bin/yay",
             "libexec/god-yay/yay", "libexec/god-yay/libalpm.so", "libexec/god-yay/pacman-conf",
-            "libexec/god-yay/pacman", "libexec/god-yay/makepkg",
+            "libexec/god-yay/pacman", "libexec/god-yay/makepkg", "libexec/god-yay/git",
             "share/garch/bash-completion.tar.xz"} <= paths:
         raise ValueError("Старые ресурсы. Выполните ./package.sh --standalone без --repackage")
     for section, name in [("files", "bootstrap.bin"), ("runtime", "runtime.bin")]:

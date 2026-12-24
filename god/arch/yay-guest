@@ -1,0 +1,9 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# makepkg and git for yay: yay runs in the Android host, these programs are installed in Arch.
+set -eu
+tool=${0##*/}
+if [[ ! -x $PREFIX/arch/usr/bin/$tool ]]; then
+    echo "yay: для сборки AUR нужен $tool. Установите: pacman -S pacman base-devel git" >&2
+    exit 1
+fi
+exec "$PREFIX/bin/garch" run "/usr/bin/$tool" "$@"
