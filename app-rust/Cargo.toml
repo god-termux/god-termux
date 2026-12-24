@@ -34,3 +34,10 @@ gpui_wgpu={package="gpui-pre-wgpu",version="=0.3.12",features=["bench-support"]}
 
 [patch.crates-io]
 gpui-pre-wgpu = { path = "vendor/gpui-pre-wgpu" }
+
+# Библиотека для APK: на 4 МБ меньше, но собирается дольше и требует много памяти, поэтому отдельно от release.
+# Без panic = "abort": ошибка в фоновом потоке не должна закрывать сеансы.
+[profile.dist]
+inherits = "release"
+lto = "fat"
+codegen-units = 1

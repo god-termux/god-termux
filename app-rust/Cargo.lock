@@ -3262,6 +3262,7 @@ name = "rakit"
 version = "0.1.0"
 dependencies = [
  "harfrust",
+ "memmap2",
  "skrifa 0.40.0",
  "taffy",
  "tiny-skia",

@@ -8,11 +8,37 @@ use skrifa::{FontRef, GlyphId, MetadataProvider};
 use std::collections::HashMap;
 use std::sync::Arc;
 
+/// Файл шрифта. Системные отображены в память: читаются только нужные страницы, и ядро
+/// может их выбросить, а прочитанный в кучу файл (у иероглифов 32 МБ) занимал бы её целиком.
+#[derive(Clone)]
+enum Bytes {
+    Read(Arc<Vec<u8>>),
+    Mapped(Arc<memmap2::Mmap>),
+}
+
+impl Bytes {
+    fn map(path: &str) -> std::io::Result<Self> {
+        let file = std::fs::File::open(path)?;
+        // SAFETY: системный раздел только для чтения, файл под отображением не изменится.
+        Ok(Self::Mapped(Arc::new(unsafe { memmap2::Mmap::map(&file)? })))
+    }
+}
+
+impl std::ops::Deref for Bytes {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        match self {
+            Self::Read(data) => data,
+            Self::Mapped(data) => data,
+        }
+    }
+}
+
 struct Face {
     family: String,
     weight: (u16, u16),
     italic: bool,
-    data: Arc<Vec<u8>>,
+    data: Bytes,
     shaper: Arc<harfrust::ShaperData>,
     /// Есть ли у шрифта ось толщины.
     variable: bool,
@@ -61,8 +87,8 @@ impl FileFonts {
     /// `monospace` и ставит их запасными.
     pub fn with_system(mut self) -> Self {
         for (family, weight, italic, path) in SYSTEM {
-            let Ok(data) = std::fs::read(path) else { continue };
-            let _ = self.add_font(family, *weight, *italic, Arc::new(data));
+            let Ok(data) = Bytes::map(path) else { continue };
+            let _ = self.add(family, *weight, *italic, data);
         }
         for family in ["sans-serif", "symbols", "symbols2"] {
             if let Some(i) = self.faces.iter().position(|f| f.family == family) {
@@ -77,7 +103,7 @@ impl FileFonts {
                 family: "cjk".into(),
                 weight: (400, 400),
                 italic: false,
-                data: Arc::default(),
+                data: Bytes::Read(Arc::default()),
                 shaper,
                 variable: false,
                 of: None,
@@ -91,9 +117,27 @@ impl FileFonts {
     }
 
     /// Файл шрифта и толщина копии переменного шрифта.
-    pub fn source(&self, font: FontId) -> Option<(&Arc<Vec<u8>>, u16, bool)> {
+    pub fn source(&self, font: FontId) -> Option<(&[u8], u16, bool)> {
         let f = self.faces.get(font.0 as usize)?;
         Some((&f.data, f.of.map_or(f.weight.0, |o| o.1), f.italic))
+    }
+
+    fn add(&mut self, family: &str, weight: (u16, u16), italic: bool, data: Bytes) -> Result<(), String> {
+        let font = open(&data)?;
+        let shaper = Arc::new(harfrust::ShaperData::new(&font));
+        let variable = weight.0 < weight.1 && font.axes().iter().any(|a| a.tag() == skrifa::Tag::new(b"wght"));
+        self.faces.push(Face {
+            family: family.to_ascii_lowercase(),
+            weight,
+            italic,
+            data,
+            shaper,
+            variable,
+            of: None,
+            location: Location::default(),
+            instance: None,
+        });
+        Ok(())
     }
 
     /// Копия переменного шрифта нужной толщины.
@@ -159,21 +203,7 @@ fn open(data: &[u8]) -> Result<FontRef<'_>, String> {
 
 impl TextEngine for FileFonts {
     fn add_font(&mut self, family: &str, weight: (u16, u16), italic: bool, data: Arc<Vec<u8>>) -> Result<(), String> {
-        let font = open(&data)?;
-        let shaper = Arc::new(harfrust::ShaperData::new(&font));
-        let variable = weight.0 < weight.1 && font.axes().iter().any(|a| a.tag() == skrifa::Tag::new(b"wght"));
-        self.faces.push(Face {
-            family: family.to_ascii_lowercase(),
-            weight,
-            italic,
-            data: data.clone(),
-            shaper,
-            variable,
-            of: None,
-            location: Location::default(),
-            instance: None,
-        });
-        Ok(())
+        self.add(family, weight, italic, Bytes::Read(data))
     }
     fn select(&mut self, families: &[Arc<str>], weight: u16, italic: bool) -> Vec<FontId> {
         let mut out = Vec::new();
@@ -204,9 +234,9 @@ impl TextEngine for FileFonts {
             }
             self.late = None;
             self.plans.retain(|k, _| k.0 != font.0);
-            if let Ok(data) = std::fs::read(LATE) {
+            if let Ok(data) = Bytes::map(LATE) {
                 let f = &mut self.faces[font.0 as usize];
-                f.data = Arc::new(data);
+                f.data = data;
                 if let Ok(r) = open(&f.data) {
                     f.shaper = Arc::new(harfrust::ShaperData::new(&r));
                 }

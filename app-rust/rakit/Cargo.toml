@@ -8,7 +8,7 @@ description = "HTML/CSS UI for God Terminal: a Rust rewrite of rakit_ui from fox
 [features]
 default = []
 # Собственный движок текста (skrifa + harfrust): для тестов и работы без GPUI.
-fonts = ["dep:skrifa", "dep:harfrust"]
+fonts = ["dep:skrifa", "dep:harfrust", "dep:memmap2"]
 # Рисование без видеокарты: снимки в тестах, повороты и скруглённые обрезки.
 raster = ["fonts", "dep:tiny-skia"]
 
@@ -16,6 +16,7 @@ raster = ["fonts", "dep:tiny-skia"]
 taffy = { version = "0.15.1", default-features = false, features = ["std", "flexbox", "grid", "block_layout", "float_layout", "content_size", "detailed_layout_info", "calc"] }
 harfrust = { version = "0.5.2", optional = true }
 skrifa = { version = "0.40.0", optional = true }
+memmap2 = { version = "0.9", optional = true }
 tiny-skia = { version = "0.11.4", optional = true }
 
 [dev-dependencies]
