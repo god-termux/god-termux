@@ -206,31 +206,6 @@ pub struct AndroidPlatform {
     quit_asked: AtomicBool,
 }
 
-/// Check whether a TrueType/OpenType font file contains CBDT (Color Bitmap
-/// Data Table) tables — the bitmap emoji format that swash can render.
-///
-/// Returns `false` for COLR-only fonts (v0 or v1), SVG-only fonts, or if the
-/// file is too small / malformed to parse the table directory.
-fn font_has_cbdt_tables(data: &[u8]) -> bool {
-    // Minimum size: 12-byte offset table header.
-    if data.len() < 12 {
-        return false;
-    }
-    let num_tables = u16::from_be_bytes([data[4], data[5]]) as usize;
-    // Each table record is 16 bytes, starting at offset 12.
-    let table_dir_end = 12 + num_tables * 16;
-    if data.len() < table_dir_end {
-        return false;
-    }
-    for i in 0..num_tables {
-        let offset = 12 + i * 16;
-        if &data[offset..offset + 4] == b"CBDT" {
-            return true;
-        }
-    }
-    false
-}
-
 /// Maps a font file read-only for the life of the process.
 ///
 /// The CJK collection alone is 32 MB. Read into the heap, it is private dirty memory that
@@ -261,7 +236,7 @@ fn map_font(path: &str) -> std::io::Result<&'static [u8]> {
 }
 
 /// System fonts, mapped once per process: a reopened activity builds a new platform.
-fn system_fonts() -> &'static [&'static [u8]] {
+pub fn system_fonts() -> &'static [&'static [u8]] {
     static FONTS: std::sync::OnceLock<Vec<&'static [u8]>> = std::sync::OnceLock::new();
     FONTS.get_or_init(|| {
         const PATHS: &[&str] = &[
@@ -289,11 +264,11 @@ fn system_fonts() -> &'static [&'static [u8]] {
             "/system/fonts/NotoSansArabic-Regular.ttf",
             "/system/fonts/NotoSansHebrew-Regular.ttf",
             "/system/fonts/NotoSansThai-Regular.ttf",
-            // Emoji fonts — loaded so glyphs like 🦀 ✅ ❤️ render.
-            // NOTE: On Android 13+ (API 33+) the system NotoColorEmoji.ttf
-            // uses COLR v1 color outlines which swash cannot render.  We
-            // detect this below and load a bundled CBDT-based fallback
-            // instead.  The flag font is still useful regardless.
+            // Dingbats, arrows and stars, such as ❯ ✻ ✶ ✔
+            "/system/fonts/NotoSansSymbols-Regular-Subsetted.ttf",
+            "/system/fonts/NotoSansSymbols-Regular-Subsetted2.ttf",
+            // Emoji: bitmaps, or COLR v1 outlines since Android 13 (color_outline.rs of gpui-pre-wgpu)
+            "/system/fonts/NotoColorEmoji.ttf",
             "/system/fonts/NotoColorEmojiFlags.ttf",
             // Serif (fallback)
             "/system/fonts/NotoSerif-Regular.ttf",
@@ -307,50 +282,9 @@ fn system_fonts() -> &'static [&'static [u8]] {
             }
         }
 
-        // swash renders CBDT/CBLC bitmap emoji and COLR v0, but not the COLR v1 outlines of
-        // Android 13+. Without CBDT tables use the CBDT font bundled in the APK, if any.
-        let system = map_font("/system/fonts/NotoColorEmoji.ttf")
-            .ok()
-            .filter(|bytes| font_has_cbdt_tables(bytes));
-        let emoji = system.or_else(|| {
-            let app = crate::android::jni::android_app()?;
-            load_asset_bytes(&app, "fonts/NotoColorEmoji.ttf")
-                .map(|bytes| &*bytes.leak())
-                .map_err(|e| log::warn!("no bundled emoji font: {e:#}"))
-                .ok()
-        });
-        match emoji {
-            Some(bytes) => fonts.push(bytes),
-            None => log::warn!("no compatible emoji font loaded — emoji glyphs may not render"),
-        }
         log::info!("mapped {} fonts, {} bytes", fonts.len(), fonts.iter().map(|f| f.len()).sum::<usize>());
         fonts
     })
-}
-
-/// Load a file from the Android APK assets directory via the NDK
-/// `AAssetManager`.
-///
-/// `path` is relative to the `assets/` directory in the APK (e.g.
-/// `"fonts/NotoColorEmoji.ttf"`).
-fn load_asset_bytes(app: &android_activity::AndroidApp, path: &str) -> anyhow::Result<Vec<u8>> {
-    use std::ffi::CString;
-
-    let asset_manager = app.asset_manager();
-    let c_path = CString::new(path)?;
-
-    // Open the asset.  `AssetManager::open` returns `Option<Asset>`.
-    let mut asset = asset_manager
-        .open(&c_path)
-        .ok_or_else(|| anyhow::anyhow!("asset not found: {path}"))?;
-
-    // `Asset::buffer` returns `io::Result<&[u8]>` — the entire file mapped
-    // into memory.
-    let bytes = asset
-        .buffer()
-        .map_err(|e| anyhow::anyhow!("failed to read asset buffer for {path}: {e}"))?;
-
-    Ok(bytes.to_vec())
 }
 
 impl AndroidPlatform {

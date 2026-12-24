@@ -16,7 +16,7 @@ use std::{
 use gpui::{
     canvas, fill, font, point, px, quad, rgb, size, BorderStyle, Bounds, DispatchPhase, Font,
     FontStyle, FontWeight, HitboxBehavior, Hsla, IntoElement, LongPressEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels, Point, ScrollDelta,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, PinchEvent, Pixels, Point, ScrollDelta,
     ScrollEvent, SharedString, Styled, TextAlign, TextRun, TouchDragEvent, TouchPhase,
     UnderlineStyle, Window,
 };
@@ -1419,11 +1419,23 @@ fn handle_single_tap(
 fn single_box_or_block_char(s: &str) -> Option<char> {
     let mut chars = s.chars();
     let ch = chars.next()?;
-    if chars.next().is_none() && ('\u{2500}'..='\u{259F}').contains(&ch) {
+    if chars.next().is_none() && matches!(ch, '\u{2500}'..='\u{259F}' | '⏴'..='⏷') {
         Some(ch)
     } else {
         None
     }
+}
+
+/// Углы треугольника `⏴⏵⏶⏷` в клетке `w`×`h`: таких знаков нет ни в одном шрифте Android.
+fn triangle(ch: char, w: f32, h: f32) -> Option<[(f32, f32); 3]> {
+    let (cx, cy, a) = (w * 0.5, h * 0.5, w.min(h) * 0.42);
+    Some(match ch {
+        '⏴' => [(cx + a, cy - a), (cx + a, cy + a), (cx - a, cy)],
+        '⏵' => [(cx - a, cy - a), (cx + a, cy), (cx - a, cy + a)],
+        '⏶' => [(cx - a, cy + a), (cx, cy - a), (cx + a, cy + a)],
+        '⏷' => [(cx - a, cy - a), (cx + a, cy - a), (cx, cy + a)],
+        _ => return None,
+    })
 }
 
 /// Бесшовная отрисовка рамок `U+2500..=U+257F` и блоков `U+2580..=U+259F` прямоугольниками GPUI.
@@ -1436,6 +1448,15 @@ fn paint_box_or_block(
     h: f32,
     color: Hsla,
 ) -> bool {
+    if let Some(corners) = triangle(ch_code, w, h) {
+        let mut path = PathBuilder::fill();
+        path.add_polygon(&corners.map(|(dx, dy)| point(px(x + dx), px(y + dy))), true);
+        if let Ok(path) = path.build() {
+            window.paint_path(path, color);
+        }
+        return true;
+    }
+
     let q = |window: &mut Window, rx: f32, ry: f32, rw: f32, rh: f32, c: Hsla| {
         if rw > 0.0 && rh > 0.0 {
             window.paint_quad(fill(Bounds::new(point(px(rx), px(ry)), size(px(rw), px(rh))), c));
@@ -1747,6 +1768,92 @@ pub fn extract_ttf_family_name(data: &[u8]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Значки Claude Code и эмодзи берутся из системных шрифтов и рисуются, а не квадратиком.
+    /// С `GLYPHS_PNG=файл` сохраняет их картинкой.
+    #[test]
+    fn symbols_and_emoji_have_pictures() {
+        use gpui::{PlatformTextSystem, RenderGlyphParams};
+        let text = gpui_wgpu::CosmicTextSystem::new("Roboto");
+        text.add_fonts(gpui_mobile::android::platform::system_fonts().iter().map(|f| Cow::Borrowed(*f)).collect())
+            .unwrap();
+        let font_id = text.font_id(&font(DEFAULT_MONO_FAMILY)).unwrap();
+        let colored = "👋🦀✅🎉😀🚀🌈🔥❤⏺⏸⏩🇺🇦";
+        let sample = format!("❯✻✢✳✶✽✔✗☐☒⚠●⎿…→{colored}");
+        let mut picture = tiny_skia::Pixmap::new(2400, 80).unwrap();
+        picture.fill(tiny_skia::Color::from_rgba8(30, 30, 40, 255));
+        let mut left = 4;
+        for sign in unicode_segments(&sample) {
+            let line = text.layout_line(&sign, px(16.0), &[gpui::FontRun { len: sign.len(), font_id }]);
+            assert!(!line.runs.is_empty(), "{sign}");
+            for run in &line.runs {
+                for glyph in &run.glyphs {
+                    assert_ne!(glyph.id.0, 0, "{sign} is not in the fonts");
+                    let params = RenderGlyphParams {
+                        font_id: run.font_id,
+                        glyph_id: glyph.id,
+                        font_size: px(16.0),
+                        subpixel_variant: Default::default(),
+                        scale_factor: 3.0,
+                        is_emoji: glyph.is_emoji,
+                        subpixel_rendering: false,
+                        dilation: Default::default(),
+                    };
+                    let bounds = text.glyph_raster_bounds(&params).unwrap();
+                    let (size, data) = text.rasterize_glyph(&params, bounds).unwrap();
+                    let (w, h) = (size.width.0 as usize, size.height.0 as usize);
+                    assert!(data.iter().any(|&b| b > 0), "{sign} is empty");
+                    if "✳✔⚠".contains(&*sign) {
+                        assert!(!glyph.is_emoji, "{sign} is wider than its cell");
+                    }
+                    if sign.chars().next().is_some_and(|c| c > '\u{ffff}') {
+                        assert!(glyph.is_emoji, "{sign}");
+                        assert!(data.chunks_exact(4).any(|p| p[3] > 200 && (p[0] != p[1] || p[1] != p[2])), "{sign} is gray");
+                    }
+                    println!("{sign} шрифт {} {w}x{h} шаг {:?}", run.font_id.0, line.width);
+                    for (i, pixel) in data.chunks_exact(if glyph.is_emoji { 4 } else { 1 }).enumerate() {
+                        let (x, y) = (left + i % w, (60 + bounds.origin.y.0) as usize + i / w);
+                        let (rgb, a) = match pixel {
+                            [b, g, r, a] => ([*r, *g, *b], *a),
+                            _ => ([255; 3], pixel[0]),
+                        };
+                        let Some(at) = picture.pixels_mut().get_mut(y * 2400 + x) else { continue };
+                        let mix = |new: u8, old: u8| ((u32::from(new) * u32::from(a) + u32::from(old) * (255 - u32::from(a))) / 255) as u8;
+                        *at = tiny_skia::PremultipliedColorU8::from_rgba(
+                            mix(rgb[0], at.red()), mix(rgb[1], at.green()), mix(rgb[2], at.blue()), 255,
+                        ).unwrap();
+                    }
+                    left += w + 8;
+                }
+            }
+        }
+        if let Ok(file) = std::env::var("GLYPHS_PNG") {
+            picture.save_png(file).unwrap();
+        }
+    }
+
+    /// Флаг состоит из двух букв, остальные знаки из одной.
+    fn unicode_segments(text: &str) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        let flag = |c: char| ('\u{1f1e6}'..='\u{1f1ff}').contains(&c);
+        for c in text.chars() {
+            match out.last_mut().filter(|s| flag(c) && s.chars().count() == 1 && s.chars().all(flag)) {
+                Some(last) => last.push(c),
+                None => out.push(c.into()),
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn triangles_missing_in_fonts_stay_in_their_cell() {
+        for ch in '⏴'..='⏷' {
+            assert_eq!(single_box_or_block_char(&ch.to_string()), Some(ch));
+            let corners = triangle(ch, 10.0, 20.0).unwrap();
+            assert!(corners.iter().all(|&(x, y)| (0.0..=10.0).contains(&x) && (0.0..=20.0).contains(&y)));
+        }
+        assert_eq!(triangle('─', 10.0, 20.0), None);
+    }
 
     #[test]
     fn suggestion_keeps_the_letter_under_the_cursor() {

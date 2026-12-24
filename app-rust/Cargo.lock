@@ -1741,8 +1741,10 @@ dependencies = [
  "parking_lot",
  "profiling",
  "raw-window-handle",
+ "skrifa 0.50.0",
  "smallvec",
  "swash",
+ "tiny-skia",
  "unicode-bidi",
  "unicode-segmentation",
  "web-sys",
@@ -4195,6 +4197,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "smithay",
+ "tiny-skia",
  "vt100",
 ]
 

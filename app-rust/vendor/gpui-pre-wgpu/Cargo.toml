@@ -130,8 +130,14 @@ features = [
     "const_new",
 ]
 
+[dependencies.skrifa]
+version = "0.50"
+
 [dependencies.swash]
 version = "0.2.6"
+
+[dependencies.tiny-skia]
+version = "0.11.4"
 
 [dependencies.unicode-bidi]
 version = "0.3.18"

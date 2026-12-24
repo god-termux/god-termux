@@ -59,6 +59,8 @@ struct CosmicTextSystemState {
     font_ids_by_family_cache: HashMap<FontKey, SmallVec<[FontId; 4]>>,
     system_font_fallback: String,
     missing_glyph_sink: Option<Arc<dyn MissingGlyphSink>>,
+    /// The chain of fonts that were requested without one: `SYMBOLS_FAMILY`, if it is here.
+    symbols_chain: Arc<[(FontId, SharedString)]>,
 }
 
 struct LoadedFont {
@@ -69,6 +71,10 @@ struct LoadedFont {
     /// `Arc` keeps clone cheap on the per-run hot path.
     user_fallback_chain: Arc<[(FontId, SharedString)]>,
 }
+
+/// Signs that are both text and emoji, such as ✔ and ⚠, come from this font of Android and not from
+/// the emoji one, which is wider than a cell of a terminal.
+const SYMBOLS_FAMILY: &str = "Noto Sans Symbols";
 
 struct FontMatchProperties {
     primary_family_name: SharedString,
@@ -141,6 +147,7 @@ impl CosmicTextSystem {
             font_ids_by_family_cache: HashMap::default(),
             system_font_fallback: system_font_fallback.to_string(),
             missing_glyph_sink: None,
+            symbols_chain: Arc::from(Vec::new()),
         }))
     }
 
@@ -160,6 +167,7 @@ impl CosmicTextSystem {
             font_ids_by_family_cache: HashMap::default(),
             system_font_fallback: system_font_fallback.to_string(),
             missing_glyph_sink: None,
+            symbols_chain: Arc::from(Vec::new()),
         }))
     }
 }
@@ -305,7 +313,11 @@ impl CosmicTextSystemState {
             style: face.style,
             weight: face.weight,
             features: loaded_font.features.clone(),
-            fallback_chain: Arc::clone(&loaded_font.user_fallback_chain),
+            fallback_chain: Arc::clone(if loaded_font.user_fallback_chain.is_empty() {
+                &self.symbols_chain
+            } else {
+                &loaded_font.user_fallback_chain
+            }),
         })
     }
 
@@ -331,6 +343,14 @@ impl CosmicTextSystemState {
         let db = self.font_system.db_mut();
         for bytes in fonts {
             db.load_font_source(cosmic_text::fontdb::Source::Binary(Arc::new(bytes)));
+        }
+        let symbols = db
+            .faces()
+            .find(|face| face.families.iter().any(|(name, _)| name == SYMBOLS_FAMILY))
+            .map(|face| face.id);
+        if let Some(id) = symbols.filter(|_| self.symbols_chain.is_empty()) {
+            let font_id = self.font_id_for_cosmic_id(id)?;
+            self.symbols_chain = Arc::from(vec![(font_id, SharedString::from(SYMBOLS_FAMILY))]);
         }
         Ok(())
     }
@@ -517,6 +537,16 @@ impl CosmicTextSystemState {
         let loaded_font = &self.loaded_fonts[params.font_id.0];
         let font_ref = loaded_font.font.as_swash();
         let pixel_size = f32::from(params.font_size);
+
+        if params.is_emoji
+            && let Some(image) = crate::color_outline::render(
+                loaded_font.font.data(),
+                params.glyph_id.0,
+                pixel_size * params.scale_factor,
+            )
+        {
+            return Ok(image);
+        }
 
         let subpixel_offset = Vector::new(
             params.subpixel_variant.x as f32 / SUBPIXEL_VARIANTS_X as f32 / params.scale_factor,
@@ -1201,7 +1231,7 @@ fn face_info_into_properties(
 
 fn check_is_known_emoji_font(postscript_name: &str) -> bool {
     // TODO: Include other common emoji fonts
-    postscript_name == "NotoColorEmoji"
+    matches!(postscript_name, "NotoColorEmoji" | "NotoColorEmojiFlags")
 }
 
 // These need the fonts from the Zed repository, which the published crate leaves out.

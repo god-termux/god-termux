@@ -31,6 +31,7 @@ smithay={git="https://github.com/smithay/smithay",rev="8a270232f1bfc416c781273c9
 [dev-dependencies]
 gpui={package="gpui-pre",version="=0.3.12",default-features=false,features=["bench-support"]}
 gpui_wgpu={package="gpui-pre-wgpu",version="=0.3.12",features=["bench-support"]}
+tiny-skia="0.11.4"
 
 [patch.crates-io]
 gpui-pre-wgpu = { path = "vendor/gpui-pre-wgpu" }
