@@ -30,6 +30,8 @@ mod highlight;
 mod state;
 mod suggest;
 #[cfg(test)]
+mod back_test;
+#[cfg(test)]
 mod split_test;
 mod theme;
 mod ui_chrome;
@@ -103,9 +105,15 @@ struct Core {
     /// Пришёл текст из «Поделиться» или просьба перечитать настройки.
     shared: bool,
     reload: bool,
+    /// Нажата системная «Назад». Что закрыть, решает [`Root::back`].
+    back: bool,
 }
 
 type Shared = Arc<Mutex<Core>>;
+
+/// Состояние одно на весь процесс. Android уничтожает окно, когда приложение смахивают
+/// из недавних, а служба и сеансы живут дальше, и следующее окно показывает их же.
+static CORE: std::sync::OnceLock<Shared> = std::sync::OnceLock::new();
 
 fn lock(core: &Shared) -> MutexGuard<'_, Core> {
     let _p = prof::scope("lock.core");
@@ -122,6 +130,26 @@ fn now_ms() -> u64 {
 impl Core {
     fn repaint(&self) {
         let _ = self.repaint.try_send(());
+    }
+
+    /// Готовит состояние прошлого окна к новому.
+    fn reopen(&mut self, repaint: async_channel::Sender<()>) {
+        self.repaint = repaint;
+        self.player.stop();
+        self.route = Route::Terminal;
+        if let Some(id) = self.active_window().filter(|_| self.fullscreen) {
+            wayland::send(wayland::Command::Fullscreen(id, false));
+        }
+        (self.editor, self.back, self.fullscreen) = (None, false, false);
+        (self.pages, self.mods) = (PageData::default(), ModifiersState::default());
+        self.shared = true;
+        // После «Выхода» процесс мог не успеть завершиться.
+        if std::mem::take(&mut self.quit) || self.sessions.is_empty() {
+            self.sessions.clear();
+            (self.panes, self.saved, self.wake_lock) = (None, None, false);
+            self.config = TermuxConfig::load();
+            self.ui = state::State::load().ui;
+        }
     }
 
     fn app_cursor(&self) -> bool {
@@ -363,10 +391,11 @@ impl Core {
 
     fn hardware_key(&mut self, code: i32, unicode: i32, ctrl: bool, alt: bool, shift: bool) -> bool {
     let _p = prof::scope("core.hwkey");
-        // «Назад» приходит сюда только в полном экране.
+        // Меню и панели знает только главный поток, поэтому «Назад» разбирает он.
         if code == 4 {
+            self.back = true;
             self.repaint();
-            return std::mem::take(&mut self.fullscreen);
+            return true;
         }
         if self.route == Route::Macro { return true; }
         if self.pages.kind == Some(pages::PageKind::Rakit) {
@@ -625,7 +654,8 @@ struct Root {
     viewport: (f32, f32),
     hud: bool,
     prof_paused: bool,
-    prof_collapsed: bool,
+    prof_open: bool,
+    prof_float: Rc<prof::Float>,
     prof_sync: bool,
     /// Автотест кадров (файл ~/.termux/gpui-gfx.conf, строка bench=1): до этого момента рисуем кадры непрерывно.
     bench_until: Option<Instant>,
@@ -683,7 +713,8 @@ impl Root {
             viewport: (1080.0, 2400.0),
             hud: false,
             prof_paused: false,
-            prof_collapsed: false,
+            prof_open: false,
+            prof_float: Default::default(),
             prof_sync: false,
             bench_until: None,
             bench_scene: String::new(),
@@ -1164,6 +1195,45 @@ impl Root {
         }
     }
 
+    /// Системная «Назад» закрывает то, что лежит сверху. `false` — закрывать нечего.
+    fn back(&mut self, cx: &mut Context<Self>) -> bool {
+        let (full, editor, page, selection, window, terminal) = {
+            let mut c = lock(&self.core);
+            let selection = c.sessions.active().is_some_and(|s| s.selection.is_some());
+            let window = c.active_window().is_some();
+            let terminal = window && c.last_terminal().is_some();
+            (std::mem::take(&mut c.fullscreen), c.editor.is_some(), c.pages.kind, selection, window, terminal)
+        };
+        if self.setup.is_some() {
+            return false;
+        }
+        if full {
+        } else if editor {
+            self.handle(UiCommand::EditMacros(macro_editor::Action::Back), cx);
+        } else if self.radial.take().is_some() {
+        } else if !matches!(self.modal, ModalState::None) {
+            self.handle(UiCommand::CancelModal, cx);
+        } else if page == Some(pages::PageKind::Rakit) {
+            // Страница пользователя сначала закрывает своё.
+            rakit_page::hardware_key(4, 0, false, false);
+        } else if page.is_some() {
+            self.handle_page(PageCmd::Close, cx);
+        } else if self.drawer_open {
+            self.handle(UiCommand::CloseDrawer, cx);
+        } else if selection {
+            self.handle(UiCommand::ClearSelection, cx);
+        } else if window && self.window_panel != wayland::Panel::None {
+            self.window_panel = wayland::Panel::None;
+        } else if terminal {
+            // Из окна программы — в терминал. Программа остаётся открытой.
+            self.handle(UiCommand::Window(wayland::WindowCommand::Terminal), cx);
+        } else {
+            return false;
+        }
+        cx.notify();
+        true
+    }
+
     fn handle(&mut self, cmd: UiCommand, cx: &mut Context<Self>) {
     let _p = prof::scope("ui.handle");
         self.input_at.get_or_insert_with(Instant::now);
@@ -1403,9 +1473,8 @@ impl Root {
             UiCommand::ToggleHud => {
                 self.hud = !self.hud;
                 self.prof_paused = false;
-                self.prof_collapsed = false;
-                prof::reset();
-                prof::set_enabled(self.hud);
+                self.prof_open = false;
+                prof::watch(self.hud);
                 if !self.hud {
                     self.prof_sync = false;
                     gpui_wgpu::SYNC_GPU.store(false, std::sync::atomic::Ordering::Relaxed);
@@ -1498,22 +1567,6 @@ impl Root {
             self.set_keyboard(true);
         }
         cx.notify();
-    }
-
-    /// Шапка профайлера: FPS (кадры, реально нарисованные за последнюю секунду), худший кадр и задержка ввода.
-    fn hud_text(&self) -> Option<String> {
-        if !self.hud {
-            return None;
-        }
-        let row = |name: &str| self.prof_rows.iter().find(|r| r.name == name);
-        let fps = match row("gpui.frame(всё)") {
-            Some(f) => format!("{:.0} FPS · кадр ср {:.0} макс {:.0} мс", f.per_sec, f.avg_ms, f.max_ms),
-            None => "0 FPS (экран не меняется)".to_string(),
-        };
-        Some(match row("lat.ввод→кадр") {
-            Some(l) => format!("{fps}\nввод→кадр ср {:.0} пик {:.0} мс", l.avg_ms, l.all_max_ms),
-            None => fps,
-        })
     }
 
     fn props(&self) -> ChromeProps {
@@ -1749,6 +1802,9 @@ impl Render for Root {
         let ins = window.insets();
         let eff = ins.effective();
         let page_open = page_data.kind.is_some();
+        if page_data.kind != Some(pages::PageKind::Rakit) {
+            rakit_page::free(window, cx);
+        }
         // All pages cover the viewport with an opaque background and occlude input.
         // Keep the modal, radial menu and profiler above them.
         static UNDERLAY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -1759,22 +1815,20 @@ impl Render for Root {
         if self.hud && !self.prof_paused {
             self.prof_rows = prof::snapshot();
         }
-        let hud_text = self.hud_text();
         let w4 = weak.clone();
         let on_prof: prof::ProfSink = Rc::new(move |cmd, _w, app| {
             let _ = w4.update(app, |this, cx| {
                 match cmd {
                     prof::ProfCmd::Reset => prof::reset(),
                     prof::ProfCmd::TogglePause => this.prof_paused = !this.prof_paused,
-                    prof::ProfCmd::Collapse => this.prof_collapsed = true,
+                    prof::ProfCmd::ToggleOpen => this.prof_open = !this.prof_open,
                     prof::ProfCmd::ToggleSync => {
                         this.prof_sync = !this.prof_sync;
                         gpui_wgpu::SYNC_GPU.store(this.prof_sync, std::sync::atomic::Ordering::Relaxed);
                     }
-                    prof::ProfCmd::Expand => this.prof_collapsed = false,
                     prof::ProfCmd::Close => {
                         this.hud = false;
-                        prof::set_enabled(false);
+                        prof::watch(false);
                         this.prof_sync = false;
                         gpui_wgpu::SYNC_GPU.store(false, std::sync::atomic::Ordering::Relaxed);
                     }
@@ -1782,11 +1836,20 @@ impl Render for Root {
                 cx.notify();
             });
         });
-        let panel = if self.hud {
-            Some(prof::render_panel(&self.prof_rows, hud_text.as_deref().unwrap_or(""), self.prof_paused, self.prof_collapsed, self.prof_sync, ins.safe_area.top, on_prof))
-        } else {
-            None
-        };
+        let panel = self.hud.then(|| {
+            let view = prof::View {
+                rows: &self.prof_rows,
+                paused: self.prof_paused,
+                open: self.prof_open,
+                sync: self.prof_sync,
+                area: gpui::Bounds {
+                    origin: gpui::point(px(0.), ins.safe_area.top),
+                    size: gpui::size(vp.width, vp.height - ins.safe_area.top - eff.bottom),
+                },
+                float: self.prof_float.clone(),
+            };
+            prof::render_panel(view, on_prof)
+        });
         let tree = div()
             .size_full()
             .relative()
@@ -1965,6 +2028,8 @@ impl Render for Root {
 
 #[no_mangle]
 fn android_main(app: android_activity::AndroidApp) {
+    // Ждёт, пока прошлое окно этого же процесса доработает, и держит платформу до выхода.
+    let _turn = jni::begin_activity();
     let _ = gpui_mobile::PROBE.set(prof::record);
     let _ = gpui_wgpu::PROBE.set(prof::record);
     android_logger::init_once(
@@ -1981,32 +2046,43 @@ fn android_main(app: android_activity::AndroidApp) {
     paths::init(standalone, home.as_deref());
     let _ = gpui_wgpu::CONFIG.set(std::path::Path::new(&paths::paths().config).join("gpui-gfx.conf"));
     let home = home.unwrap_or_else(|| "/data/data/dev.godtermux.rust/files".into());
-    let config = TermuxConfig::load();
-    let blink_ms = config.cursor_blink_ms;
-    let core: Shared = Arc::new(Mutex::new(Core {
-        sessions: SessionManager::new(),
-        panes: None,
-        split_bounds: Arc::new(Mutex::new(SplitRect::new(0.0, 0.0, 360.0, 640.0))),
-        config,
-        player: Default::default(),
-        editor: None,
-        mods: ModifiersState::default(),
-        last_tap: [0; 4],
-        repaint: tx.clone(),
-        home,
-        route: Route::Terminal,
-        text_buf: String::new(),
-        rename_buf: String::new(),
-        rename_index: 0,
-        wake_lock: false,
-        quit: false,
-        pages: PageData::default(),
-        ui: state::State::load().ui,
-        saved: None,
-        shared: true,
-        reload: false,
-        fullscreen: false,
-    }));
+    let mut started = false;
+    let core = CORE.get_or_init(|| {
+        started = true;
+        Arc::new(Mutex::new(Core {
+            sessions: SessionManager::new(),
+            panes: None,
+            split_bounds: Arc::new(Mutex::new(SplitRect::new(0.0, 0.0, 360.0, 640.0))),
+            config: TermuxConfig::load(),
+            player: Default::default(),
+            editor: None,
+            mods: ModifiersState::default(),
+            last_tap: [0; 4],
+            repaint: tx.clone(),
+            home,
+            route: Route::Terminal,
+            text_buf: String::new(),
+            rename_buf: String::new(),
+            rename_index: 0,
+            wake_lock: false,
+            quit: false,
+            pages: PageData::default(),
+            ui: state::State::load().ui,
+            saved: None,
+            shared: true,
+            reload: false,
+            back: false,
+            fullscreen: false,
+        }))
+    }).clone();
+    if !started {
+        lock(&core).reopen(tx.clone());
+    }
+    let (blink_ms, alive) = {
+        let c = lock(&core);
+        (c.config.cursor_blink_ms, !c.sessions.is_empty())
+    };
+    log::info!("окно: {}", if alive { "сеансы продолжаются" } else { "сеансов ещё нет" });
 
     {
         let c_repaint = tx.clone();
@@ -2054,7 +2130,7 @@ fn android_main(app: android_activity::AndroidApp) {
         gpui_mobile::set_text_input_callback(Some(Box::new(move |s: &str| {
             lock(&sink).commit_text(s);
         })));
-        if !standalone {
+        if !standalone && !alive {
             restore_sessions(&run_core);
         }
         let window_core = run_core.clone();
@@ -2062,7 +2138,14 @@ fn android_main(app: android_activity::AndroidApp) {
             cx.new(|cx| {
                 cx.spawn(async move |weak, cx| {
                     while rx.recv().await.is_ok() {
-                        if weak.update(cx, |_: &mut Root, cx| cx.notify()).is_err() {
+                        let update = |root: &mut Root, cx: &mut Context<Root>| {
+                            let back = std::mem::take(&mut lock(&root.core).back);
+                            if back && !root.back(cx) {
+                                jni_bridge::leave();
+                            }
+                            cx.notify();
+                        };
+                        if weak.update(cx, update).is_err() {
                             break;
                         }
                     }
@@ -2149,7 +2232,9 @@ fn android_main(app: android_activity::AndroidApp) {
                     .detach();
                 }
                 let mut root = Root::new(window_core);
-                if standalone {
+                if alive {
+                    root.started();
+                } else if standalone {
                     root.begin_setup(app, cx);
                 }
                 root
@@ -2157,5 +2242,6 @@ fn android_main(app: android_activity::AndroidApp) {
         })
         .expect("terminal window");
     });
-    lock(&core).sessions.kill_all();
+    // Сеансы остаются: их держит служба, пока не нажат «Выход».
+    lock(&core).save_state();
 }

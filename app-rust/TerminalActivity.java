@@ -7,6 +7,9 @@ import android.graphics.Insets;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.Process;
 import android.text.Editable;
 import android.text.TextWatcher;
 import android.view.HapticFeedbackConstants;
@@ -131,19 +134,40 @@ public final class TerminalActivity extends GpuiInputActivity {
             nativeServiceAction(kind);
         } catch (UnsatisfiedLinkError ignored) {
         }
+        if (kind == 0) exit();
+    }
+
+    /** The user has left for good. A window opened meanwhile cancels it. */
+    private static volatile boolean sExiting;
+
+    /** Closes the window and then the process, so that the next start is a clean one. */
+    private static void exit() {
+        sExiting = true;
+        new Handler(Looper.getMainLooper()).post(() -> {
+            TerminalActivity act = sInstance;
+            if (act == null) {
+                endProcess();
+            } else if (sExiting && !act.isFinishing() && !act.isDestroyed()) {
+                act.finishAndRemoveTask();
+            }
+        });
+    }
+
+    private static void endProcess() {
+        if (sExiting) Process.killProcess(Process.myPid());
+    }
+
+    /** Back with nothing left to close: the window and the sessions stay. */
+    @SuppressWarnings("unused")
+    public static void leave() {
         TerminalActivity act = sInstance;
-        if (kind == 0 && act != null) {
-            act.runOnUiThread(() -> {
-                if (!act.isFinishing() && !act.isDestroyed()) {
-                    act.finishAndRemoveTask();
-                }
-            });
-        }
+        if (act != null) act.runOnUiThread(() -> act.moveTaskToBack(true));
     }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         sInstance = this;
+        sExiting = false;
         super.onCreate(savedInstanceState);
         TerminalService.start(this);
 
@@ -153,7 +177,6 @@ public final class TerminalActivity extends GpuiInputActivity {
             return v.onApplyWindowInsets(insets);
         });
         decor.requestApplyInsets();
-        if (fullscreen) setFullscreen(true);
     }
 
     @Override
@@ -226,6 +249,7 @@ public final class TerminalActivity extends GpuiInputActivity {
             sInstance = null;
         }
         super.onDestroy();
+        if (sInstance == null) endProcess();
     }
 
     @SuppressWarnings("deprecation")
@@ -274,6 +298,11 @@ public final class TerminalActivity extends GpuiInputActivity {
         }
     }
 
+    static boolean isButton(int code) {
+        return code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_BUTTON_A
+                || code == KeyEvent.KEYCODE_BUTTON_B;
+    }
+
     static boolean isSpecialHardwareKey(int code) {
         if (code >= KeyEvent.KEYCODE_F1 && code <= KeyEvent.KEYCODE_F12) {
             return true;
@@ -283,6 +312,9 @@ public final class TerminalActivity extends GpuiInputActivity {
             case KeyEvent.KEYCODE_DPAD_DOWN:
             case KeyEvent.KEYCODE_DPAD_LEFT:
             case KeyEvent.KEYCODE_DPAD_RIGHT:
+            case KeyEvent.KEYCODE_DPAD_CENTER:
+            case KeyEvent.KEYCODE_BUTTON_A:
+            case KeyEvent.KEYCODE_BUTTON_B:
             case KeyEvent.KEYCODE_TAB:
             case KeyEvent.KEYCODE_ESCAPE:
             case KeyEvent.KEYCODE_PAGE_UP:
@@ -300,24 +332,29 @@ public final class TerminalActivity extends GpuiInputActivity {
     @Override
     public boolean dispatchKeyEvent(KeyEvent e) {
         int code = e.getKeyCode();
+        if (code == KeyEvent.KEYCODE_BACK) {
+            // Rust closes whatever is on top or calls leave(). Android's own answer
+            // would destroy the window.
+            if (e.getAction() == KeyEvent.ACTION_DOWN) {
+                consumedHardwareKeys.add(code);
+            } else if (consumedHardwareKeys.remove(code) && !e.isCanceled()) {
+                boolean handled = false;
+                try {
+                    handled = nativeHardwareKey(code, 0, false, false, false);
+                } catch (UnsatisfiedLinkError ignored) {
+                }
+                if (!handled) leave();
+            }
+            return true;
+        }
         if (editingDraft && draftEditor != null && draftEditor.hasFocus()
                 && !(e.isCtrlPressed() && e.isAltPressed())) {
             if (draftEditor.handleDelete(e)) return true;
             return super.dispatchKeyEvent(e);
         }
-        if (code == KeyEvent.KEYCODE_BACK && fullscreen) {
-            if (e.getAction() == KeyEvent.ACTION_UP && !e.isCanceled()) {
-                try {
-                    nativeHardwareKey(code, 0, false, false, false);
-                } catch (UnsatisfiedLinkError ignored) {
-                }
-            }
-            return true;
-        }
         if (code == KeyEvent.KEYCODE_VOLUME_UP
                 || code == KeyEvent.KEYCODE_VOLUME_DOWN
                 || code == KeyEvent.KEYCODE_VOLUME_MUTE
-                || code == KeyEvent.KEYCODE_BACK
                 || isModifierKey(code)) {
             return super.dispatchKeyEvent(e);
         }
@@ -328,7 +365,10 @@ public final class TerminalActivity extends GpuiInputActivity {
         boolean intercept = isSpecialHardwareKey(code) || ctrl || alt;
 
         if (intercept) {
-            if (e.getAction() == KeyEvent.ACTION_DOWN) {
+            if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() > 0 && isButton(code)) {
+                // Holding a button presses it once.
+                if (consumedHardwareKeys.contains(code)) return true;
+            } else if (e.getAction() == KeyEvent.ACTION_DOWN) {
                 int unicode = e.getUnicodeChar(shift ? KeyEvent.META_SHIFT_ON : 0);
                 boolean handled = false;
                 try {
@@ -348,11 +388,8 @@ public final class TerminalActivity extends GpuiInputActivity {
         return super.dispatchKeyEvent(e);
     }
 
-    private static volatile boolean fullscreen;
-
     @SuppressWarnings({"unused", "deprecation"})
     public static void setFullscreen(boolean on) {
-        fullscreen = on;
         TerminalActivity act = sInstance;
         if (act == null) return;
         act.runOnUiThread(() -> {
@@ -421,14 +458,7 @@ public final class TerminalActivity extends GpuiInputActivity {
 
     @SuppressWarnings("unused")
     public static void requestShutdown() {
-        TerminalActivity act = sInstance;
-        TerminalService.stop(act);
-        if (act != null) {
-            act.runOnUiThread(() -> {
-                if (!act.isFinishing() && !act.isDestroyed()) {
-                    act.finishAndRemoveTask();
-                }
-            });
-        }
+        TerminalService.stop(sInstance);
+        exit();
     }
 }

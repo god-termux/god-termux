@@ -181,6 +181,11 @@ pub fn set_keep_screen_on(on: bool) {
     });
 }
 
+/// Сворачивает приложение: окно и сеансы остаются.
+pub fn leave() {
+    call_void("leave");
+}
+
 /// Прячет строку состояния и кнопки навигации. Свайп от края показывает их ненадолго.
 pub fn set_fullscreen(on: bool) {
     with_env(|env, cls| {

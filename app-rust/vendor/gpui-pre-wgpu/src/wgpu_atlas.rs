@@ -30,8 +30,8 @@ struct PendingUpload {
 }
 
 struct WgpuAtlasTextures {
-    device: Arc<wgpu::Device>,
-    queue: Arc<wgpu::Queue>,
+    /// Empty between [`WgpuAtlas::release`] and the next device.
+    gpu: Option<(Arc<wgpu::Device>, Arc<wgpu::Queue>)>,
     max_texture_size: u32,
     color_texture_format: wgpu::TextureFormat,
     storage: WgpuAtlasStorage,
@@ -61,8 +61,7 @@ impl WgpuAtlas {
     ) -> Self {
         let max_texture_size = device.limits().max_texture_dimension_2d;
         WgpuAtlas(Mutex::new(AtlasState::new(WgpuAtlasTextures {
-            device,
-            queue,
+            gpu: Some((device, queue)),
             max_texture_size,
             color_texture_format,
             storage: WgpuAtlasStorage::default(),
@@ -120,13 +119,28 @@ impl WgpuAtlas {
         });
     }
 
+    /// Lets go of the device and everything on it. Until [`Self::handle_device_lost`] gives a
+    /// new one, tiles cannot be added.
+    pub(crate) fn release(&self) {
+        self.0.lock().clear(|textures| {
+            textures.content_epoch = textures.content_epoch.wrapping_add(1);
+            textures.storage = WgpuAtlasStorage::default();
+            textures.pending_uploads.clear();
+            #[cfg(target_os = "android")]
+            {
+                textures.pending_external.clear();
+                textures.importer = Default::default();
+            }
+            textures.gpu = None;
+        });
+    }
+
     /// Handles device lost by clearing all textures and cached tiles.
     /// The atlas will lazily recreate textures as needed on subsequent frames.
     pub fn handle_device_lost(&self, context: &WgpuContext) {
         self.0.lock().clear(|textures| {
             textures.content_epoch = textures.content_epoch.wrapping_add(1);
-            textures.device = context.device.clone();
-            textures.queue = context.queue.clone();
+            textures.gpu = Some((context.device.clone(), context.queue.clone()));
             textures.color_texture_format = context.color_texture_format();
             textures.storage = WgpuAtlasStorage::default();
             textures.pending_uploads.clear();
@@ -236,12 +250,14 @@ impl WgpuAtlasTextures {
             }
         }
 
-        let texture = self.push_texture(size, texture_kind);
+        let (device, _) = self.gpu.clone()?;
+        let texture = self.push_texture(&device, size, texture_kind);
         texture.allocate(size)
     }
 
     fn push_texture(
         &mut self,
+        device: &wgpu::Device,
         min_size: Size<DevicePixels>,
         kind: AtlasTextureKind,
     ) -> &mut WgpuAtlasTexture {
@@ -266,7 +282,7 @@ impl WgpuAtlasTextures {
         if self.external.is_some() {
             usage |= wgpu::TextureUsages::RENDER_ATTACHMENT;
         }
-        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("atlas"),
             size: wgpu::Extent3d {
                 width: size.width.0 as u32,
@@ -332,6 +348,9 @@ impl WgpuAtlasTextures {
     /// Перекладывает чужие кадры на видеокарте. Остаётся одна такая работа на каждый новый кадр.
     #[cfg(target_os = "android")]
     fn flush_external(&mut self) {
+        let Some((device, queue)) = &self.gpu else {
+            return;
+        };
         self.importer.forget_gone();
         for (tile, frame) in self.pending_external.drain(..) {
             let Some(texture) = self.storage.get(tile.texture_id) else {
@@ -339,7 +358,7 @@ impl WgpuAtlasTextures {
             };
             let at = (tile.bounds.origin.x.0 as u32, tile.bounds.origin.y.0 as u32);
             if let Err(error) =
-                self.importer.draw(&self.device, &self.queue, &frame, &texture.view, texture.format, at)
+                self.importer.draw(device, queue, &frame, &texture.view, texture.format, at)
             {
                 log::error!("буфер программы не принят, дальше кадры копирует процессор: {error:#}");
                 crate::external::set_ready(false);
@@ -348,13 +367,16 @@ impl WgpuAtlasTextures {
     }
 
     fn flush_uploads(&mut self) {
+        let Some((_, queue)) = &self.gpu else {
+            return;
+        };
         for upload in self.pending_uploads.drain(..) {
             let Some(texture) = self.storage.get(upload.id) else {
                 continue;
             };
             let bytes_per_pixel = texture.bytes_per_pixel();
 
-            self.queue.write_texture(
+            queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
                     texture: &texture.texture,
                     mip_level: 0,
@@ -543,6 +565,31 @@ mod tests {
             .get_or_insert_with(key.clone(), &mut build)?
             .expect("tile should be created");
         atlas.remove(&key);
+        atlas.before_frame();
+        Ok(())
+    }
+
+    #[test]
+    fn released_atlas_keeps_no_device() -> anyhow::Result<()> {
+        let (device, queue) = test_device_and_queue()?;
+        let alive = Arc::downgrade(&device);
+        let atlas = WgpuAtlas::new(device, queue, wgpu::TextureFormat::Bgra8Unorm);
+        let key = AtlasKey::Image(RenderImageParams { image_id: ImageId(1), frame_index: 0 });
+        let size = Size { width: DevicePixels(1), height: DevicePixels(1) };
+        let mut build = || Ok(Some((size, Cow::Owned(vec![0, 0, 0, 255]))));
+        let id = atlas.get_or_insert_with(key.clone(), &mut build)?.unwrap().texture_id;
+
+        atlas.release();
+        assert!(alive.upgrade().is_none(), "the device must be closed");
+        assert!(atlas.get_texture_info(id).is_none());
+        // What may still happen while the window is hidden.
+        atlas.before_frame();
+        atlas.remove(&key);
+        assert!(atlas.get_or_insert_with(key.clone(), &mut build).is_err());
+
+        let (device, queue) = test_device_and_queue()?;
+        atlas.0.lock().backend.gpu = Some((device, queue));
+        assert!(atlas.get_or_insert_with(key, &mut build)?.is_some());
         atlas.before_frame();
         Ok(())
     }

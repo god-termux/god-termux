@@ -54,12 +54,29 @@ struct State {
     at: Point<Pixels>,
     /// Сколько кадров подряд анимация ничего не меняет на экране.
     still: u32,
-    asleep: bool,
+    /// До какого времени страница ждёт таймер вместо следующего кадра.
+    asleep: Option<(Instant, u64)>,
+    naps: u64,
+    /// Пробовали ли прочесть страницу после последней правки файлов.
+    tried: bool,
+    /// Было ли поле с фокусом в прошлом кадре.
+    typing: bool,
+    /// Что показано в шапке.
+    told: (bool, Vec<String>),
+    /// Когда кадр менялся, ждёт ли уборка своего часа и есть ли что убирать.
+    drawn: Instant,
+    sweeping: bool,
+    spare: bool,
 }
 
 /// Анимацию за краем экрана страница проверяет редко, а не каждый кадр.
 const STILL: u32 = 10;
 const NAP: Duration = Duration::from_millis(100);
+/// Столько страница стоит, прежде чем убрать лишние плитки.
+const REST: Duration = Duration::from_millis(900);
+/// Бесконечной анимации хватает 60 кадров в секунду. Меньше 16 мс, чтобы
+/// успеть к своему кадру экрана.
+const CALM: Duration = Duration::from_millis(12);
 
 thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
@@ -99,7 +116,7 @@ pub fn text(text: &str) {
 /// `false`, если клавиша странице не нужна.
 pub fn hardware_key(code: i32, unicode: i32, ctrl: bool, shift: bool) -> bool {
     let ch = u32::try_from(unicode).ok().and_then(char::from_u32).filter(|c| *c != '\0');
-    let known = ch.is_some() || matches!(code, 19..=22 | 61 | 62 | 66 | 67 | 111 | 112 | 122 | 123);
+    let known = ch.is_some() || matches!(code, 4 | 19..=23 | 61 | 62 | 66 | 67 | 96 | 97 | 111 | 112 | 122 | 123 | 160);
     if known {
         if let Ok(mut q) = QUEUE.lock() {
             q.push(Event::Key { code, ch, ctrl, shift });
@@ -112,7 +129,6 @@ impl State {
     fn new() -> State {
         let mut ui = Ui::new(Box::new(FileFonts::new().with_system()));
         ui.set_loader(Box::new(load));
-        ui.set_hot_reload(true);
         ui.set_default_font("sans-serif");
         ui.set("app", "level", 40.0);
         // Вечная анимация не даёт экрану отдыхать, поэтому включается вручную.
@@ -121,10 +137,10 @@ impl State {
         ui.set("app", "path", dir().to_string_lossy().as_ref());
         let list = ["pkg", "arch", "adb", "wayland", "gpu", "макросы", "сеансы"].map(Value::from);
         ui.set("app", "list", Value::List(Arc::new(list.into())));
-        State { ui, doc: None, tiles: Tiles::default(), ops: vec![], last: Instant::now(), hold: None, info: None, errors: vec![], at: Point::default(), still: 0, asleep: false }
+        State { ui, doc: None, tiles: Tiles::default(), ops: vec![], last: Instant::now(), hold: None, info: None, errors: vec![], at: Point::default(), still: 0, asleep: None, naps: 0, tried: false, typing: false, told: Default::default(), drawn: Instant::now(), sweeping: false, spare: false }
     }
 
-    fn key(&mut self, code: i32, ch: Option<char>, ctrl: bool, shift: bool) {
+    fn key(&mut self, code: i32, ch: Option<char>, ctrl: bool, shift: bool) -> Vec<Order> {
         let ui = &mut self.ui;
         let field = ui.focused_field().is_some();
         let pick = |plain: Key, select: Key| if shift { select } else { plain };
@@ -132,7 +148,7 @@ impl State {
             (_, Some('a' | 'A')) if ctrl => drop(ui.key(Key::SelectAll)),
             (_, Some(c @ ('c' | 'C' | 'x' | 'X'))) if ctrl => {
                 copy(ui);
-                if field && c.eq_ignore_ascii_case(&'x') && !ui.focused_password() {
+                if field && c.eq_ignore_ascii_case(&'x') && ui.has_selected_text() {
                     ui.key(Key::Delete);
                 }
             }
@@ -149,16 +165,30 @@ impl State {
             (22, _) => drop(ui.navigate(Dir::Right)),
             (61, _) => drop(ui.navigate_order(!shift)),
             (111, _) => drop(ui.back()),
-            (66, _) if field => drop(ui.key(Key::Enter)),
-            (66 | 62, _) if !field => {
-                ui.accept(true);
-                ui.accept(false);
+            // «Назад» системы и геймпада: если странице она не нужна, то закрывает её.
+            (4 | 97, _) => {
+                if !ui.back() {
+                    return vec![Order::Close];
+                }
             }
+            (66 | 160, _) if field => drop(ui.key(Key::Enter)),
+            (23 | 96, _) => press(ui),
+            (66 | 62 | 160, _) if !field => press(ui),
             (_, Some(c)) if !ctrl => drop(ui.text_input(c.encode_utf8(&mut [0; 4]))),
             _ => {}
         }
+        vec![]
     }
     fn typed(&mut self, text: &str) {
+        // Enter и пробел обычной клавиатуры приходят текстом. Без поля они
+        // нажимают то, что в фокусе.
+        if self.ui.focused_field().is_none() {
+            if matches!(text, "\n" | "\r" | "\r\n" | " ") {
+                press(&mut self.ui);
+            }
+            return;
+        }
+        let text = &text.replace("\r\n", "\n");
         for part in text.split_inclusive(['\u{8}', '\u{7f}', '\n', '\r']) {
             let plain = part.trim_end_matches(['\u{8}', '\u{7f}', '\n', '\r']);
             if !plain.is_empty() {
@@ -172,25 +202,52 @@ impl State {
         }
     }
 
+    /// Перечитывает то, что изменилось в папке страницы.
+    fn reload(&mut self) {
+        self.tried = false;
+        if self.doc.is_none() {
+            self.errors.clear();
+            return;
+        }
+        self.ui.forget_images();
+        if !self.ui.load_language(&dir().join("lang.txt").to_string_lossy()) {
+            self.ui.clear_localize();
+        }
+        if self.ui.check_files() {
+            self.errors.clear();
+        }
+        // О картинках сообщается заново, об остальном только после чтения.
+        self.errors.retain(|e| !e.contains("cannot read the image"));
+        self.tiles.clear();
+        self.ops.clear();
+    }
+
     /// Двигает время и готовит кадр размером `size`.
     fn frame(&mut self, size: Size<Pixels>, k: f32, info: Info) -> Vec<Order> {
-        if self.doc.is_none() {
-            self.doc = self.ui.load(&dir().join("index.html").to_string_lossy());
+        if RELOAD.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            self.reload();
         }
+        // Экран и данные известны до чтения файла, иначе страница
+        // раскладывается дважды: сначала для чужого размера.
+        let (w, h) = (size.width.as_f32(), size.height.as_f32());
+        let old = self.ui.viewport();
+        let resized = (old.width, old.height, old.ratio) != (w, h, k);
+        self.ui.set_viewport(w, h, k);
         if self.info != Some(info) {
             self.info = Some(info);
             self.ui.set("app", "sessions", info.sessions as f64);
             self.ui.set("app", "font_size", info.font_size as f64);
             self.ui.set("app", "dark", info.dark);
         }
-        let (w, h) = (size.width.as_f32(), size.height.as_f32());
-        let old = self.ui.viewport();
-        let resized = (old.width, old.height, old.ratio) != (w, h, k);
-        self.ui.set_viewport(w, h, k);
+        if self.doc.is_none() && !std::mem::replace(&mut self.tried, true) {
+            self.ui.load_language(&dir().join("lang.txt").to_string_lossy());
+            self.doc = self.ui.load(&dir().join("index.html").to_string_lossy());
+        }
+        let mut orders = Vec::new();
         for e in QUEUE.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default() {
             match e {
                 Event::Text(t) => self.typed(&t),
-                Event::Key { code, ch, ctrl, shift } => self.key(code, ch, ctrl, shift),
+                Event::Key { code, ch, ctrl, shift } => orders.extend(self.key(code, ch, ctrl, shift)),
             }
         }
         if self.hold.is_some_and(|h| h.0.elapsed() >= HOLD) {
@@ -198,6 +255,9 @@ impl State {
             self.ui.set_pointer(1, true);
             if self.ui.long_press() {
                 crate::jni_bridge::haptic(1);
+                if self.ui.over_field() && self.ui.focused_field().is_some() {
+                    orders.push(Order::Keyboard(true));
+                }
             }
         }
         // После простоя время не прыгает.
@@ -211,7 +271,6 @@ impl State {
                 self.ui.update(0.0);
             }
         }
-        let mut orders = Vec::new();
         for a in self.ui.take_actions() {
             let arg = a.args.first().map(|v| v.to_string()).unwrap_or_default();
             match &*a.name {
@@ -227,28 +286,87 @@ impl State {
                     };
                     crate::jni_bridge::toast(&text);
                 }
-                other => self.errors.push(format!("неизвестная функция {other}()")),
+                other => self.report(format!("неизвестная функция {other}()")),
             }
         }
         self.ui.take_events();
         self.ui.take_sounds();
-        self.errors.extend(self.ui.take_diagnostics().iter().map(|d| {
+        for d in self.ui.take_diagnostics() {
             log::warn!("rakit: {d}");
-            d.to_string()
-        }));
+            self.report(d.to_string());
+        }
+        // Поле с фокусом исчезло со страницы: печатать больше некуда.
+        let typing = self.ui.focused_field().is_some();
+        if std::mem::replace(&mut self.typing, typing) && !typing {
+            orders.push(Order::Keyboard(false));
+        }
         let extra = self.errors.len().saturating_sub(3);
         self.errors.drain(..extra);
         changed |= self.ops.is_empty();
         if changed {
-            if resized {
+            // Клавиатура меняет только высоту, плитки от неё не зависят.
+            if old.ratio != k {
                 self.tiles.clear();
             }
             let ops = self.ui.compose(&mut self.tiles, &mut image);
             let idle = ops == self.ops && self.ui.animating() && !self.ui.moving_by_hand();
             self.still = if idle { self.still + 1 } else { 0 };
             self.ops = ops;
+            (self.drawn, self.spare) = (Instant::now(), true);
         }
         orders
+    }
+    fn report(&mut self, text: String) {
+        if !self.errors.contains(&text) {
+            self.errors.push(text);
+        }
+    }
+    /// Что показывает шапка: есть ли выделение и какие ошибки.
+    fn head(&self) -> (bool, Vec<String>) {
+        (self.ui.has_selected_text(), self.errors.clone())
+    }
+    /// Страница постояла без кадров: плитки, которых не видно, больше не
+    /// нужны. `None`, если ждать надо ещё.
+    fn sweep(&mut self) -> Option<Vec<Arc<RenderImage>>> {
+        if self.drawn.elapsed() < REST && !self.ui.animating() {
+            return None;
+        }
+        self.sweeping = false;
+        if self.ui.animating() {
+            return Some(vec![]);
+        }
+        self.spare = false;
+        self.tiles.trim();
+        Some(self.tiles.take_gone())
+    }
+}
+
+/// Кнопка с фокусом нажата и отпущена.
+fn press(ui: &mut Ui) {
+    ui.accept(true);
+    ui.accept(false);
+}
+
+impl State {
+    /// Номер нового таймера, если он нужен. Второй рядом с первым не ставится,
+    /// иначе кадры пойдут вдвое чаще. Потерянный таймер ждут недолго.
+    fn sleep(&mut self, nap: Duration) -> Option<u64> {
+        const LOST: Duration = Duration::from_millis(500);
+        let now = Instant::now();
+        if self.asleep.is_some_and(|(t, _)| now < t + LOST && t <= now + nap) {
+            return None;
+        }
+        self.naps += 1;
+        self.asleep = Some((now + nap, self.naps));
+        Some(self.naps)
+    }
+    /// Сработал таймер. Заменённый другим ничего не делает.
+    fn wake(&mut self, id: u64) -> bool {
+        let mine = self.asleep.is_some_and(|a| a.1 == id);
+        if mine {
+            self.asleep = None;
+        }
+        mine
     }
 }
 
@@ -257,6 +375,7 @@ enum Order {
     Run(String),
     Settings,
     Close,
+    Keyboard(bool),
 }
 
 fn copy(ui: &Ui) {
@@ -331,10 +450,27 @@ pub fn open(own: Option<(String, String)>) {
     }
     STATE.with(|old| *old.borrow_mut() = Some(s));
 }
+/// Заказан ли кадр ради новой шапки.
+#[cfg(test)]
+pub static STALE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(test)]
+pub fn told() -> (bool, Vec<String>) {
+    with(|s| s.told.clone()).unwrap()
+}
 /// Для замеров: сколько плиток живёт, сколько нарисовано в этом кадре и нужен ли следующий.
 #[cfg(test)]
 pub fn load_now() -> (usize, usize, bool) {
-    with(|s| (s.tiles.len(), std::mem::take(&mut s.tiles.fresh), !s.asleep && (s.ui.animating() || s.hold.is_some()))).unwrap()
+    with(|s| {
+        // В замерах таймеры GPUI не идут: их заменяют часы.
+        s.asleep = s.asleep.filter(|a| Instant::now() < a.0);
+        (s.tiles.len(), std::mem::take(&mut s.tiles.fresh), s.asleep.is_none() && (s.ui.animating() || s.hold.is_some()))
+    })
+    .unwrap()
+}
+
+#[cfg(test)]
+pub fn awake() -> bool {
+    with(|s| s.asleep.is_none()).unwrap()
 }
 
 fn with<T>(f: impl FnOnce(&mut State) -> T) -> Option<T> {
@@ -444,17 +580,49 @@ fn listen(hitbox: Hitbox, at: Point<Pixels>, on: PageSink, window: &mut Window) 
     });
 }
 
+/// Плитки занимают видеопамять, закрытой странице они не нужны.
+pub fn free(window: &mut Window, cx: &mut App) {
+    let gone = with(|s| {
+        s.hold = None;
+        // Отпускание пальца до закрытой страницы не дойдёт.
+        for n in 0..2 {
+            if s.ui.pointer_held(n) {
+                s.ui.set_pointer(n, n == 1);
+                s.ui.pointer_cancel();
+            }
+        }
+        if s.tiles.is_empty() {
+            return vec![];
+        }
+        s.ops.clear();
+        s.tiles.clear();
+        s.tiles.take_gone()
+    });
+    gone.into_iter().flatten().for_each(|i| cx.drop_image(i, Some(window)));
+}
+
 /// Будит страницу, чтобы она заметила правку своих файлов.
 pub fn watch(core: crate::Shared) {
     use std::sync::atomic::{AtomicBool, Ordering};
     static ON: AtomicBool = AtomicBool::new(false);
+    // Файлы могли измениться, пока страница была закрыта.
+    RELOAD.store(true, Ordering::Relaxed);
     if ON.swap(true, Ordering::Relaxed) {
         return;
     }
     std::thread::spawn(move || {
         let stamp = || {
-            let list = std::fs::read_dir(dir()).into_iter().flatten().flatten();
-            let mut all: Vec<_> = list.map(|e| (e.path(), e.metadata().ok().and_then(|m| Some((m.modified().ok()?, m.len()))))).collect();
+            // Картинки и стили бывают и во вложенных папках.
+            let (mut all, mut dirs) = (vec![], vec![(dir(), 0)]);
+            while let Some((d, depth)) = dirs.pop() {
+                for e in std::fs::read_dir(d).into_iter().flatten().flatten().take(1000 - all.len().min(1000)) {
+                    let Ok(m) = e.metadata() else { continue };
+                    if m.is_dir() && depth < 4 {
+                        dirs.push((e.path(), depth + 1));
+                    }
+                    all.push((e.path(), m.modified().ok(), m.len()));
+                }
+            }
             all.sort();
             all
         };
@@ -485,7 +653,11 @@ pub fn render(look: Look, info: Info, top: Pixels, bottom: Pixels, on: PageSink)
     STATE.with(|s| {
         s.borrow_mut().get_or_insert_with(State::new);
     });
-    let (picked, errors) = with(|s| (!s.ui.selected_text().is_empty(), s.errors.clone())).unwrap_or_default();
+    let (picked, errors) = with(|s| {
+        s.told = s.head();
+        s.told.clone()
+    })
+    .unwrap_or_default();
     let link = |id: &'static str, text: &'static str| {
         div().id(id).whitespace_nowrap().px(px(8.0)).py(px(8.0)).text_size(px(15.0)).font_weight(FontWeight::BOLD).text_color(look.accent).child(text)
     };
@@ -496,13 +668,7 @@ pub fn render(look: Look, info: Info, top: Pixels, bottom: Pixels, on: PageSink)
         .flex()
         .justify_between()
         .child(link("rakit-back", "‹ Назад").on_click(move |_: &ClickEvent, w, cx| {
-            // Плитки занимают видеопамять, закрытой странице они не нужны.
-            let gone = with(|s| {
-                s.ops.clear();
-                s.tiles.clear();
-                s.tiles.take_gone()
-            });
-            gone.into_iter().flatten().for_each(|i| cx.drop_image(i, Some(w)));
+            free(w, cx);
             close(PageCmd::Close, w, cx);
         }))
         .children(picked.then(|| {
@@ -518,43 +684,73 @@ pub fn render(look: Look, info: Info, top: Pixels, bottom: Pixels, on: PageSink)
     let body = canvas(
         move |bounds, window, cx| {
             let k = window.scale_factor();
-            if RELOAD.swap(false, std::sync::atomic::Ordering::Relaxed) {
-                with(|s| {
-                    s.errors.clear();
-                    s.tiles.clear();
-                    s.ui.check_files();
-                    s.ops.clear();
-                });
-            }
-            let (orders, gone, more, nap) = with(|s| {
+            let (orders, gone, more, nap, stale, sweep) = with(|s| {
                 let orders = s.frame(bounds.size, k, info);
-                let nap = s.still >= STILL && s.hold.is_none() && !s.ui.moving_by_hand();
-                (orders, s.tiles.take_gone(), s.ui.animating() || s.hold.is_some(), nap)
+                let nap = if s.hold.is_some() || s.ui.moving_by_hand() {
+                    None
+                } else if s.still >= STILL {
+                    Some(NAP)
+                } else {
+                    s.ui.only_endless().then_some(CALM)
+                };
+                let more = s.ui.animating() || s.hold.is_some();
+                let sweep = !more && s.spare && !std::mem::replace(&mut s.sweeping, true);
+                (orders, s.tiles.take_gone(), more, nap, s.told != s.head(), sweep)
             })
             .unwrap_or_default();
             gone.into_iter().for_each(|i| cx.drop_image(i, Some(window)));
-            if more && !nap {
-                window.request_animation_frame();
-            } else if more && !with(|s| std::mem::replace(&mut s.asleep, true)).unwrap_or(true) {
+            if sweep {
                 window
-                    .spawn(cx, async move |cx| {
-                        cx.background_executor().timer(NAP).await;
-                        with(|s| s.asleep = false);
-                        let _ = cx.update(|window, _| window.refresh());
+                    .spawn(cx, async move |cx| loop {
+                        cx.background_executor().timer(REST).await;
+                        if let Some(gone) = with(|s| s.sweep()).unwrap_or(Some(vec![])) {
+                            let _ = cx.update(|window, cx| gone.into_iter().for_each(|i| cx.drop_image(i, Some(window))));
+                            break;
+                        }
                     })
                     .detach();
             }
+            // Шапка собрана до кадра и ещё не знает про новую ошибку.
+            if stale {
+                window.request_animation_frame();
+            }
+            if let (true, None) = (more, nap) {
+                window.request_animation_frame();
+            } else if let (true, Some(nap)) = (more, nap) {
+                if let Some(id) = with(|s| s.sleep(nap)).flatten() {
+                    window
+                        .spawn(cx, async move |cx| {
+                            cx.background_executor().timer(nap).await;
+                            if with(|s| s.wake(id)).unwrap_or(false) {
+                                let _ = cx.update(|window, _| window.refresh());
+                            }
+                        })
+                        .detach();
+                }
+            }
+            #[cfg(test)]
+            STALE.store(stale, std::sync::atomic::Ordering::Relaxed);
             #[cfg(test)]
             ORDERS.fetch_add(orders.len(), std::sync::atomic::Ordering::Relaxed);
             if !orders.is_empty() {
                 window.defer(cx, move |window, cx| {
                     for o in orders {
+                        // Второе «Назад» до кадра закрыло бы и страницу под этой.
+                        let last = matches!(o, Order::Close);
                         let cmd = match o {
                             Order::Run(c) => PageCmd::RunCommand(c),
                             Order::Settings => PageCmd::OpenMod(crate::pages::PageKind::Settings),
                             Order::Close => PageCmd::Close,
+                            Order::Keyboard(true) => PageCmd::FocusField,
+                            Order::Keyboard(false) => {
+                                gpui_mobile::hide_keyboard();
+                                continue;
+                            }
                         };
                         sink(cmd, window, cx);
+                        if last {
+                            break;
+                        }
                     }
                 });
             }

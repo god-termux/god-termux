@@ -230,7 +230,10 @@ impl Platform for TerminalPlatform {
     fn run(&self, on_finish_launching: Box<dyn 'static + FnOnce()>) {
         // GPUI's headless TestPlatform has no native event loop.
         #[cfg(test)]
-        on_finish_launching();
+        {
+            on_finish_launching();
+            crate::rakit_test::after_launch();
+        }
         #[cfg(not(test))]
         self.inner.run(on_finish_launching);
     }

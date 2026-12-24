@@ -100,7 +100,18 @@ static OFF_THREAD_DEMAND: AtomicBool = AtomicBool::new(false);
 pub(crate) fn install() {
     // SAFETY: plain query of the calling thread's looper.
     let looper = unsafe { ndk_sys::ALooper_forThread() };
-    MAIN_LOOPER.store(looper, Ordering::Release);
+    // The vsync thread can wake the loop of an Activity that has just ended, so the
+    // looper stays referenced until the next loop takes its place.
+    // SAFETY: both pointers are valid loopers, the old one through our reference.
+    unsafe {
+        if !looper.is_null() {
+            ndk_sys::ALooper_acquire(looper);
+        }
+        let previous = MAIN_LOOPER.swap(looper, Ordering::AcqRel);
+        if !previous.is_null() {
+            ndk_sys::ALooper_release(previous);
+        }
+    }
 
     let has_choreographer = *VSYNC_THREAD.get_or_init(spawn_vsync_thread);
     let interval = refresh_interval();

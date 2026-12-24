@@ -18,6 +18,8 @@ public final class HardwareKeyTest {
         check(KeyEvent.KEYCODE_F1, false, true);
         check(KeyEvent.KEYCODE_F12, false, true);
         check(KeyEvent.KEYCODE_DPAD_LEFT, false, true);
+        check(KeyEvent.KEYCODE_DPAD_CENTER, false, true);
+        check(KeyEvent.KEYCODE_BUTTON_A, false, true);
         check(KeyEvent.KEYCODE_FORWARD_DEL, false, true);
         check(KeyEvent.KEYCODE_ESCAPE, false, true);
         check(KeyEvent.KEYCODE_A, false, false);

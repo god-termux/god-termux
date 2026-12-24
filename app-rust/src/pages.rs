@@ -1060,7 +1060,7 @@ pub fn render_page(
                 .child(section(&p, "ДИАГНОСТИКА"))
                 .child(
                     card(&p)
-                        .child(toggle_row(&p, "st-prof", "Профайлер", "Панель замеров: время кадра и узкие места", st.profiler, ui(UiCommand::ToggleHud), on.clone())),
+                        .child(toggle_row(&p, "st-prof", "Профайлер", "Плавающее окошко: кадры, RAM и VRAM", st.profiler, ui(UiCommand::ToggleHud), on.clone())),
                 )
                 .child(section(&p, "ПРОЧЕЕ"))
                 .child(

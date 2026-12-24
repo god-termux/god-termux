@@ -382,6 +382,24 @@ pub static SYNC_GPU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
 /// Хук замеров приложения (имя, длительность).
 pub static PROBE: std::sync::OnceLock<fn(&'static str, std::time::Duration)> = std::sync::OnceLock::new();
 
+/// Видеопамять для профайлера, байты: блоки под текстуры и буферы, кадры окна.
+/// Считается при рисовании, пока включён `WATCH_GPU_MEMORY`. Память самого драйвера сюда не входит.
+pub static GPU_MEMORY: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+pub static WATCH_GPU_MEMORY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn watch_gpu_memory(device: &wgpu::Device, surface: &wgpu::SurfaceConfiguration) {
+    use std::sync::atomic::Ordering::Relaxed;
+    if !WATCH_GPU_MEMORY.load(Relaxed) {
+        return;
+    }
+    if let Some(report) = device.generate_allocator_report() {
+        GPU_MEMORY[0].store(report.total_reserved_bytes, Relaxed);
+    }
+    // Vulkan создаёт на один кадр больше, чем разрешено держать в очереди.
+    let images = u64::from(surface.desired_maximum_frame_latency) + 1;
+    GPU_MEMORY[1].store(u64::from(surface.width) * u64::from(surface.height) * 4 * images, Relaxed);
+}
+
 #[inline]
 fn probe(name: &'static str, d: std::time::Duration) {
     if let Some(f) = PROBE.get() {
@@ -1414,6 +1432,7 @@ impl WgpuRenderer {
         };
 
         probe("gpu.1 acquire", t_acq.elapsed());
+        watch_gpu_memory(&core.resources.device, &self.surface_config);
         let t_rf = std::time::Instant::now();
         // The acquired texture is the authority on frame dimensions; the surface
         // configuration is only a request.
@@ -2706,6 +2725,23 @@ impl WgpuRenderer {
         // Drop intermediate textures since they reference the old surface size.
         if let Some(core) = self.core_mut() {
             core.resources.invalidate_intermediate_textures();
+            // Dropped textures are freed by the next poll, and a hidden window draws no
+            // frames: without this the screen-sized layer stays allocated in the background.
+            let device = &core.resources.device;
+            if let Err(e) = device.poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: None,
+            }) {
+                warn!("Failed to poll device after hiding the surface: {e:?}");
+            }
+            if let Some(report) = device.generate_allocator_report() {
+                log::info!(
+                    "hidden: GPU memory {} KB used, {} KB reserved in {} blocks",
+                    report.total_allocated_bytes / 1024,
+                    report.total_reserved_bytes / 1024,
+                    report.blocks.len(),
+                );
+            }
         }
     }
 
@@ -2772,6 +2808,24 @@ impl WgpuRenderer {
         self.state = RendererState::Released;
     }
 
+    /// Closes the GPU for a window that stays hidden: device, pipelines, textures and what
+    /// the driver keeps for them. [`Self::recover`] opens it again on the next window.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn release_gpu(&mut self) {
+        self.state = RendererState::Released;
+        self.last_surface_error = None;
+        self.atlas.release();
+        if let Some(context) = &self.context {
+            *context.borrow_mut() = None;
+        }
+        log::info!("GPU released");
+    }
+
+    /// Nothing can be drawn until [`Self::recover`]: the device was lost or released.
+    pub fn needs_recovery(&self) -> bool {
+        self.device_lost() || matches!(self.state, RendererState::Released)
+    }
+
     /// Returns true if the GPU device was lost and recovery is needed.
     pub fn device_lost(&self) -> bool {
         self.device_errors.device_lost()
@@ -2829,18 +2883,19 @@ impl WgpuRenderer {
             preferred_present_mode: Some(self.surface_config.present_mode),
         };
 
+        let started = std::time::Instant::now();
         let surface = if needs_new_context {
-            log::warn!("GPU device lost, recreating context...");
-
             // Drop old resources to release Arc<Device>/Arc<Queue> and GPU resources
             self.state = RendererState::Released;
-            *gpu_context.borrow_mut() = None;
+            if gpu_context.borrow_mut().take().is_some() {
+                log::warn!("GPU device lost, recreating context...");
 
-            // Wait briefly for the GPU driver to stabilize, then try to
-            // recreate the context without software renderers. If this fails
-            // the caller should request another frame and retry — the real GPU
-            // may need more time to come back (e.g. after suspend/resume).
-            std::thread::sleep(std::time::Duration::from_millis(350));
+                // Wait briefly for the GPU driver to stabilize, then try to
+                // recreate the context without software renderers. If this fails
+                // the caller should request another frame and retry — the real GPU
+                // may need more time to come back (e.g. after suspend/resume).
+                std::thread::sleep(std::time::Duration::from_millis(350));
+            }
 
             let instance = WgpuContext::instance(Some(Box::new(window.clone())));
             let surface = create_surface(&instance, window_handle.as_raw())?;
@@ -2877,7 +2932,7 @@ impl WgpuRenderer {
         )?;
         self.set_subpixel_layout(is_bgr);
 
-        log::info!("GPU recovery complete");
+        log::info!("GPU recovery complete in {} ms", started.elapsed().as_millis());
         Ok(())
     }
 }

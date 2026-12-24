@@ -135,6 +135,20 @@ pub struct CompositorGpuHint {
     pub device_id: u32,
 }
 
+/// `MemoryUsage` starts with 8 MB blocks and doubles every next one, so a few small textures
+/// reserve 24 MB. On a phone keep blocks at the 4 MB minimum; anything larger gets its own
+/// allocation, which is returned to the system as soon as the resource is gone.
+fn memory_hints() -> wgpu::MemoryHints {
+    const BLOCK: u64 = 4 * 1024 * 1024;
+    if cfg!(target_os = "android") {
+        wgpu::MemoryHints::Manual {
+            suballocated_device_memory_block_size: BLOCK..BLOCK,
+        }
+    } else {
+        wgpu::MemoryHints::MemoryUsage
+    }
+}
+
 impl WgpuContext {
     #[cfg(not(target_family = "wasm"))]
     pub fn new(
@@ -484,7 +498,7 @@ impl WgpuContext {
                 label: Some("gpui_device"),
                 required_features,
                 required_limits,
-                memory_hints: wgpu::MemoryHints::MemoryUsage,
+                memory_hints: memory_hints(),
                 trace: wgpu::Trace::Off,
                 experimental_features: wgpu::ExperimentalFeatures::disabled(),
             })

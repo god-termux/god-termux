@@ -52,6 +52,8 @@ unsafe extern "C" {
     fn ALooper_forThread() -> *mut libc_looper_opaque;
     /// Returns from a blocking poll on the looper; safe from any thread.
     fn ALooper_wake(looper: *mut libc_looper_opaque);
+    fn ALooper_acquire(looper: *mut libc_looper_opaque);
+    fn ALooper_release(looper: *mut libc_looper_opaque);
 }
 
 // Opaque C type placeholder.
@@ -68,7 +70,8 @@ type BoxedTask = Box<dyn FnOnce() + Send + 'static>;
 
 /// A minimal fixed-size thread-pool for background tasks.
 struct ThreadPool {
-    sender: std::sync::mpsc::Sender<BoxedTask>,
+    /// `None` once the pool is closed.
+    sender: Mutex<Option<std::sync::mpsc::Sender<BoxedTask>>>,
 }
 
 impl ThreadPool {
@@ -95,12 +98,21 @@ impl ThreadPool {
                 .expect("failed to spawn background thread");
         }
 
-        ThreadPool { sender }
+        ThreadPool {
+            sender: Mutex::new(Some(sender)),
+        }
     }
 
     fn dispatch(&self, task: BoxedTask) {
-        // If the pool is shutting down the send will fail silently.
-        let _ = self.sender.send(task);
+        // A closed pool drops the task.
+        if let Some(sender) = &*self.sender.lock() {
+            let _ = sender.send(task);
+        }
+    }
+
+    /// Lets the threads finish what is queued and exit.
+    fn close(&self) {
+        self.sender.lock().take();
     }
 }
 
@@ -135,7 +147,7 @@ pub struct AndroidDispatcher {
 
 // SAFETY: The `looper` pointer is only compared against `ALooper_forThread()`
 // and passed to `ALooper_wake`, which is documented as safe from any thread;
-// the looper outlives the dispatcher.  The rest of the fields are `Send`-safe
+// the dispatcher holds a reference to the looper.  The rest of the fields are `Send`-safe
 // via `Mutex`.
 unsafe impl Send for AndroidDispatcher {}
 unsafe impl Sync for AndroidDispatcher {}
@@ -156,6 +168,9 @@ impl AndroidDispatcher {
             !looper.is_null(),
             "AndroidDispatcher::new() must be called on the Android main thread"
         );
+        // The thread ends with its Activity while background tasks may still wake it.
+        // SAFETY: the looper is valid; `Drop` gives the reference back.
+        unsafe { ALooper_acquire(looper) };
 
         let pool_threads = std::thread::available_parallelism()
             .map(|n| n.get())
@@ -219,10 +234,17 @@ impl AndroidDispatcher {
     /// `flush_main_thread_tasks` (from input or rendering) must not wait for
     /// an unrelated wakeup.
     fn push_main_task(&self, task: BoxedTask) {
-        if self.shutdown.load(Ordering::Relaxed) {
-            return;
+        {
+            let mut queue = self.main_queue.lock();
+            // Checked under the lock, so that nothing gets in after `close`.
+            if self.shutdown.load(Ordering::Relaxed) {
+                // A foreground task may only be dropped on the main thread, which is
+                // gone, and dropping it elsewhere panics.
+                std::mem::forget(task);
+                return;
+            }
+            queue.push_back(task);
         }
-        self.main_queue.lock().push_back(task);
         self.wake_looper();
     }
 
@@ -266,10 +288,10 @@ impl AndroidDispatcher {
     /// Interrupts a main loop blocked on the looper so it drains the main
     /// queue and re-reads `next_delayed_due()`; work posted from another
     /// thread would otherwise wait for an unrelated wakeup.
-    fn wake_looper(&self) {
+    pub(crate) fn wake_looper(&self) {
         if !self.looper.is_null() {
             // SAFETY: `ALooper_wake` is documented as safe from any thread,
-            // and the looper outlives the dispatcher's thread.
+            // and the dispatcher holds a reference to the looper.
             unsafe { ALooper_wake(self.looper) };
         }
     }
@@ -311,6 +333,37 @@ impl AndroidDispatcher {
     /// Stop accepting new tasks and signal the thread-pool to wind down.
     pub fn shutdown(&self) {
         self.shutdown.store(true, Ordering::SeqCst);
+    }
+
+    /// Drops everything still queued and shuts down. Call on the main thread once its
+    /// loop has ended.
+    pub(crate) fn close(&self) {
+        // GPUI's executors can outlive the loop, so the threads are ended here and not
+        // when the dispatcher is dropped.
+        self.pool.close();
+        loop {
+            let delayed = std::mem::take(&mut *self.delayed.lock());
+            let tasks = {
+                let mut queue = self.main_queue.lock();
+                if queue.is_empty() && delayed.is_empty() {
+                    self.shutdown();
+                    return;
+                }
+                std::mem::take(&mut *queue)
+            };
+            // Dropping a task can queue another one.
+            drop(delayed);
+            drop(tasks);
+        }
+    }
+}
+
+impl Drop for AndroidDispatcher {
+    fn drop(&mut self) {
+        if !self.looper.is_null() {
+            // SAFETY: gives back the reference taken in `new`.
+            unsafe { ALooper_release(self.looper) };
+        }
     }
 }
 
@@ -417,6 +470,42 @@ mod tests {
 
         dispatcher.tick();
         assert!(!ran.load(Ordering::Relaxed), "task should not run yet");
+    }
+
+    /// After `close` nothing runs and nothing queued from another thread is dropped there.
+    #[test]
+    fn closed_dispatcher_keeps_no_tasks() {
+        struct OnThread(std::thread::ThreadId, Arc<AtomicUsize>);
+        impl Drop for OnThread {
+            fn drop(&mut self) {
+                assert_eq!(std::thread::current().id(), self.0);
+                self.1.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        let dispatcher = AndroidDispatcher::new_headless();
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let guard = |dropped: &Arc<AtomicUsize>| OnThread(std::thread::current().id(), dropped.clone());
+        let (first, late) = (guard(&dropped), guard(&dropped));
+        dispatcher.dispatch_on_main_thread(move || drop(first));
+        dispatcher.dispatch_after(Duration::from_secs(60), || panic!("closed"));
+        let held = Arc::new(());
+        let worker = Arc::downgrade(&held);
+        dispatcher.dispatch(move || drop(held));
+        dispatcher.close();
+        let start = Instant::now();
+        while worker.upgrade().is_some() && start.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(worker.upgrade().is_none());
+        assert!(dispatcher.pool.sender.lock().is_none());
+        assert_eq!(dropped.load(Ordering::Relaxed), 1);
+        assert!(dispatcher.next_delayed_due().is_none());
+
+        let other = Arc::clone(&dispatcher);
+        let sent = std::thread::spawn(move || other.dispatch_on_main_thread(move || drop(late))).join();
+        assert!(sent.is_ok());
+        dispatcher.flush_main_thread_tasks();
+        assert_eq!(dropped.load(Ordering::Relaxed), 1);
     }
 
     /// Main-thread tasks wait in the queue until the loop flushes it, and a

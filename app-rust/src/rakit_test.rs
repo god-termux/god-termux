@@ -4,7 +4,7 @@ use gpui::{
     point, Bounds, DevicePixels, NoopTextSystem, PlatformAtlas, PlatformHeadlessRenderer, PlatformInput, Scene, Size,
     TouchEvent, TouchId, TouchPhase::{self, *},
 };
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 type Gpu = Rc<RefCell<gpui_wgpu::WgpuHeadlessRenderer>>;
 
@@ -90,6 +90,24 @@ impl Screen<'_> {
 
 /// Открывает страницу в окне без экрана. Размер в точках, масштаб окна 2.
 fn page(html: Option<(String, String)>, w: f32, h: f32, f: impl FnOnce(&mut Screen) + 'static) {
+    page_then(html, w, h, f, |_, _, _| {});
+}
+
+type After = Box<dyn FnOnce()>;
+thread_local! {
+    static AFTER: RefCell<Option<After>> = const { RefCell::new(None) };
+}
+/// Приложение запущено и свободно: здесь работают задачи и таймеры GPUI.
+pub fn after_launch() {
+    if let Some(f) = AFTER.with(|a| a.borrow_mut().take()) {
+        f();
+    }
+}
+
+fn page_then(
+    html: Option<(String, String)>, w: f32, h: f32, f: impl FnOnce(&mut Screen) + 'static,
+    after: impl FnOnce(gpui::AnyWindowHandle, gpui::AsyncApp, gpui::BackgroundExecutor) + 'static,
+) {
     // Очередь клавиш в приложении общая, поэтому страницы проверяются по одной.
     static ONE: Mutex<()> = Mutex::new(());
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
@@ -114,8 +132,42 @@ fn page(html: Option<(String, String)>, w: f32, h: f32, f: impl FnOnce(&mut Scre
                 f(&mut Screen { w, cx, gpu, core });
             })
             .unwrap();
-        cx.quit();
+        let (later, timers) = (cx.to_async(), cx.background_executor().clone());
+        AFTER.with(|a| *a.borrow_mut() = Some(Box::new(move || after(window, later, timers))));
     });
+}
+
+/// Бесконечная анимация идёт по таймеру: 60 кадров в секунду, а когда её не
+/// видно, 10. Таймеры здесь настоящие.
+#[test]
+fn endless_animation_wakes_by_timer() {
+    let count = |style: &str| {
+        let html = "<!DOCTYPE html><html><head><link rel='stylesheet' href='s.css'></head><body><div id='a'></div></body></html>";
+        let css = format!("body{{margin:0;height:100vh}} #a{{width:40px;height:40px;background-color:#f00;animation:x 1s linear infinite;{style}}} @keyframes x{{to{{transform:rotate(360deg)}}}}");
+        let seen = Rc::new(Cell::new(0));
+        let out = seen.clone();
+        let draw = |w: &mut Window, cx: &mut App| {
+            w.refresh();
+            w.draw(cx).clear(cx);
+        };
+        page_then(Some((html.into(), css)), 393., 851., |s| (0..20).for_each(|_| s.draw()), move |window, mut cx, timers| {
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_secs(1) {
+                timers.dispatcher().as_threaded().unwrap().run_ready_main_tasks();
+                if rakit_page::awake() {
+                    window.update(&mut cx, |_, w, cx| draw(w, cx)).unwrap();
+                    seen.set(seen.get() + 1);
+                }
+                std::thread::sleep(Duration::from_millis(4));
+            }
+        });
+        out.get()
+    };
+    let (seen, hidden) = (count(""), count("margin-top:5000px"));
+    println!("видимая {seen}, скрытая {hidden} кадров за секунду");
+    assert!((25..=84).contains(&seen), "{seen}");
+    // Первые 10 кадров страница ещё смотрит, меняется ли что-нибудь.
+    assert!((4..=24).contains(&hidden), "{hidden}");
 }
 
 #[test]
@@ -125,6 +177,7 @@ fn html_page_draws_and_takes_input() {
         let t = Instant::now();
         s.draw();
         println!("первый кадр {} мс", t.elapsed().as_millis());
+        assert_eq!(rakit_page::probe(|ui, _, _| ui.stats().laid), 1, "страница открывается за одну раскладку");
         let t = Instant::now();
         for _ in 0..20 {
             s.draw();
@@ -486,4 +539,107 @@ fn measure_leak() {
 #[ignore]
 fn measure_long() {
     run("300 строк", Some(long_page()));
+}
+
+/// Клавиши без поля, «Назад», ошибка в шапке и уборка плиток.
+/// Полный экран закрывается раньше страницы, а страница без своего `data-on-back` просит закрыть её.
+#[test]
+fn back_leaves_fullscreen_then_the_page() {
+    let html = "<!DOCTYPE html><html><body><div id='a'>a</div></body></html>";
+    page(Some((html.into(), String::new())), 393., 851., |s| {
+        s.draw();
+        let core = s.core.clone();
+        let root = s.w.root::<Root>().flatten().unwrap();
+        lock(&core).fullscreen = true;
+        for asked in [0, 1] {
+            let before = s.opened();
+            assert!(root.update(s.cx, |root, cx| root.back(cx)) && !lock(&core).fullscreen);
+            assert_eq!(s.opened() - before, asked);
+        }
+    });
+}
+
+/// Окошко профайлера берёт касания раньше страницы под ним.
+#[test]
+fn profiler_window_is_dragged_tapped_and_closed() {
+    let _one = prof::ONE_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    let html = "<!DOCTYPE html><html><body><div id='a'>a</div></body></html>";
+    page(Some((html.into(), String::new())), 393., 851., |s| {
+        let root = s.w.root::<Root>().flatten().unwrap();
+        root.update(s.cx, |root, cx| root.handle(UiCommand::ToggleHud, cx));
+        s.draw();
+        s.draw();
+        let look = |s: &Screen| {
+            let r = root.read(s.cx);
+            let b = r.prof_float.shown.get();
+            (b.origin.x.as_f32(), b.origin.y.as_f32(), b.size.width.as_f32(), r.prof_open, r.hud)
+        };
+        let (x, y, w, open, hud) = look(s);
+        assert!(hud && !open && x + w <= 393.);
+        s.drag((x + 20., y + 14.), (-10., 30.), 10);
+        s.touch(Ended, x - 80., y + 314.);
+        assert_eq!(look(s), (x - 100., y + 300., w, false, true));
+        // Касание разворачивает, крестик закрывает.
+        s.touch(Started, x - 80., y + 314.);
+        s.touch(Ended, x - 80., y + 314.);
+        s.draw();
+        let (x, y, w, open, _) = look(s);
+        assert!(open && x >= 0. && x + w <= 393.);
+        s.touch(Started, x + w - 28., y + 38.);
+        s.touch(Ended, x + w - 28., y + 38.);
+        assert!(!look(s).4 && !prof::enabled());
+    });
+}
+
+#[test]
+fn keys_errors_and_cleanup() {
+    let html = "<!DOCTYPE html><html><head><link rel='stylesheet' href='s.css'></head><body data-model='app'><button id='a' data-on-click='run(\"x\")'>a</button><button id='b' data-on-click='nope()'>b</button><div id='z'></div></body></html>";
+    let css = "body{margin:0;height:100vh;overflow:auto} button{display:block;height:40px} #z{width:300px;height:9000px;border-radius:9px;background-image:linear-gradient(red,blue)}";
+    let kept = Rc::new(Cell::new((0, 0)));
+    let (out, seen) = (kept.clone(), kept.clone());
+    page_then(
+        Some((html.into(), css.into())),
+        393.,
+        851.,
+        move |s| {
+            let core = s.core.clone();
+            s.draw();
+            let text = |s: &mut Screen, t: &str| {
+                lock(&core).ime_event(ImeEvent::Direct(t.into()));
+                s.draw();
+            };
+            let before = s.opened();
+            rakit_page::probe(|ui, d, _| ui.set_focus(ui.query(d, "#a")));
+            text(s, "\n");
+            text(s, " ");
+            assert!(lock(&core).hardware_key(23, 0, false, false, false));
+            assert_eq!(s.opened() - before, 3, "Enter, пробел и центр крестовины нажимают кнопку");
+            s.tap("#b");
+            // Без экрана заказанный кадр рисуем сами.
+            assert!(rakit_page::STALE.load(std::sync::atomic::Ordering::Relaxed), "кадр для ошибки заказан");
+            s.draw();
+            let (_, errors) = rakit_page::told();
+            assert!(!rakit_page::STALE.load(std::sync::atomic::Ordering::Relaxed), "лишних кадров нет");
+            assert_eq!(errors, ["неизвестная функция nope()"], "ошибка видна без нового касания");
+            for i in 0..12 {
+                s.set_scroll("body", 0., i as f32 * 300.);
+            }
+            kept.set((rakit_page::load_now().0, 0));
+        },
+        move |window, mut cx, timers| {
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_millis(2200) {
+                timers.dispatcher().as_threaded().unwrap().run_ready_main_tasks();
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            out.set((out.get().0, rakit_page::load_now().0));
+            let _ = window.update(&mut cx, |_, w, cx| {
+                w.refresh();
+                w.draw(cx).clear(cx);
+            });
+        },
+    );
+    let (before, after) = seen.get();
+    println!("плиток {before}, в покое {after}");
+    assert!(after > 0 && after < before, "{before} -> {after}");
 }

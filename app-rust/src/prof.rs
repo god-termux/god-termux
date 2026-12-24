@@ -3,13 +3,15 @@
 
 use std::{
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Mutex,
     },
+    cell::Cell,
+    rc::Rc,
     time::{Duration, Instant},
 };
 
-use gpui::{div, prelude::*, px, rgb, rgba, AnyElement, ClickEvent, FontWeight, Pixels, Window, App};
+use gpui::{canvas, div, point, prelude::*, px, rgb, rgba, AnyElement, App, Bounds, ClickEvent, DispatchPhase, FontWeight, HitboxBehavior, Pixels, Point, TouchDragEvent, TouchPhase, Window};
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
 static REG: Mutex<Option<Reg>> = Mutex::new(None);
@@ -61,6 +63,47 @@ pub fn set_enabled(on: bool) {
 
 pub fn enabled() -> bool {
     ENABLED.load(Ordering::Relaxed)
+}
+
+/// Оперативная память приложения, КБ: в памяти и в подкачке.
+static RAM: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+/// Меняется при каждом включении и выключении: прежний поток видит чужой номер и выходит.
+static WATCH: AtomicU64 = AtomicU64::new(0);
+const RAM_EVERY: Duration = Duration::from_millis(1500);
+
+/// Профайлер открыт: замеры, память приложения и видеопамять.
+pub fn watch(on: bool) {
+    reset();
+    set_enabled(on);
+    gpui_wgpu::WATCH_GPU_MEMORY.store(on, Ordering::Relaxed);
+    let turn = WATCH.fetch_add(1, Ordering::Relaxed) + 1;
+    if !on {
+        return;
+    }
+    // Ядро обходит всю память процесса, это миллисекунды: не на главном потоке.
+    let read = move || {
+        while WATCH.load(Ordering::Relaxed) == turn {
+            if let Some(kb) = std::fs::read_to_string("/proc/self/smaps_rollup").ok().and_then(|t| parse_rollup(&t)) {
+                RAM[0].store(kb[0], Ordering::Relaxed);
+                RAM[1].store(kb[1], Ordering::Relaxed);
+            }
+            std::thread::sleep(RAM_EVERY);
+        }
+    };
+    if let Err(e) = std::thread::Builder::new().name("prof-ram".into()).spawn(read) {
+        log::warn!("замер памяти не запущен: {e}");
+    }
+}
+
+fn parse_rollup(text: &str) -> Option<[u64; 2]> {
+    let kb = |key: &str| text.lines().find_map(|l| l.strip_prefix(key)?.split_whitespace().next()?.parse().ok());
+    Some([kb("Pss:")?, kb("SwapPss:").unwrap_or(0)])
+}
+
+/// МБ: память, подкачка, текстуры и буферы, кадры экрана.
+fn memory() -> [u64; 4] {
+    let mb = |v: &AtomicU64, unit: u64| (v.load(Ordering::Relaxed) + unit / 2) / unit;
+    [mb(&RAM[0], 1 << 10), mb(&RAM[1], 1 << 10), mb(&gpui_wgpu::GPU_MEMORY[0], 1 << 20), mb(&gpui_wgpu::GPU_MEMORY[1], 1 << 20)]
 }
 
 pub fn reset() {
@@ -157,139 +200,279 @@ pub fn format_row(r: &Row) -> String {
     )
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ProfCmd {
     Reset,
     TogglePause,
-    Collapse,
-    Expand,
+    /// Развернуть подробности или оставить только строку с памятью.
+    ToggleOpen,
     ToggleSync,
     Close,
 }
 
-pub type ProfSink = std::rc::Rc<dyn Fn(ProfCmd, &mut Window, &mut App)>;
+pub type ProfSink = Rc<dyn Fn(ProfCmd, &mut Window, &mut App)>;
 
-/// Плавающая панель: не перекрывает остальной экран, чтобы лаги можно было ловить в работе.
-pub fn render_panel(
-    rows: &[Row],
-    summary: &str,
-    paused: bool,
-    collapsed: bool,
-    sync: bool,
-    safe_top: Pixels,
-    on: ProfSink,
-) -> AnyElement {
-    let _p = scope("ui.profiler");
-    if collapsed {
-        // Плашка: замеры идут, окно не мешает открыть лагающее меню.
-        let fps = rows.iter().find(|r| r.name == "gpui.frame(всё)").map(|r| r.per_sec).unwrap_or(0.0);
-        let worst = rows.iter().find(|r| r.name == "gpui.frame(всё)").map(|r| r.max_ms).unwrap_or(0.0);
-        let fps_color = if fps >= 50.0 { 0x80f4d0 } else if fps >= 30.0 { 0xf4d080 } else { 0xf48080 };
-        let on2 = on.clone();
-        return div()
-            .absolute()
-            .top(safe_top + px(30.0))
-            .right(px(6.0))
-            .child(
-                div()
-                    .id("prof-chip")
-                    .px(px(10.0))
-                    .py(px(5.0))
-                    .rounded_full()
-                    .bg(rgba(0x0b0c0fe6))
-                    .border_1()
-                    .border_color(rgba(0x80f4d066))
-                    .text_size(px(11.0))
-                    .font_family("Droid Sans Mono")
-                    .text_color(rgb(fps_color))
-                    .active(|s| s.opacity(0.6))
-                    .on_click(move |_: &ClickEvent, w, cx| on2(ProfCmd::Expand, w, cx))
-                    .child(format!("{:.0} FPS · макс {:.0} мс", fps, worst)),
-            )
-            .into_any_element();
+/// Где стоит окошко. Меняется прямо во время жеста, поэтому ячейки, а не поля окна.
+#[derive(Default)]
+pub struct Float {
+    /// Куда его поставили пальцем. Пусто — правый верхний угол.
+    pos: Cell<Option<Point<Pixels>>>,
+    /// Где оно нарисовано на самом деле: край экрана и клавиатура его сдвигают.
+    pub shown: Cell<Bounds<Pixels>>,
+    /// Палец на окошке: отступ от его угла и сдвинулся ли палец с места.
+    grab: Cell<Option<(Point<Pixels>, bool)>>,
+}
+
+pub struct View<'a> {
+    pub rows: &'a [Row],
+    pub paused: bool,
+    pub open: bool,
+    pub sync: bool,
+    /// Часть экрана, за которую окошко не выходит.
+    pub area: Bounds<Pixels>,
+    pub float: Rc<Float>,
+}
+
+/// Сдвиг, после которого касание считается перетаскиванием.
+const SLOP: f32 = 8.0;
+const GAP: Pixels = px(6.0);
+
+impl Float {
+    fn place(&self, area: Bounds<Pixels>, width: Pixels) -> Point<Pixels> {
+        let far = area.bottom_right() - point(width, self.shown.get().size.height);
+        let at = self.pos.get().unwrap_or(point(far.x - GAP, area.origin.y + px(30.0)));
+        point(at.x.min(far.x).max(area.origin.x), at.y.min(far.y).max(area.origin.y))
     }
-    let btn = |id: &'static str, text: &str, cmd: ProfCmd| {
+
+    /// `true` — это было касание, а не перетаскивание.
+    fn drag(&self, ev: &TouchDragEvent) -> bool {
+        let Some((off, moved)) = self.grab.get() else { return false };
+        match ev.phase {
+            TouchPhase::Started => {}
+            TouchPhase::Moved => {
+                let d = ev.position - ev.start_position;
+                if moved || d.x.as_f32().hypot(d.y.as_f32()) > SLOP {
+                    self.grab.set(Some((off, true)));
+                    self.pos.set(Some(ev.position - off));
+                }
+            }
+            TouchPhase::Ended | TouchPhase::Cancelled => {
+                self.grab.set(None);
+                return !moved && ev.phase == TouchPhase::Ended;
+            }
+        }
+        false
+    }
+}
+
+/// Прозрачный слой поверх шапки: ведёт окошко за пальцем, а касание разворачивает его.
+fn handle(float: Rc<Float>, on: ProfSink) -> impl IntoElement {
+    canvas(
+        |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+        move |_, hitbox, window, _| {
+            window.on_mouse_event(move |ev: &TouchDragEvent, phase, window, cx| {
+                if phase != DispatchPhase::Bubble {
+                    return;
+                }
+                if ev.phase == TouchPhase::Started {
+                    if window.default_prevented() || !hitbox.is_hovered(window) {
+                        return;
+                    }
+                    window.prevent_default();
+                    float.grab.set(Some((ev.start_position - float.shown.get().origin, false)));
+                } else if float.grab.get().is_none() {
+                    return;
+                }
+                cx.stop_propagation();
+                if float.drag(ev) {
+                    on(ProfCmd::ToggleOpen, window, cx);
+                }
+                window.refresh();
+            });
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
+/// Плавающее окошко: кадры, оперативная и видеопамять, по касанию — таблица замеров.
+pub fn render_panel(v: View, on: ProfSink) -> AnyElement {
+    let _p = scope("ui.profiler");
+    let row = |name: &str| v.rows.iter().find(|r| r.name == name);
+    let (fps, worst) = row("gpui.frame(всё)").map_or((0.0, 0.0), |r| (r.per_sec, r.max_ms));
+    let width = if v.open { px(330.0).min(v.area.size.width) } else { px(176.0) };
+    let at = v.float.place(v.area, width);
+    let [ram, swap, textures, frames] = memory();
+    let dim = |text: String| div().text_color(rgb(0x9aa0aa)).child(text);
+    let number = |name: &'static str, mb: u64| {
+        div().flex().gap(px(4.0)).child(dim(name.into())).child(div().text_color(rgb(0xffffff)).child(format!("{mb} МБ")))
+    };
+    let btn = |id: &'static str, text: &'static str, cmd: ProfCmd| {
         let on = on.clone();
         div()
             .id(id)
             .px(px(10.0))
-            .py(px(4.0))
+            .py(px(6.0))
             .rounded(px(8.0))
             .bg(rgba(0xffffff22))
-            .text_size(px(11.0))
             .text_color(rgb(0xffffff))
             .active(|s| s.opacity(0.6))
-            .on_click(move |_: &ClickEvent, w, cx| on(cmd.clone(), w, cx))
-            .child(text.to_string())
+            .on_click(move |_: &ClickEvent, w, cx| on(cmd, w, cx))
+            .child(text)
     };
-    let header = format!("{:<17}{:>6}{:>7}{:>7}{:>7}", "замер (по пику)", "/с", "ср,мс", "макс1с", "ПИК");
-    let mut table = div()
-        .id("prof-scroll")
-        .max_h(px(300.0))
-        .overflow_y_scroll()
+    let float = v.float.clone();
+    let mut panel = div()
+        .absolute()
+        .left(at.x)
+        .top(at.y)
+        .w(width)
+        .p(px(8.0))
+        .rounded(px(12.0))
+        .bg(rgba(0x0b0c0fe6))
+        .border_1()
+        .border_color(rgba(0xffffff33))
         .flex()
         .flex_col()
+        .gap(px(6.0))
+        .occlude()
         .font_family("Droid Sans Mono")
-        .text_size(px(10.0))
-        .child(div().text_color(rgb(0x9aa0aa)).child(header));
-    for r in rows.iter().take(40) {
-        let hot = r.max_ms > 16.0;
-        table = table.child(
-            div()
-                .text_color(if hot { rgb(0xffc266) } else { rgb(0xedeef0) })
-                .child(format_row(r)),
-        );
-    }
-    if rows.is_empty() {
-        table = table.child(div().text_color(rgb(0x9aa0aa)).child("ждём данные…"));
-    }
-    div()
-        .absolute()
-        .top(safe_top + px(30.0))
-        .left(px(6.0))
-        .right(px(6.0))
+        .text_size(px(11.0))
+        .child(
+            canvas(
+                move |bounds, window, _| {
+                    // Высота известна только после раскладки: если окошко выросло за край, нужен ещё кадр.
+                    if float.shown.replace(bounds).size != bounds.size {
+                        window.request_animation_frame();
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            // Отступы считаются от внутреннего края рамки, а нужен внешний.
+            .absolute()
+            .top(px(-1.0))
+            .bottom(px(-1.0))
+            .left(px(-1.0))
+            .right(px(-1.0)),
+        )
         .child(
             div()
-                .w_full()
-                .p(px(8.0))
-                .rounded(px(12.0))
-                .bg(rgba(0x0b0c0fe6))
-                .border_1()
-                .border_color(rgba(0xffffff33))
                 .flex()
-                .flex_col()
+                .items_center()
                 .gap(px(6.0))
-                .occlude()
                 .child(
                     div()
+                        .relative()
+                        .flex_1()
                         .flex()
-                        .items_center()
-                        .gap(px(6.0))
+                        .flex_col()
+                        .gap(px(3.0))
                         .child(
                             div()
-                                .flex_1()
-                                .text_size(px(11.0))
                                 .font_weight(FontWeight::BOLD)
-                                .text_color(rgb(0x80f4d0))
-                                .child(summary.to_string()),
+                                .text_color(rgb(if worst <= 17.0 { 0x80f4d0 } else if worst <= 34.0 { 0xf4d080 } else { 0xf48080 }))
+                                .child(if fps > 0.0 { format!("{fps:.0} FPS · макс {worst:.0} мс") } else { "экран не меняется".into() }),
                         )
-                        .child(btn("prof-pause", if paused { "Пуск" } else { "Пауза" }, ProfCmd::TogglePause))
-                        .child(btn("prof-reset", "Сброс", ProfCmd::Reset))
-                        .child(btn("prof-sync", if sync { "GPU-синхр: вкл" } else { "GPU-синхр" }, ProfCmd::ToggleSync))
-                        .child(btn("prof-collapse", "Свернуть", ProfCmd::Collapse))
-                        .child(btn("prof-close", "×", ProfCmd::Close)),
+                        .child(number("RAM", ram + swap))
+                        .child(number("VRAM", textures + frames))
+                        .child(handle(v.float.clone(), on.clone())),
                 )
-                .child(table),
-        )
-        .into_any_element()
+                .child(
+                    btn("prof-close", "×", ProfCmd::Close)
+                        .size(px(40.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(18.0)),
+                ),
+        );
+    if v.open {
+        let mut table = div()
+            .id("prof-scroll")
+            .max_h(px(260.0).min(v.area.size.height * 0.4))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .text_size(px(10.0))
+            .child(dim(format!("{:<17}{:>6}{:>7}{:>7}{:>7}", "замер (по пику)", "/с", "ср,мс", "макс1с", "ПИК")));
+        for r in v.rows.iter().take(40) {
+            let hot = r.max_ms > 16.0;
+            table = table.child(div().text_color(rgb(if hot { 0xffc266 } else { 0xedeef0 })).child(format_row(r)));
+        }
+        if v.rows.is_empty() {
+            table = table.child(dim("ждём данные…".into()));
+        }
+        panel = panel
+            .child(
+                div()
+                    .text_size(px(10.0))
+                    .child(dim(format!("RAM: в памяти {ram}, в подкачке {swap}")))
+                    .child(dim(format!("VRAM: текстуры и буферы {textures}, кадры экрана {frames}")))
+                    .children(row("lat.ввод→кадр").map(|l| dim(format!("ввод→кадр: {:.0} мс, пик {:.0}", l.avg_ms, l.all_max_ms)))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(px(6.0))
+                    .child(btn("prof-pause", if v.paused { "Пуск" } else { "Пауза" }, ProfCmd::TogglePause))
+                    .child(btn("prof-reset", "Сброс", ProfCmd::Reset))
+                    .child(btn("prof-sync", if v.sync { "GPU-синхр: вкл" } else { "GPU-синхр" }, ProfCmd::ToggleSync)),
+            )
+            .child(table);
+    }
+    panel.into_any_element()
 }
+
+/// Профайлер один на процесс: тесты, которые его включают, идут по очереди.
+#[cfg(test)]
+pub static ONE_TEST: Mutex<()> = Mutex::new(());
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[::core::prelude::v1::test]
+    fn window_follows_the_finger_and_stays_on_screen() {
+        let at = |x: f32, y: f32| point(px(x), px(y));
+        let area = Bounds { origin: at(0., 30.), size: gpui::size(px(400.), px(700.)) };
+        let f = Float::default();
+        let shown = |f: &Float| {
+            let origin = f.place(area, px(176.));
+            f.shown.set(Bounds { origin, size: gpui::size(px(176.), px(60.)) });
+            origin
+        };
+        shown(&f);
+        assert_eq!(shown(&f), at(218., 60.));
+        let touch = |f: &Float, phase, x: f32, y: f32| {
+            f.drag(&TouchDragEvent { phase, start_position: at(230., 70.), position: at(x, y) })
+        };
+        let grab = |f: &Float| f.grab.set(Some((at(230., 70.) - f.shown.get().origin, false)));
+        // Дрожание пальца — всё ещё касание.
+        grab(&f);
+        assert!(!touch(&f, TouchPhase::Moved, 233., 72.) && touch(&f, TouchPhase::Ended, 233., 72.));
+        assert_eq!(shown(&f), at(218., 60.));
+        // Перетаскивание сохраняет место захвата и не разворачивает окошко.
+        grab(&f);
+        assert!(!touch(&f, TouchPhase::Moved, 100., 300.));
+        assert_eq!(shown(&f), at(88., 290.));
+        assert!(!touch(&f, TouchPhase::Moved, -500., 5000.) && !touch(&f, TouchPhase::Ended, -500., 5000.));
+        assert_eq!(shown(&f), at(0., 670.));
+        assert!(!touch(&f, TouchPhase::Moved, 50., 50.), "без захвата окошко стоит");
+        assert_eq!(shown(&f), at(0., 670.));
+    }
+
+    #[::core::prelude::v1::test]
+    fn reads_own_memory() {
+        let text = "0-1 ---p 0 00:00 0 [rollup]\nRss:  900 kB\nPss:   700 kB\nPss_Dirty: 5 kB\nSwap: 90 kB\nSwapPss: 80 kB\n";
+        assert_eq!(parse_rollup(text), Some([700, 80]));
+        let own = std::fs::read_to_string("/proc/self/smaps_rollup").unwrap();
+        assert!(parse_rollup(&own).unwrap()[0] > 1000);
+    }
+
+    #[::core::prelude::v1::test]
     fn records_only_when_enabled_and_sorts_by_total() {
+        let _one = ONE_TEST.lock().unwrap_or_else(|e| e.into_inner());
         reset();
         set_enabled(false);
         record("off", Duration::from_millis(5));

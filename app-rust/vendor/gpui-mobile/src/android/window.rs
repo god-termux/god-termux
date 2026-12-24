@@ -528,9 +528,9 @@ impl AndroidWindow {
         // replace its surface.  This preserves the atlas and all cached
         // AtlasTextureIds so GPUI's scene cache remains valid.
         let incoming_addr = native_window.ptr().as_ptr() as usize;
-        let device_lost = state.renderer.as_ref().is_some_and(|r| r.device_lost());
+        let device_lost = state.renderer.as_ref().is_some_and(|r| r.needs_recovery());
         if state.renderer.is_some() && (device_lost || state.surface_window_addr == incoming_addr) {
-            // A lost device cannot give the new window a surface either, so it takes
+            // A lost or released device cannot give the new window a surface either, so it takes
             // this path whatever the window is.
             //
             // Same live `ANativeWindow` as the surface we already hold. Two things
@@ -699,6 +699,46 @@ impl AndroidWindow {
         // seamlessly via init_window().
     }
 
+    /// Closes the GPU while the window is hidden; `init_window` opens it again.
+    pub(crate) fn release_gpu(&self) {
+        let mut state = self.state.lock();
+        if state.native_window.is_some() {
+            return;
+        }
+        if let Some(renderer) = &mut state.renderer {
+            renderer.release_gpu();
+        }
+    }
+
+    /// Frees the surface, the renderer and the callbacks of a window that will not be
+    /// shown again, even if something still holds the window itself.
+    pub(crate) fn release(&self) {
+        let (renderer, callbacks) = {
+            let mut state = self.state.lock();
+            state.native_window = None;
+            (
+                state.renderer.take(),
+                (
+                    state.request_frame_callback.take(),
+                    state.touch_callback.take(),
+                    state.key_callback.take(),
+                    state.resize_callback.take(),
+                    state.close_callback.take(),
+                    state.appearance_callback.take(),
+                    state.safe_area_callback.take(),
+                    state.active_status_callback.take(),
+                    state.visibility_callback.take(),
+                ),
+            )
+        };
+        self.active
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        drop(callbacks);
+        if let Some(mut renderer) = renderer {
+            renderer.destroy();
+        }
+    }
+
     /// Called when `APP_CMD_WINDOW_RESIZED` fires.
     pub fn handle_resize(&self) {
         let (new_w, new_h, scale) = {
@@ -826,7 +866,7 @@ impl AndroidWindow {
         };
 
         renderer.lose_device_if_asked();
-        let device_lost = renderer.device_lost();
+        let device_lost = renderer.needs_recovery();
         let shown = if device_lost {
             // The tiles of this scene are gone with the device, so the recovered
             // renderer waits for a scene painted anew. Without a window there is

@@ -31,6 +31,7 @@ pub(crate) fn test_core(
         saved: None,
         shared: false,
         reload: false,
+        back: false,
         fullscreen: false,
     }))
 }

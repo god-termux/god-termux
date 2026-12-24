@@ -14,4 +14,4 @@ pub use wgpu_context::*;
     any(test, feature = "bench-support", feature = "test-support")
 ))]
 pub use wgpu_renderer::WgpuHeadlessRenderer;
-pub use wgpu_renderer::{GpuContext, WgpuRenderer, WgpuSurfaceConfig, CONFIG, PROBE, SYNC_GPU};
+pub use wgpu_renderer::{GpuContext, WgpuRenderer, WgpuSurfaceConfig, CONFIG, GPU_MEMORY, PROBE, SYNC_GPU, WATCH_GPU_MEMORY};

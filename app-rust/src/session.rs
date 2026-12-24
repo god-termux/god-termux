@@ -875,6 +875,13 @@ impl SessionManager {
         true
     }
 
+    /// Забывает все сеансы. Номера не повторяются: потоки старых сеансов могут ещё дочитывать вывод.
+    pub fn clear(&mut self) {
+        self.kill_all();
+        self.sessions.clear();
+        self.active = 0;
+    }
+
     /// Завершает все живые процессы при полном выходе из приложения.
     pub fn kill_all(&mut self) {
         for s in &self.sessions {

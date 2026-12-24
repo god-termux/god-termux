@@ -287,7 +287,7 @@ impl Core {
     }
 
     /// Терминал, поверх которого открылось окно, иначе ближайший перед ним.
-    fn last_terminal(&self) -> Option<u64> {
+    pub fn last_terminal(&self) -> Option<u64> {
         let mut from = self.sessions.active()?.id;
         while let Some(id) = self.opener(from) {
             from = id;
@@ -446,8 +446,8 @@ mod tests {
                     assert!(sent.contains(&Command::Fullscreen(7, true)) && !lock(&core).hidden_window());
                     assert_eq!(lock(&core).active_window(), Some(7));
                     // «Назад» выходит из полного экрана и больше ничего не делает.
-                    assert!(lock(&core).hardware_key(4, 0, false, false, false));
-                    assert!(!lock(&core).hardware_key(4, 0, false, false, false));
+                    assert!(root.update(cx, |root, cx| root.back(cx)) && !lock(&core).fullscreen);
+                    assert_eq!(lock(&core).active_window(), Some(7));
                     let (sent, _) = run(WindowCommand::Menu, w, cx);
                     assert!(sent.contains(&Command::Resize(7, aw, ah)), "{sent:?}");
                     let (sent, _) = run(WindowCommand::Bar, w, cx);
@@ -455,6 +455,14 @@ mod tests {
                     assert!(sent.iter().any(taller) && root.read(cx).bar_hidden, "без панели окно выше: {sent:?}");
                     let (sent, _) = run(WindowCommand::Bar, w, cx);
                     assert!(sent.contains(&Command::Resize(7, aw, ah)), "полоска вернула кнопки: {sent:?}");
+                    // Дальше «Назад» закрывает панель, уходит в терминал, а оттуда сворачивает приложение.
+                    run(WindowCommand::More, w, cx);
+                    let back = |cx: &mut gpui::App| {
+                        let closed = root.update(cx, |root, cx| root.back(cx));
+                        (closed, root.read(cx).window_panel == Panel::None, lock(&core).active_window())
+                    };
+                    assert_eq!([(); 3].map(|_| back(cx)), [(true, true, Some(7)), (true, true, None), (false, true, None)]);
+                    run(WindowCommand::Window, w, cx);
                     // Программа просит полный экран сама, как видеоплеер.
                     lock(&core).wayland_event(Event::Fullscreen(7, true));
                     w.draw(cx).clear(cx);
