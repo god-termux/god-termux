@@ -7,8 +7,8 @@ name="terminal_demo"
 crate-type=["cdylib"]
 [dependencies]
 gpui-mobile={path="vendor/gpui-mobile",default-features=false}
-gpui={package="gpui-pre",version="=0.3.12",default-features=false,features=["bench-support"]}
-gpui_wgpu={package="gpui-pre-wgpu",version="=0.3.12",features=["bench-support"]}
+gpui={package="gpui-pre",version="=0.3.12",default-features=false}
+gpui_wgpu={package="gpui-pre-wgpu",version="=0.3.12"}
 android-activity={version="0.6.1",features=["native-activity"]}
 android_logger="0.15"
 log="0.4"
@@ -24,6 +24,12 @@ flate2="1.1"
 image={version="0.25",default-features=false}
 rakit={path="rakit",features=["raster"]}
 smithay={git="https://github.com/smithay/smithay",rev="8a270232f1bfc416c781273c98a3f52a812a0bba",default-features=false,features=["wayland_frontend","desktop"]}
+
+# Рисование в память для тестов и примеров. В приложении этот режим держал бы около 6 МБ
+# замеров самой GPUI, поэтому `--lib` и `--example` собираются отдельными командами.
+[dev-dependencies]
+gpui={package="gpui-pre",version="=0.3.12",default-features=false,features=["bench-support"]}
+gpui_wgpu={package="gpui-pre-wgpu",version="=0.3.12",features=["bench-support"]}
 
 [patch.crates-io]
 gpui-pre-wgpu = { path = "vendor/gpui-pre-wgpu" }

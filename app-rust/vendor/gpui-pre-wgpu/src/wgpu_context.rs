@@ -135,6 +135,17 @@ pub struct CompositorGpuHint {
     pub device_id: u32,
 }
 
+/// Even in release wgpu compiles compute pipelines that check indirect draw calls each time
+/// a device is opened. Nothing here draws indirectly.
+fn instance_flags() -> wgpu::InstanceFlags {
+    let flags = if cfg!(debug_assertions) {
+        wgpu::InstanceFlags::default()
+    } else {
+        wgpu::InstanceFlags::empty()
+    };
+    flags.with_env()
+}
+
 /// `MemoryUsage` starts with 8 MB blocks and doubles every next one, so a few small textures
 /// reserve 24 MB. On a phone keep blocks at the 4 MB minimum; anything larger gets its own
 /// allocation, which is returned to the system as soon as the resource is gone.
@@ -380,7 +391,7 @@ impl WgpuContext {
         };
         let descriptor = wgpu::InstanceDescriptor {
             backends,
-            flags: wgpu::InstanceFlags::default().with_env(),
+            flags: instance_flags(),
             backend_options: wgpu::BackendOptions::default(),
             memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
             display: Some(Box::new(WebDisplaySource)),
@@ -517,7 +528,7 @@ impl WgpuContext {
     pub fn instance(display: Option<Box<dyn wgpu::wgt::WgpuHasDisplayHandle>>) -> wgpu::Instance {
         wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::VULKAN,
-            flags: wgpu::InstanceFlags::default().with_env(),
+            flags: instance_flags(),
             backend_options: wgpu::BackendOptions::default(),
             memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
             display,
