@@ -79,7 +79,8 @@ esac
 [[ $(id -u) != 0 ]] || die "Запускайте от пользователя приложения"
 [[ -f $S/.ok ]] && (cd "$S" && sha256sum --quiet -c SHA256SUMS) || die "Проверьте установку FHS"
 if [[ $cmd == start ]]; then
-    if ! installed; then first_start; fi
+    fresh=
+    if ! installed; then first_start; fresh=1; fi
     cmd=shell
 fi
 if [[ $cmd != init ]]; then
@@ -129,6 +130,9 @@ guest() {
     # Arch has no /etc/localtime, the zone is known only to Android.
     zone=${TZ:-$(/system/bin/getprop persist.sys.timezone)}
     [[ ! -f $R/usr/share/zoneinfo/$zone ]] || wayland+=(TZ="$zone" TZDIR="$R/usr/share/zoneinfo")
+    # Go programs open /etc/ssl by a direct system call, which the shim does not see.
+    local certs=$R/etc/ca-certificates/extracted/tls-ca-bundle.pem
+    [[ ! -f $certs ]] || wayland+=(SSL_CERT_FILE="$certs")
     # OpenGL goes through Zink and the PanVK driver (see gpu.rs), not llvmpipe.
     if gpu_enabled; then
         wayland+=(GOD_VK_DRIVER="$gpu/$gpu_driver" VK_DRIVER_FILES="$gpu/icd.json" MESA_LOADER_DRIVER_OVERRIDE=zink
@@ -137,7 +141,7 @@ guest() {
     if [[ ${GARCH_COMPAT:-0} == 1 ]]; then runner=("$S/fhs-run"); fi
     exec /system/bin/env -i HOME="$HOME" TERM="${TERM:-xterm-256color}" LANG=C.UTF-8 \
         PREFIX="$P" FHS_ARCH=1 COLORTERM=truecolor LOCPATH="$R/usr/lib/locale" USER="$(id -un)" GARCH_SHELL="${GARCH_SHELL:-}" \
-        PATH="$P/libexec/god-arch-bin:$R/usr/bin" TMPDIR="$R/tmp" SHELL="$R/usr/bin/bash" \
+        PATH="$P/libexec/god-arch-bin:$R/usr/bin" TMPDIR="$R/tmp" SHELL="$P/libexec/god-arch-bin/bash" \
         "${wayland[@]}" LD_PRELOAD="$S/libfhs-bionic.so" "${runner[@]}" "$P/bin/sh" -c 'exec "$@"' sh "$@"
 }
 prepare_guest() {
@@ -178,6 +182,7 @@ setup() {
 [options]
 Architecture = aarch64
 SigLevel = Required DatabaseOptional
+LocalFileSigLevel = Optional
 Color
 ParallelDownloads = 3
 [core]
@@ -255,6 +260,11 @@ upgrade_shell() (
         fi
         touch "$state/color-v1"
     fi
+    # Packages from AUR are built here and have no signature. Same setting as in Arch itself.
+    if [[ -f $state/pacman.conf ]] && ! grep -q '^LocalFileSigLevel' "$state/pacman.conf"; then
+        tmp=$(mktemp "$state/config.XXXXXXXX")
+        sed 's/^SigLevel = .*/&\nLocalFileSigLevel = Optional/' "$state/pacman.conf" >"$tmp" && mv "$tmp" "$state/pacman.conf"
+    fi
     [[ ! -f $state/shell-deps-v1 ]] || exit 0
     if [[ ! -e $R/usr/bin/diff ]]; then
         [[ -x $client ]] && dependencies_ready || exit 0
@@ -265,6 +275,27 @@ upgrade_shell() (
     touch "$state/shell-deps-v1"
 ) 9>"$P/tmp/garch-shell.lock"
 
+# git, makepkg and the compilers, so that yay can build AUR packages right away. A step of its own:
+# Arch works without them, and a broken download is repeated in the next session.
+add_tools() (
+    flock -n 9 || exit 0
+    [[ ! -f $state/tools-v1 ]] || exit 0
+    if ! compgen -G "$R/var/lib/pacman/local/base-devel-[0-9]*" >/dev/null ||
+       [[ ! -x $R/usr/bin/git || ! -x $R/usr/bin/makepkg ]]; then
+        [[ -x $client ]] && dependencies_ready || exit 0
+        if [[ -z ${fresh:-} ]]; then
+            # Arch is in use already: do not spend mobile data without asking.
+            [[ -t 0 && -t 1 ]] || exit 0
+            read -r -p 'Добавить в Arch git и инструменты сборки для yay? До 165 МБ загрузки, 800 МБ на диске [Y/n] ' answer || { echo; exit 0; }
+            if [[ $answer == [nNнН]* ]]; then touch "$state/tools-v1"; exit 0; fi
+        fi
+        echo 'Ставлю git и инструменты сборки для yay…'
+        opts=(--noconfirm)
+        pc -Syu --needed pacman base-devel git || { echo 'garch: не получилось, повторю в следующий раз' >&2; exit 0; }
+    fi
+    touch "$state/tools-v1"
+) 9>"$P/tmp/garch-shell.lock"
+
 if [[ $cmd == run || $cmd == shell ]]; then
     if [[ $cmd == shell ]]; then
         set -- /bin/bash --noprofile --rcfile "$P/share/garch/bashrc" -i
@@ -272,6 +303,7 @@ if [[ $cmd == run || $cmd == shell ]]; then
     (( $# )) || die "Укажите команду"
     if [[ $cmd == shell ]]; then
         upgrade_shell
+        add_tools
         shell_assets
     fi
     prepare_guest

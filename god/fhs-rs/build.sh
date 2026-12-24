@@ -67,5 +67,13 @@ PATH="$(dirname "$GCC"):$PATH" rustc "${COMMON[@]}" --edition=2024 --crate-name=
   -C link-arg=-lc -C link-arg=-ldl \
   "$HERE/src/gpu.rs" \
   -o "$OUT/libvulkan-god.so"
-(cd "$OUT" && sha256sum libfhs-bionic.so libfhs-glibc.so fhs-run libfhs-nolink.so libvulkan-god.so > SHA256SUMS)
+
+# 6. arch-launch (static: Arch programs for callers that bypass libc, see src/bin/launch.rs)
+rustc "${COMMON[@]}" --edition=2024 --crate-name=arch_launch --crate-type=bin -A linker_messages \
+  -C opt-level=2 -C panic=abort -C codegen-units=1 -C strip=symbols -C relocation-model=static \
+  -C linker=clang \
+  -C link-arg=-fno-termux-rpath -C link-arg=-nostdlib -C link-arg=-static \
+  "$HERE/src/bin/launch.rs" \
+  -o "$OUT/arch-launch"
+(cd "$OUT" && sha256sum libfhs-bionic.so libfhs-glibc.so fhs-run libfhs-nolink.so libvulkan-god.so arch-launch > SHA256SUMS)
 (cd "$OUT" && sha256sum --quiet -c SHA256SUMS)

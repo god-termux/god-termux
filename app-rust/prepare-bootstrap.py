@@ -89,8 +89,10 @@ def runtime(temp, package=PACKAGE):
     subprocess.run(["bash", GOD / "fhs-rs/build.sh", temp], check=True,
                    env=dict(os.environ, FHS_PFX=private))
     files = {}
-    for name in ("libfhs-bionic.so", "libfhs-glibc.so", "fhs-run", "libfhs-nolink.so", "libvulkan-god.so", "SHA256SUMS"):
+    for name in ("libfhs-bionic.so", "libfhs-glibc.so", "fhs-run", "libfhs-nolink.so", "libvulkan-god.so", "arch-launch", "SHA256SUMS"):
         files["libexec/god-fhs/" + name] = (temp / name).read_bytes()
+    for name in ("bash", "sh", "git"):
+        files["libexec/god-arch-bin/" + name] = (temp / "arch-launch").read_bytes()
     for name in ("garch", "gsh", "dsu", "dsu-tx-server.py", "wlrun", "wlbench", "xfce-wl"):
         files["bin/" + name] = (scripts / name).read_bytes().replace(ORIGINAL.encode(), package.encode())
     arch = ROOT / "app-rust/target/arch"
@@ -99,6 +101,7 @@ def runtime(temp, package=PACKAGE):
         files["libexec/god-yay/" + name] = (arch / name).read_bytes()
     for dest, src in [("god-arch-bin/yay", "yay"), ("god-yay/pacman", "yay-pacman"), ("god-hook-bin/pacman", "hook-pacman"),
                       ("god-yay/makepkg", "yay-guest"), ("god-yay/git", "yay-guest"), ("god-arch-bin/fakeroot", "fakeroot"),
+                      ("god-arch-bin/pacman", "pacman"),
                       ("god-arch-bin/termux-open", "termux-open"), ("god-arch-bin/xdg-open", "termux-open"),
                       ("god-arch-bin/termux-setup-storage", "termux-open")]:
         files["libexec/" + dest] = (GOD / "arch" / src).read_bytes().replace(ORIGINAL.encode(), package.encode())

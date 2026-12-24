@@ -11,4 +11,6 @@ while (( $# )); do
     esac
 done
 if (( $# == 0 )); then set -- "${SHELL:-/usr/bin/bash}"; fi
+# makepkg refuses to go on without this mark of the real one.
+export FAKEROOTKEY=1
 exec "$@"

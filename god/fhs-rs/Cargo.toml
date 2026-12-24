@@ -13,6 +13,10 @@ path = "src/lib.rs"
 name = "fhs-run"
 path = "src/bin/fhs_run.rs"
 
+[[bin]]
+name = "arch-launch"
+path = "src/bin/launch.rs"
+
 [features]
 default = []
 glibc = []

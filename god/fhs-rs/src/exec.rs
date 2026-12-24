@@ -451,6 +451,20 @@ pub unsafe fn prepare(
         }
     }
 
+    // These are static launchers for programs without the shim. With it, go straight to the real ones.
+    if !path.is_null() {
+        for (launcher, program) in [
+            (&b"/libexec/god-arch-bin/bash"[..], c"/usr/bin/bash"),
+            (&b"/libexec/god-arch-bin/sh"[..], c"/usr/bin/sh"),
+            (&b"/libexec/god-arch-bin/git"[..], c"/usr/bin/git"),
+        ] {
+            if unsafe { c_slice(path) }.ends_with(launcher) {
+                path = program.as_ptr();
+                break;
+            }
+        }
+    }
+
     loop {
         let real = unsafe { fmap(path, mem.path.as_mut_ptr()) };
         let mut st: Stat = unsafe { core::mem::zeroed() };

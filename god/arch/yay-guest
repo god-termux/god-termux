@@ -2,8 +2,21 @@
 # makepkg and git for yay: yay runs in the Android host, these programs are installed in Arch.
 set -eu
 tool=${0##*/}
-if [[ ! -x $PREFIX/arch/usr/bin/$tool ]]; then
+missing() { [[ ! -x $PREFIX/arch/usr/bin/$tool ]]; }
+# About 165 MB, too much for the APK. pacman shows the size and asks. Its output goes to the terminal,
+# because yay may be reading ours, and only one of the parallel git calls may ask.
+if missing && { : >/dev/tty; } 2>/dev/null; then
+    (
+        flock 9
+        missing || exit 0
+        echo 'Для пакетов из AUR нужны инструменты сборки. Ставлю их в Arch, это один раз.'
+        "$PREFIX/bin/garch" install pacman base-devel git 9>&-
+    ) </dev/tty >/dev/tty 2>&1 9>"$PREFIX/tmp/garch-aur.lock" || :
+fi
+if missing; then
     echo "yay: для сборки AUR нужен $tool. Установите: pacman -S pacman base-devel git" >&2
     exit 1
 fi
-exec "$PREFIX/bin/garch" run "/usr/bin/$tool" "$@"
+# The package is installed at once and then only takes up space: compressing it with xz takes minutes.
+if [[ $tool == makepkg ]]; then set -- PKGEXT=.pkg.tar /usr/bin/makepkg "$@"; else set -- "/usr/bin/$tool" "$@"; fi
+exec "$PREFIX/bin/garch" run /usr/bin/env "$@"

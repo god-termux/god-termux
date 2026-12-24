@@ -1,0 +1,7 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# `pacman` for programs inside Arch, such as makepkg: the app's own client with its own settings.
+# The one from the Arch package wants a download user and other repositories.
+set -eu
+P=${PREFIX:?}
+exec /system/bin/env -i HOME="$HOME" PREFIX="$P" PATH="$P/bin:/system/bin" GARCH_ROOT="$(cd "$P/arch" && pwd -P)" \
+    "$P/libexec/god-yay/pacman" "$@"

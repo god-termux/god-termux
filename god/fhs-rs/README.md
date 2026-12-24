@@ -9,6 +9,7 @@
 | `libfhs-bionic.so` | Перехват `exec*`/`posix_spawn*`/`system`, разбор shebang и ELF (`PT_INTERP`, `DT_RUNPATH`), цепочка к `termux-exec`, быстрый путь ABI 2 (`0x46480000`) | Android Bionic (`clang`) |
 | `libfhs-glibc.so` | Всё вышеперечисленное + перехват файловых операций (`open*`, `stat*`, `fopen*`, `access*`, `readlink*`, `opendir`, `dlopen`, `popen`/`pclose`, legacy `__xstat*`/`_FORTIFY`), PTY fallback (`TCGETS`/`TCSETS`), `SIGSYS -> ENOSYS` | GNU glibc (`aarch64-linux-gnu-gcc -fuse-ld=bfd`) |
 | `fhs-run` | Seccomp user-notification супервизор (`process_vm_readv`/`writev` + fallback `/proc/PID/mem`, `O_PATH` workaround, `AF_UNIX` `bind`/`connect` через `pidfd_getfd`, `SECCOMP_USER_NOTIF_FD_SYNC_WAKE_UP`) и `--prepare-arch-loader` | Android Bionic (`clang`, `#![no_main]`) |
+| `arch-launch` | `bash`, `sh` и `git` из Arch для программ, которые запускают их прямым `execve` мимо libc (Go): включает шим и входит в Arch через `sh` | Без libc, статический (`clang`, `#![no_main]`) |
 | `libfhs-nolink.so` | Замена запрещённых Android `link`/`linkat` на копирование файла (`EACCES`/`EPERM`) для `pacman`/`dpkg` | Android Bionic (`clang`) |
 
 ## Структура проекта
@@ -23,8 +24,9 @@
 - `src/glibc_io.rs` — файловые хуки glibc, `isatty`/`tcgetattr`/`tcsetattr`, `popen`/`pclose`, обработчик `SIGSYS -> ENOSYS`.
 - `src/glibc_fs.rs` — остальные функции glibc с путями: `rename*`, `symlink*`, `chmod*`, `mkstemp*`, `realpath`, `eaccess`, `glob`, `statfs`, `shm_open`, сокеты UNIX и другие.
 - `src/bin/fhs_run.rs` — бинарник супервизора `fhs-run`.
+- `src/bin/launch.rs` — статический запускатель `arch-launch`.
 - `src/nolink.rs` — библиотека `libfhs-nolink.so`.
-- `build.sh` — сборка всех 4 артефактов и генерация `SHA256SUMS` (настраиваемый префикс через `FHS_PFX`).
+- `build.sh` — сборка всех артефактов и генерация `SHA256SUMS` (настраиваемый префикс через `FHS_PFX`).
 - `tests/verify.py` — полный набор эмпирических тестов (паритет с `paths.py`, `sup.py`, `sigsys.py`, `exec.py`, `fast.py`).
 
 ## Сборка и проверка

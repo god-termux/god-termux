@@ -72,7 +72,8 @@ for name in termux-open xdg-open termux-setup-storage; do cp god/arch/termux-ope
 cp god/arch/yay-pacman "$A/libexec/god-yay/pacman"
 mkdir -p "$A/libexec/god-hook-bin"; cp god/arch/hook-pacman "$A/libexec/god-hook-bin/pacman"
 for name in makepkg git; do cp god/arch/yay-guest "$A/libexec/god-yay/$name"; done
-cp god/arch/fakeroot "$A/libexec/god-arch-bin/"
+cp god/arch/{fakeroot,pacman} "$A/libexec/god-arch-bin/"
+for name in bash sh git; do cp "$A/libexec/god-fhs/arch-launch" "$A/libexec/god-arch-bin/$name"; done
 cp app-rust/target/arch/garch-pacman "$A/libexec/"
 cp app-rust/target/arch/archlinuxarm.gpg god/arch/bashrc "$A/share/garch/"
 cp god/runtime/{garch,gsh,dsu,dsu-tx-server.py,wlrun,wlbench,xfce-wl} "$A/bin/"

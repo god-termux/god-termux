@@ -1,6 +1,7 @@
 """Offline Arch regression tests. Uses a disposable prefix and no package downloads."""
 import fcntl
 import os
+import pty
 from pathlib import Path
 import subprocess
 import tempfile
@@ -150,15 +151,66 @@ touch "$PREFIX/arch/usr/lib/libc.so.6"
     assert history.count("dpkg ") == 2  # One recovery per start with journal entries.
     assert "install -y -o Dpkg::Options::=--force-confold gnupg libgcrypt gpgme libarchive libandroid-glob" in history
     assert "--noconfirm -Syu --needed glibc bash" in history
+    # A new Arch gets the tools for yay at once, after the base system is ready.
+    assert history.splitlines()[-1].endswith("--noconfirm -Syu --needed pacman base-devel git"), history
+    tools_done = prefix / "var/lib/garch/tools-v1"
+    # Packages built from AUR have no signature. An older Arch gets the setting once.
+    config = prefix / "var/lib/garch/pacman.conf"
+    fresh = config.read_text()
+    assert "SigLevel = Required DatabaseOptional\nLocalFileSigLevel = Optional\n" in fresh
+    config.write_text(fresh.replace("LocalFileSigLevel = Optional\n", ""))
+    for _ in range(2):
+        start()
+        assert config.read_text() == fresh
+    assert tools_done.is_file()
     again = start()
     assert "GUEST 1" in again.stdout and events.read_text() == history, again
     assert "/usr/bin/true" not in again.stdout
+    # Go programs need the certificates by their real path.
+    stub(bindir / "sh", 'echo "GUEST $FHS_ARCH $* CERT=${SSL_CERT_FILE:-}"')
+    assert "CERT=\n" in start().stdout
+    bundle = root / "etc/ca-certificates/extracted/tls-ca-bundle.pem"
+    bundle.parent.mkdir(parents=True)
+    bundle.touch()
+    assert f"CERT={bundle}\n" in start().stdout
+
+    # An existing Arch asks first, and only in a terminal.
+    def session(answer):
+        pid, terminal = pty.fork()
+        if pid == 0:
+            os.execve(host / "bin/bash", ["bash", str(bindir / "garch"), "start"], {"PREFIX": tmp, "HOME": tmp})
+        os.write(terminal, answer)
+        shown = b""
+        try:
+            while part := os.read(terminal, 4096):
+                shown += part
+        except OSError:  # The terminal is closed.
+            pass
+        assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 0, shown
+        assert b"GUEST 1" in shown, shown
+        os.close(terminal)
+        return shown.decode()
+    tools_done.unlink()
+    assert "GUEST 1" in start().stdout and events.read_text() == history and not tools_done.exists()
+    client = prefix / "libexec/garch-pacman"
+    working = client.read_text()
+    stub(client, "exit 1")
+    assert "[Y/n]" in session(b"y\n") and not tools_done.exists()
+    client.write_text(working)
+    session(b"n\n")
+    assert tools_done.exists() and events.read_text() == history
+    tools_done.unlink()
+    session(b"\n")
+    assert tools_done.exists() and events.read_text().splitlines()[-1].endswith("pacman base-devel git")
+    assert "[Y/n]" not in session(b"")
+    history = events.read_text()
+
     # An old ready marker must not skip the probe after replacing the runtime.
     os.utime(root / ".garch-ready", (1, 1))
     stub(bindir / "sh", 'exit 159')
     migrated = start()
     assert "HOST" in migrated.stdout and events.read_text() == history, migrated
-    print("PASS: concurrent setup, offline fallback, dpkg recovery, GnuPG repair and direct Arch sessions")
+    print("PASS: concurrent setup, offline fallback, dpkg recovery, GnuPG repair, tools for yay and direct Arch sessions")
 
     # Keep yay in the host environment, with only the private pacman database.
     tools = prefix / "libexec/god-yay"
@@ -180,9 +232,15 @@ printf "%s\\n" "$@"
 
     query = yay("-Q", "--", "bash")
     flags = query.stdout.splitlines()
-    assert query.returncode == 0 and flags[-3:] == ["-Q", "--", "bash"], query
+    assert query.returncode == 0 and flags[-3:] == ["-Q", "--", "bash"] and flags[-5:-3] == ["--answerclean", "None"], query
     assert flags[:2] == ["--root", str(root)] and flags.count("--config") == 1, flags
     assert flags[flags.index("--dbpath")+1] == str(root / "var/lib/pacman")
+    # makepkg asks pacman from inside Arch and must reach the same client and settings.
+    (tools / "pacman").chmod(0o700)
+    inner = subprocess.run([host / "bin/bash", repo / "god/arch/pacman", "-T", "glibc>=2", "a b"],
+                           env={"PREFIX": tmp, "HOME": tmp, "FHS_ARCH": "1"}, text=True, capture_output=True, timeout=10)
+    assert inner.returncode == 0 and inner.stdout.splitlines()[-3:] == ["-T", "glibc>=2", "a b"], inner
+    assert inner.stdout.splitlines()[:-3] == flags[:-5], inner
     assert yay().stdout.splitlines()[-1] == "-Syu"
     assert yay("--root", "/").returncode == 2 and yay("--config", "/etc/unsafe").returncode == 2
     # git and makepkg live in Arch: yay reaches them by name through garch.
@@ -193,15 +251,40 @@ printf "%s\\n" "$@"
     if garch.is_symlink() or garch.exists():
         garch.unlink()
     stub(garch, 'printf "%s\\n" "$@"')
+    (prefix / "tmp").mkdir(exist_ok=True)
     def guest(tool, *args):
-        return subprocess.run([host / "bin/bash", tools / tool, *args], env={"PREFIX": tmp},
-                              text=True, capture_output=True, timeout=10)
+        return subprocess.run([host / "bin/bash", tools / tool, *args], env={"PREFIX": tmp, "PATH": f"{host}/bin"},
+                              text=True, capture_output=True, timeout=10, start_new_session=True)
     for tool in ("git", "makepkg"):
         program = root / "usr/bin" / tool
         assert guest(tool).returncode == 1 and tool in guest(tool).stderr
         stub(program, "exit 0")
-        assert guest(tool, "a b", "-C").stdout.splitlines() == ["run", "/usr/bin/" + tool, "a b", "-C"]
+        assert guest(tool, "a b", "-C").stdout.splitlines() == ["run", "/usr/bin/env"] + ["PKGEXT=.pkg.tar"] * (tool == "makepkg") + ["/usr/bin/" + tool, "a b", "-C"]
         program.unlink()
+    # With a terminal the missing tools are offered there, and only the answer of git reaches yay.
+    stub(garch, f'''
+if [[ $1 == install ]]; then
+    read -r answer; echo "asked $*"
+    [[ $answer == y ]] || exit 1
+    printf "#!/bin/sh\\n" >"{root}/usr/bin/git"; chmod 700 "{root}/usr/bin/git"; exit
+fi
+printf "%s\\n" "$@"''')
+    for answer, code, output in ((b"n\n", 1, b""), (b"y\n", 0, b"run\n/usr/bin/env\n/usr/bin/git\npull\n")):
+        out, into = os.pipe()
+        pid, terminal = pty.fork()
+        if pid == 0:
+            os.dup2(into, 1)
+            os.execve(host / "bin/bash", ["bash", str(tools / "git"), "pull"],
+                      {"PREFIX": tmp, "PATH": f"{host}/bin"})
+        os.close(into)
+        os.write(terminal, answer)
+        with os.fdopen(out, "rb") as pipe:
+            assert pipe.read() == output
+        shown = os.read(terminal, 4096)
+        assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == code
+        assert b"asked install pacman base-devel git" in shown, shown
+        os.close(terminal)
+    (root / "usr/bin/git").unlink()
     garch.unlink()
     if kept is not None:
         garch.write_bytes(kept)
@@ -209,6 +292,7 @@ printf "%s\\n" "$@"
     fake = lambda *args: subprocess.run([host / "bin/bash", repo / "god/arch/fakeroot", *args],
                                         text=True, capture_output=True, timeout=10)
     assert fake("-v").stdout.startswith("fakeroot version")
+    assert fake("--", host / "bin/bash", "-c", 'echo "$FAKEROOTKEY"').stdout == "1\n"  # makepkg checks it.
     assert fake("--", host / "bin/bash", "-c", 'echo "$1"; exit 3', "x", "a b").stdout == "a b\n"
     assert fake("--", host / "bin/bash", "-c", "exit 3").returncode == 3
     print("PASS: yay shares the private Arch database, reaches git and makepkg and does not request root")
