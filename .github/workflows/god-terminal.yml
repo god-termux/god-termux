@@ -1,0 +1,30 @@
+name: God Terminal library
+
+# Запускается вручную. Собирает libterminal_demo.so для каждого процессора. APK из неё делает app-rust/package.sh.
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  library:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: aarch64, target: aarch64-linux-android }
+          - { arch: arm, target: armv7-linux-androideabi }
+    steps:
+      - uses: actions/checkout@v6
+      - name: Rust target
+        run: |
+          rustup toolchain install stable --profile minimal --target ${{ matrix.target }}
+          rustup default stable
+      - name: Build
+        run: ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME" CARGO_TARGET_DIR="$PWD/target" app-rust/build-ndk.sh ${{ matrix.arch }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: libterminal_demo-${{ matrix.arch }}
+          path: target/${{ matrix.target }}/release/libterminal_demo.so
+          if-no-files-found: error

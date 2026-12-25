@@ -3,12 +3,18 @@ set -euo pipefail
 cd "$(dirname "$0")"
 sdk="$HOME/android-sdk/platforms/android-36/android.jar"
 out=target
+# aarch64 or arm, see bootstrap/arch.py.
+export GODTTY_ARCH=${GODTTY_ARCH:-aarch64}
+read -r abi rust linux < <(python3 -c 'import sys; from bootstrap.arch import ARCHES; a = ARCHES[sys.argv[1]]; print(a.abi, a.rust, int(a.linux))' "$GODTTY_ARCH")
+[[ ${abi:-} ]] || { echo "Неизвестный процессор $GODTTY_ARCH" >&2; exit 2; }
 variant=()
 repackage=false
-native=../god/tests/render/gpui/target/release/libterminal_demo.so
+cache=../god/tests/render/gpui/target
+if [[ $GODTTY_ARCH == aarch64 ]]; then native=$cache/release/libterminal_demo.so; else native=$cache/$rust/release/libterminal_demo.so; fi
 case "${1:-}" in
     --standalone)
         out=target/standalone
+        if [[ $GODTTY_ARCH != aarch64 ]]; then out+=-$GODTTY_ARCH; fi
         variant=(--standalone)
         native=${GPUI_NATIVE_LIB:-$native}
         export GODTTY_PACKAGE=${GODTTY_PACKAGE:-dev.godtty}
@@ -19,7 +25,7 @@ case "${1:-}" in
         fi
         if [[ ${#opts[@]} == 1 && ${opts[0]} == --repackage ]]; then
             repackage=true
-            native="$out/lib/arm64-v8a/libterminal_demo.so"
+            native="$out/lib/$abi/libterminal_demo.so"
             variant+=(--manifest-only)
             opts=(--reuse-assets)
             if [[ ! -s $out/classes.dex || ! -s $out/res/res.zip ]]; then
@@ -35,36 +41,40 @@ case "${1:-}" in
             echo "Сначала соберите библиотеку с bootstrap через ./build-native.sh" >&2
             exit 1
         fi
-        ./prepare-bootstrap.py --app-id "$GODTTY_PACKAGE" "${opts[@]}"
+        ./prepare-bootstrap.py --out "$out/assets/termux" --app-id "$GODTTY_PACKAGE" "${opts[@]}"
         ;;
     ""|--java-only) ;;
     *) echo "Использование: ./package.sh [--standalone|--java-only]" >&2; exit 2 ;;
 esac
-mkdir -p "$out"/{dex,lib/arm64-v8a}
+mkdir -p "$out"/{dex,lib/$abi}
 bash compile-java.sh "$out" "${variant[@]}"
 if ! $repackage; then
     mapfile -d '' classes < <(find "$out/classes" -name '*.class' -print0)
     d8 --min-api 28 --lib "$sdk" --output "$out/dex" "${classes[@]}"
     cp "$out/dex/classes.dex" "$out/"
     if [[ ${1:-} == --java-only ]]; then exit 0; fi
-    cp "$native" "$out/lib/arm64-v8a/libterminal_demo.so"
+    cp "$native" "$out/lib/$abi/libterminal_demo.so"
     # The Wayland compositor links it for keyboard layouts.
-    cp -L "${GPUI_XKB_LIB:-$PREFIX/lib/libxkbcommon.so}" "$out/lib/arm64-v8a/libxkbcommon.so"
-    rm -f "$out/lib/arm64-v8a/libwlshot.so"
+    if [[ $GODTTY_ARCH != aarch64 && -z ${GPUI_XKB_LIB:-} ]]; then
+        python3 bootstrap/extra.py --lib "$GODTTY_ARCH" "$out/xkb"
+        GPUI_XKB_LIB=$out/xkb/libxkbcommon.so
+    fi
+    cp -L "${GPUI_XKB_LIB:-$PREFIX/lib/libxkbcommon.so}" "$out/lib/$abi/libxkbcommon.so"
+    rm -f "$out/lib/$abi/libwlshot.so"
     # Android unpacks and allows running only files named like libraries.
-    if [[ ${GODTTY_TEST:-} == 1 ]]; then cp "${native%/*}/examples/wlshot" "$out/lib/arm64-v8a/libwlshot.so"; fi
+    if [[ ${GODTTY_TEST:-} == 1 ]]; then cp "${native%/*}/examples/wlshot" "$out/lib/$abi/libwlshot.so"; fi
 fi
 # The packed GPU driver and its number, see gpu-driver/README.md. Without it the app has no such option.
 driver=$PWD/gpu-driver/driver.xz
 rm -rf "$out/assets/gpu"
-if [[ -s $driver ]]; then
+if [[ $linux == 1 && -s $driver ]]; then
     mkdir -p "$out/assets/gpu"
     cp "$driver" "$out/assets/gpu/"
     sha256sum "$driver" | cut -c1-16 >"$out/assets/gpu/id"
 fi
 cd "$out"
 cp base.apk unsigned.apk
-zip -q unsigned.apk classes.dex lib/arm64-v8a/*.so
+zip -q unsigned.apk classes.dex lib/$abi/*.so
 if [[ -d assets/gpu ]]; then zip -q unsigned.apk assets/gpu/{id,driver.xz}; fi
 if [[ ${1:-} == --standalone ]]; then
     zip -q unsigned.apk assets/termux/{manifest.json,bootstrap.bin,runtime.bin}
@@ -81,6 +91,7 @@ if [[ ${1:-} == --standalone ]]; then
     fi
     apk=God-Termux-Standalone.apk
     if [[ $GODTTY_PACKAGE != dev.godtty ]]; then apk="God-Termux-$GODTTY_PACKAGE.apk"; fi
+    if [[ $GODTTY_ARCH != aarch64 ]]; then apk="${apk%.apk}-$GODTTY_ARCH.apk"; fi
     apksigner sign --ks "$keys/signing.p12" --ks-key-alias gpui --ks-pass "file:$keys/pass" \
         --out "$apk" unsigned.apk
     apksigner verify --verbose "$apk"

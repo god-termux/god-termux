@@ -63,19 +63,18 @@ class BootstrapSourceTest(unittest.TestCase):
         self.write()
         prepare.pack(self.root, self.path, {"bin/tool": source.PREFIX.encode()}, from_source=True)
         with self.assertRaisesRegex(ValueError, "Старые ресурсы"):
-            prepare.reuse_assets(self.root, "dev.godtty")
-        assets = {key: source.PREFIX.encode() for key in
-                  ("bin/garch", "libexec/garch-pacman", "libexec/god-fhs/SHA256SUMS")}
+            prepare.reuse_assets(self.root, "dev.godtty", source.ARCH)
+        assets = {key: source.PREFIX.encode() for key in prepare.LINUX_FILES}
         prepare.pack(self.root, self.path, assets, from_source=True)
         for name in ("a.b", "dev.godtty", "org.example.terminal", "org.example.abcdefghijklmnopqrst"):
-            prepare.reuse_assets(self.root, name)
+            prepare.reuse_assets(self.root, name, source.ARCH)
             manifest = ElementTree.fromstring(standalone.manifest(name))
             self.assertEqual(manifest.get("package"), name)
             self.assertFalse(any(key.endswith("sharedUserId") for key in manifest.attrib))
         with (self.root / "runtime.bin").open("ab") as f:
             f.write(b"extra")
         with self.assertRaises(ValueError):
-            prepare.reuse_assets(self.root, "org.example.terminal")
+            prepare.reuse_assets(self.root, "org.example.terminal", source.ARCH)
 
     def test_reject_invalid_ids_or_legacy_archive(self):
         for name in ("a", "a..b", "a.2b", "a.b/c", "com.termux", "dev.godtermux.rust",

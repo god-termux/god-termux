@@ -44,6 +44,11 @@ relocate() (
         fi
     done
     find data -type f -exec md5sum {} + >DEBIAN/md5sums
+    # dpkg installs scripts without the executable bit, but dpkg-deb refuses to build them.
+    chmod 0755 DEBIAN
+    for file in DEBIAN/{preinst,postinst,prerm,postrm,config}; do
+        if [[ -f $file && ! -L $file ]]; then chmod 0755 "$file"; fi
+    done
     dpkg-deb --root-owner-group -Znone -b . "$output" >/dev/null
 )
 

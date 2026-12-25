@@ -11,6 +11,13 @@ import tempfile
 import zipfile
 
 HERE = Path(__file__).resolve().parent
+if __name__ == "__main__":
+    import sys
+    sys.path.insert(0, str(HERE.parent))
+from bootstrap.arch import ARCHES
+
+# The Docker build is only pinned and tested for this one.
+ARCH = ARCHES["aarch64"]
 WORK = HERE.parent / "target/bootstrap-source"
 # 32 bytes leave space for two package IDs in termux-am's Unix socket path.
 PACKAGE = "dev.godtty.bootstrap.placeholder"
@@ -168,7 +175,7 @@ def validate(z, package=PACKAGE):
         raise ValueError("Wrong login interpreter")
     for name in ["bin/bash", "bin/dash", "bin/dpkg", "bin/apt", "lib/libtermux-exec-ld-preload.so"]:
         data = z.read(name)
-        if data[:6] != b"\x7fELF\x02\x01" or data[18:20] != b"\xb7\0" or prefix.encode() not in data:
+        if not ARCH.is_native(data) or prefix.encode() not in data:
             raise ValueError(f"Expected an arm64 ELF for {package}: {name}")
     for entry in z.infolist():
         data = z.read(entry)
