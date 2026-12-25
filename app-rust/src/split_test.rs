@@ -697,6 +697,19 @@ fn split_touch_survives_redraw_and_cancel() {
                     );
                     w.draw(cx).clear(cx);
                 };
+                // Долгое нажатие обычного макроса открывает его для правки и ничего не печатает.
+                hold(Started, mx, my, w, cx);
+                hold(Ended, mx, my, w, cx);
+                assert!(lock(&core).editor.take().is_some_and(|e| e.page == macro_editor::Page::Edit && e.index == 0));
+                assert!(right_rx.try_recv().is_err());
+                let mut held = (**lock(&core).macros()).clone();
+                held.items[0].mode = macros::Mode::Hold;
+                lock(&core).set_macros(false, held);
+                root.update(cx, |r, cx| {
+                    r.sync_route();
+                    cx.notify();
+                });
+                w.draw(cx).clear(cx);
                 hold(Started, mx, my, w, cx);
                 assert!(root.read(cx).props().macros[0].active);
                 hold(Cancelled, mx, my - 100., w, cx);
@@ -717,11 +730,12 @@ fn split_touch_survives_redraw_and_cancel() {
                     .rendered_scene()
                     .quads
                     .iter()
-                    .find(|q| {
-                        q.background.as_solid() == Some(ThemePalette::dark().accent)
+                    .filter(|q| {
+                        q.background.as_solid() == Some(ThemePalette::dark().surface2)
                             && q.bounds.origin.y.0 / scale > b.bottom() - 1.
-                            && (q.bounds.size.height.0 / scale - 32.).abs() < 0.1
+                            && (q.bounds.size.width.0 / scale - 46.).abs() < 0.1
                     })
+                    .min_by_key(|q| q.bounds.origin.y.0 as u32)
                     .expect("add macro");
                 let x = (plus.bounds.origin.x.0 + plus.bounds.size.width.0 / 2.) / scale;
                 let y = (plus.bounds.origin.y.0 + plus.bounds.size.height.0 / 2.) / scale;
@@ -814,17 +828,24 @@ fn macro_uses_original_session_and_cancels_delays_on_release() {
         {"t":"key","k":"CTRL","a":"up"},{"t":"key","k":"A"}
     ]))
     .unwrap();
+    book.items[0].mode = macros::Mode::Hold;
     lock(&core).config.macros = book.into();
     let wait = Duration::from_secs(2);
-    macro_player::start(&core, 0, Trigger::Once, None);
+    macro_player::start(&core, 0, Trigger::Once);
     assert_eq!(a.recv_timeout(wait).unwrap(), b"x");
     lock(&core).sessions.switch_to_id(right);
     assert_eq!(a.recv_timeout(wait).unwrap(), [3]);
     assert_eq!(a.recv_timeout(wait).unwrap(), b"a");
     assert!(b.try_recv().is_err());
-    macro_player::start(&core, 0, Trigger::Hold, None);
+    // Последняя клавиша приходит чуть раньше, чем запуск отмечен законченным. Касание до этого значит «стоп».
+    let deadline = std::time::Instant::now() + wait;
+    while lock(&core).player.active(0) {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    macro_player::start(&core, 0, Trigger::Hold);
     assert_eq!(b.recv_timeout(wait).unwrap(), b"x");
-    macro_player::start(&core, 0, Trigger::Release, None);
+    macro_player::start(&core, 0, Trigger::Release);
     assert!(b.recv_timeout(Duration::from_millis(180)).is_err());
     assert!(!lock(&core).player.active(0));
 }

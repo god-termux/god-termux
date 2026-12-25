@@ -1,4 +1,5 @@
 //! Буфер обмена, ссылки, настройки, вибрация и сведения о пакете.
+use crate::i18n::tr;
 use crate::{
     java::{self, text, Activity, ClipData, ClipboardManager, Intent, PackageInfo, PowerManager, Uri, VibrationEffect, Vibrator},
     jni_bridge::{toast, with_activity},
@@ -51,16 +52,16 @@ fn open(action: &str, uri: Option<&str>, error: &str) {
 }
 
 pub fn open_url(url: &str) {
-    open("android.intent.action.VIEW", Some(url), "Нет приложения для этой ссылки");
+    open("android.intent.action.VIEW", Some(url), tr("Нет приложения для этой ссылки", "No app can open this link"));
 }
 
 pub fn open_dev_settings() {
-    open("android.settings.APPLICATION_DEVELOPMENT_SETTINGS", None, "Не удалось открыть настройки");
+    open("android.settings.APPLICATION_DEVELOPMENT_SETTINGS", None, tr("Не удалось открыть настройки", "Could not open settings"));
 }
 
 /// Просит Android не ограничивать приложение в фоне, а если уже разрешено, открывает список.
 pub fn request_unrestricted() {
-    let error = "Не удалось открыть настройки";
+    let error = tr("Не удалось открыть настройки", "Could not open settings");
     if is_unrestricted() {
         return open("android.settings.IGNORE_BATTERY_OPTIMIZATION_SETTINGS", None, error);
     }

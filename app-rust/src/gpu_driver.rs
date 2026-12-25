@@ -3,6 +3,7 @@
 //! В APK он сжат (`assets/gpu/driver.xz`, рядом его номер `id`), при первом включении
 //! распаковывается в `files/gpu`. Не подошёл или сломался — работает системный: за этим следит
 //! [`gpui_wgpu::own_driver`].
+use crate::i18n::tr;
 use crate::{lock, Shared};
 use android_activity::AndroidApp;
 use gpui_wgpu::own_driver::{self, State};
@@ -70,10 +71,10 @@ pub fn status() -> Option<String> {
     }
     Some(
         match own_driver::state() {
-            State::Off => "Выключен, работает системный драйвер. PanVK проверен только на Mali-G57",
-            State::Opening => "Включается…",
-            State::Works => "Работает. Быстрее возвращается из фона",
-            State::Refused => "Не подошёл этому телефону, работает системный. Выключите и включите, чтобы попробовать снова",
+            State::Off => tr("Выключен, работает системный драйвер. PanVK проверен только на Mali-G57", "Off, the system driver is used. PanVK is tested only on Mali-G57"),
+            State::Opening => tr("Включается…", "Turning on…"),
+            State::Works => tr("Работает. Быстрее возвращается из фона", "Works. Returns from the background faster"),
+            State::Refused => tr("Не подошёл этому телефону, работает системный. Выключите и включите, чтобы попробовать снова", "Does not suit this phone, the system driver is used. Turn it off and on to try again"),
         }
         .into(),
     )
@@ -110,7 +111,7 @@ fn choose(on: bool, again: bool, core: &Shared) {
         return;
     }
     // Секунда работы: окно тем временем открывается на системном драйвере.
-    *NOTICE.lock().unwrap() = Some("Распаковывается…".into());
+    *NOTICE.lock().unwrap() = Some(tr("Распаковывается…", "Unpacking…").into());
     if UNPACKING.swap(true, SeqCst) {
         return;
     }
@@ -126,7 +127,7 @@ fn choose(on: bool, again: bool, core: &Shared) {
             Ok(()) => {}
             Err(e) => {
                 log::error!("gpu driver: {e}");
-                *NOTICE.lock().unwrap() = Some(format!("Не распаковался: {e}. Работает системный драйвер"));
+                *NOTICE.lock().unwrap() = Some(trf!("Не распаковался: {e}. Работает системный драйвер", "Could not unpack: {e}. The system driver is used"));
             }
         }
         lock(&core).repaint();
@@ -134,13 +135,13 @@ fn choose(on: bool, again: bool, core: &Shared) {
 }
 
 fn open(app: &AndroidApp, name: &CStr) -> io::Result<impl BufRead> {
-    let asset = app.asset_manager().open(name).ok_or_else(|| io::Error::other("нет в APK"))?;
+    let asset = app.asset_manager().open(name).ok_or_else(|| io::Error::other(tr("нет в APK", "not in the APK")))?;
     Ok(BufReader::new(asset))
 }
 
 /// Кладёт драйвер на место целиком или никак и убирает драйверы прошлых версий.
 fn unpack(mut packed: impl BufRead, file: &Path) -> io::Result<()> {
-    let dir = file.parent().ok_or_else(|| io::Error::other("нет папки"))?;
+    let dir = file.parent().ok_or_else(|| io::Error::other(tr("нет папки", "no folder")))?;
     fs::create_dir_all(dir)?;
     for old in fs::read_dir(dir)?.flatten() {
         fs::remove_file(old.path())?;

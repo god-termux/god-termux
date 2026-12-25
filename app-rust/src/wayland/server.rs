@@ -1,5 +1,6 @@
 //! Композитор Wayland. Работает в своём потоке и ничего не рисует: снимает
 //! картинки окон и отдаёт их интерфейсу, а от него получает размер и ввод.
+use crate::i18n::tr;
 use super::{
     keys::{Key, Mods, Stroke},
     ExternalFrame, Picture,
@@ -426,7 +427,7 @@ impl State {
                         code: 0,
                         object_id: 0,
                         object_interface: "wl_display".into(),
-                        message: "окно закрыто".into(),
+                        message: tr("окно закрыто", "the window is closed").into(),
                     });
                 }
                 // Программа узнает об ошибке позже, а вкладка закрывается сразу.

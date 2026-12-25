@@ -113,7 +113,7 @@ impl State {
             let window = PendingIntent::get_activity(env, context, 0, window, flags)?;
 
             let title = JString::new(env, TITLE)?;
-            let line = format!("Сеансов: {}{}", self.sessions, if held { " (wake lock held)" } else { "" });
+            let line = trf!("Сеансов: {}{}", "Sessions: {}{}", self.sessions, if held { " (wake lock held)" } else { "" });
             let line = JString::new(env, line)?;
             let package = context.get_package_name(env)?;
             let (icon, kind) = (JString::new(env, "ic_service_notification")?, JString::new(env, "drawable")?);

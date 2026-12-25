@@ -6,10 +6,10 @@ use gpui::{
 };
 use std::cell::{Cell, RefCell};
 
-type Gpu = Rc<RefCell<gpui_wgpu::WgpuHeadlessRenderer>>;
+pub(crate) type Gpu = Rc<RefCell<gpui_wgpu::WgpuHeadlessRenderer>>;
 
 /// Отдаёт окну общий рендерер, чтобы тест мог снять кадр сам.
-struct Lent(Gpu);
+pub(crate) struct Lent(pub Gpu);
 impl PlatformHeadlessRenderer for Lent {
     fn render_scene_to_image(&mut self, s: &Scene, size: Size<DevicePixels>) -> gpui::Result<image::RgbaImage> {
         self.0.borrow_mut().render_scene_to_image(s, size)

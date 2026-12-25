@@ -1,6 +1,7 @@
 //! Лёгкий профайлер: именованные замеры `scope("имя")` и плавающая панель с таблицей.
 //! Выключен — каждый замер стоит одно чтение атомика. Включён — `Instant::now` и короткая блокировка.
 
+use crate::i18n::tr;
 use std::{
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -188,11 +189,20 @@ pub fn snapshot() -> Vec<Row> {
     rows
 }
 
+/// Имена замеров русские, их записывают в разных местах.
+fn tr_name(name: &str) -> String {
+    let pairs = [("(всё)", "(all)"), ("в движении", "moving"), ("ввод→кадр", "input→frame")];
+    if !crate::i18n::english() {
+        return name.into();
+    }
+    pairs.iter().fold(name.into(), |name: String, (ru, en)| name.replace(ru, en))
+}
+
 /// Форматирует строку таблицы моноширинными колонками.
 pub fn format_row(r: &Row) -> String {
     format!(
         "{:<17}{:>6.1}{:>7.2}{:>7.1}{:>7.1}",
-        r.name.chars().take(17).collect::<String>(),
+        tr_name(r.name).chars().take(17).collect::<String>(),
         r.per_sec,
         r.avg_ms,
         r.max_ms,
@@ -307,7 +317,7 @@ pub fn render_panel(v: View, on: ProfSink) -> AnyElement {
     let [ram, swap, textures, frames] = memory();
     let dim = |text: String| div().text_color(rgb(0x9aa0aa)).child(text);
     let number = |name: &'static str, mb: u64| {
-        div().flex().gap(px(4.0)).child(dim(name.into())).child(div().text_color(rgb(0xffffff)).child(format!("{mb} МБ")))
+        div().flex().gap(px(4.0)).child(dim(name.into())).child(div().text_color(rgb(0xffffff)).child(trf!("{mb} МБ", "{mb} MB")))
     };
     let btn = |id: &'static str, text: &'static str, cmd: ProfCmd| {
         let on = on.clone();
@@ -372,7 +382,7 @@ pub fn render_panel(v: View, on: ProfSink) -> AnyElement {
                             div()
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(rgb(if worst <= 17.0 { 0x80f4d0 } else if worst <= 34.0 { 0xf4d080 } else { 0xf48080 }))
-                                .child(if fps > 0.0 { format!("{fps:.0} FPS · макс {worst:.0} мс") } else { "экран не меняется".into() }),
+                                .child(if fps > 0.0 { trf!("{fps:.0} FPS · макс {worst:.0} мс", "{fps:.0} FPS · max {worst:.0} ms") } else { tr("экран не меняется", "the screen is still").into() }),
                         )
                         .child(number("RAM", ram + swap))
                         .child(number("VRAM", textures + frames))
@@ -395,29 +405,29 @@ pub fn render_panel(v: View, on: ProfSink) -> AnyElement {
             .flex()
             .flex_col()
             .text_size(px(10.0))
-            .child(dim(format!("{:<17}{:>6}{:>7}{:>7}{:>7}", "замер (по пику)", "/с", "ср,мс", "макс1с", "ПИК")));
+            .child(dim(format!("{:<17}{:>6}{:>7}{:>7}{:>7}", tr("замер (по пику)", "metric (by peak)"), tr("/с", "/s"), tr("ср,мс", "avg,ms"), tr("макс1с", "max1s"), tr("ПИК", "PEAK"))));
         for r in v.rows.iter().take(40) {
             let hot = r.max_ms > 16.0;
             table = table.child(div().text_color(rgb(if hot { 0xffc266 } else { 0xedeef0 })).child(format_row(r)));
         }
         if v.rows.is_empty() {
-            table = table.child(dim("ждём данные…".into()));
+            table = table.child(dim(tr("ждём данные…", "waiting for data…").into()));
         }
         panel = panel
             .child(
                 div()
                     .text_size(px(10.0))
-                    .child(dim(format!("RAM: в памяти {ram}, в подкачке {swap}")))
-                    .child(dim(format!("VRAM: текстуры и буферы {textures}, кадры экрана {frames}")))
-                    .children(row("lat.ввод→кадр").map(|l| dim(format!("ввод→кадр: {:.0} мс, пик {:.0}", l.avg_ms, l.all_max_ms)))),
+                    .child(dim(trf!("RAM: в памяти {ram}, в подкачке {swap}", "RAM: in memory {ram}, in swap {swap}")))
+                    .child(dim(trf!("VRAM: текстуры и буферы {textures}, кадры экрана {frames}", "VRAM: textures and buffers {textures}, screen frames {frames}")))
+                    .children(row("lat.ввод→кадр").map(|l| dim(trf!("ввод→кадр: {:.0} мс, пик {:.0}", "input→frame: {:.0} ms, peak {:.0}", l.avg_ms, l.all_max_ms)))),
             )
             .child(
                 div()
                     .flex()
                     .gap(px(6.0))
-                    .child(btn("prof-pause", if v.paused { "Пуск" } else { "Пауза" }, ProfCmd::TogglePause))
-                    .child(btn("prof-reset", "Сброс", ProfCmd::Reset))
-                    .child(btn("prof-sync", if v.sync { "GPU-синхр: вкл" } else { "GPU-синхр" }, ProfCmd::ToggleSync)),
+                    .child(btn("prof-pause", if v.paused { tr("Пуск", "Start") } else { tr("Пауза", "Pause") }, ProfCmd::TogglePause))
+                    .child(btn("prof-reset", tr("Сброс", "Reset"), ProfCmd::Reset))
+                    .child(btn("prof-sync", if v.sync { tr("GPU-синхр: вкл", "GPU sync: on") } else { tr("GPU-синхр", "GPU sync") }, ProfCmd::ToggleSync)),
             )
             .child(table);
     }

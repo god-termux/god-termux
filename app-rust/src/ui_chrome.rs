@@ -1,5 +1,6 @@
 //! GPUI-хром интерфейса `god-termux` по спецификации `SPEC-UI.md`.
 
+use crate::i18n::tr;
 use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
@@ -10,11 +11,11 @@ use gpui::{
 };
 
 use crate::icons::{
-    icon_backspace, icon_chevron_left, icon_chevron_right, icon_pane_split_down,
+    icon_backspace, icon_chevron_left, icon_chevron_right, icon_control, Control, icon_pane_split_down,
     icon_pane_split_right, icon_settings, icon_split,
 };
 use crate::pages::PageKind;
-use crate::{macro_editor::Action as Edit, macro_player::Trigger};
+use crate::{macro_editor::Action as Edit, macro_player::Trigger, macros::Mode};
 use crate::session::MAX_SESSIONS;
 use crate::split::{SplitOrientation, MAX_PANES};
 use crate::theme::ThemePalette;
@@ -39,6 +40,7 @@ pub struct UiExtraKey {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UiMacroItem {
     pub name: String,
+    pub mode: Mode,
     pub active: bool,
 }
 
@@ -330,7 +332,7 @@ pub fn render_drawer(
                 .text_size(px(18.0))
                 .font_weight(FontWeight::BOLD)
                 .text_color(theme.text)
-                .child("Сеансы")
+                .child(tr("Сеансы", "Sessions"))
                 .when_some(active_pane, |el, (index, color)| {
                     el.child(
                         div()
@@ -340,7 +342,7 @@ pub fn render_drawer(
                             } else {
                                 theme.accent
                             })
-                            .child(format!("Активна панель {}", index + 1)),
+                            .child(trf!("Активна панель {}", "Active pane {}", index + 1)),
                     )
                 }),
         )
@@ -415,8 +417,8 @@ pub fn render_drawer(
         .flex()
         .flex_col()
         .when(!props.split_disabled, |el| {
-            el.child(section(format!(
-                "На экране  {} / {}",
+            el.child(section(trf!(
+                "На экране  {} / {}", "On screen  {} / {}",
                 visible.len(),
                 MAX_PANES
             )))
@@ -427,8 +429,8 @@ pub fn render_drawer(
                 .map(|entry| render_session_row(entry, theme, on_cmd.clone())),
         )
         .when(props.sessions.len() > props.pane_count, |el| {
-            el.child(section(format!(
-                "В фоне  ·  {}",
+            el.child(section(trf!(
+                "В фоне  ·  {}", "In background  ·  {}",
                 props.sessions.len() - props.pane_count
             )))
         })
@@ -495,7 +497,7 @@ pub fn render_drawer(
                     cx.stop_propagation();
                     cmd_kb(UiCommand::ToggleKeyboard, window, cx);
                 })
-                .child("Клавиатура"),
+                .child(tr("Клавиатура", "Keyboard")),
         )
         .child(
             div()
@@ -520,9 +522,9 @@ pub fn render_drawer(
                         })
                 })
                 .child(if full {
-                    "Лимит сеансов"
+                    tr("Лимит сеансов", "Session limit")
                 } else {
-                    "Новый сеанс"
+                    tr("Новый сеанс", "New session")
                 }),
         )
         .when(!full, |row| {
@@ -612,13 +614,13 @@ fn place_button(
     let (id, label, icon) = if right {
         (
             "place-right",
-            "Справа",
+            tr("Справа", "Right"),
             icon_pane_split_right(20., theme.accent).into_any_element(),
         )
     } else {
         (
             "place-below",
-            "Снизу",
+            tr("Снизу", "Below"),
             icon_pane_split_down(20., theme.accent).into_any_element(),
         )
     };
@@ -674,21 +676,21 @@ fn render_session_row(
 
     let primary_label = format!("{}  {}", idx + 1, entry.name);
     let status = if !entry.running {
-        format!("Завершён ({})", entry.exit_code.unwrap_or(0))
+        trf!("Завершён ({})", "Finished ({})", entry.exit_code.unwrap_or(0))
     } else if let Some((pane, _)) = entry.pane_badge {
-        format!(
-            "Панель {}{}",
+        trf!(
+            "Панель {}{}", "Pane {}{}",
             pane + 1,
             if entry.active {
-                " · активна"
+                tr(" · активна", " · active")
             } else {
                 ""
             }
         )
     } else if entry.active {
-        "Активный".to_owned()
+        tr("Активный", "Active").to_owned()
     } else {
-        "Вместо активного".to_owned()
+        tr("Вместо активного", "Replaces the active one").to_owned()
     };
     let secondary_label = if entry.osc_title.is_empty() || entry.osc_title == entry.name {
         status
@@ -823,7 +825,7 @@ pub fn render_selection_bar(theme: &ThemePalette, lift: Pixels, on_cmd: CommandS
     let _p = crate::prof::scope("chrome.selbar");
     let copy_btn = action_chip(
         "sel-copy",
-        "Копировать",
+        tr("Копировать", "Copy"),
         theme.accent,
         theme.on_accent,
         UiCommand::CopySelection,
@@ -831,7 +833,7 @@ pub fn render_selection_bar(theme: &ThemePalette, lift: Pixels, on_cmd: CommandS
     );
     let paste_btn = action_chip(
         "sel-paste",
-        "Вставить",
+        tr("Вставить", "Paste"),
         theme.surface2,
         theme.text,
         UiCommand::PasteRequest,
@@ -839,7 +841,7 @@ pub fn render_selection_bar(theme: &ThemePalette, lift: Pixels, on_cmd: CommandS
     );
     let all_btn = action_chip(
         "sel-all",
-        "Всё",
+        tr("Всё", "All"),
         theme.surface2,
         theme.text,
         UiCommand::SelectAll,
@@ -847,7 +849,7 @@ pub fn render_selection_bar(theme: &ThemePalette, lift: Pixels, on_cmd: CommandS
     );
     let url_btn = action_chip(
         "sel-url",
-        "Ссылка",
+        tr("Ссылка", "Link"),
         theme.surface2,
         theme.text,
         UiCommand::OpenUrlPicker,
@@ -855,7 +857,7 @@ pub fn render_selection_bar(theme: &ThemePalette, lift: Pixels, on_cmd: CommandS
     );
     let menu_btn = action_chip(
         "sel-menu",
-        "Меню",
+        tr("Меню", "Menu"),
         theme.surface2,
         theme.text,
         UiCommand::OpenContextMenu,
@@ -988,13 +990,13 @@ fn render_toolbar_nav(
     on_cmd: CommandSink,
 ) -> impl IntoElement {
     let (label_text, prev_page, next_page) = match page {
-        ToolbarPage::Macros => ("●○○   Макросы", None, Some(ToolbarPage::ExtraKeys)),
+        ToolbarPage::Macros => (tr("●○○   Макросы", "●○○   Macros"), None, Some(ToolbarPage::ExtraKeys)),
         ToolbarPage::ExtraKeys => (
-            "○●○   Клавиши",
+            tr("○●○   Клавиши", "○●○   Keys"),
             Some(ToolbarPage::Macros),
             Some(ToolbarPage::TextInput),
         ),
-        ToolbarPage::TextInput => ("○○●  Ввод текста", Some(ToolbarPage::ExtraKeys), None),
+        ToolbarPage::TextInput => (tr("○○●  Ввод текста", "○○●  Text input"), Some(ToolbarPage::ExtraKeys), None),
     };
 
     let cmd_prev = on_cmd.clone();
@@ -1081,7 +1083,7 @@ fn render_toolbar_nav(
                     cx.stop_propagation();
                     cmd_menu(UiCommand::OpenContextMenu, window, cx);
                 })
-                .child("Меню"),
+                .child(tr("Меню", "Menu")),
         );
 
     div()
@@ -1285,7 +1287,7 @@ fn render_text_input_page(
     let field_content = if has_text {
         props.text_input_buffer.clone()
     } else {
-        "Введите текст".to_owned()
+        tr("Введите текст", "Enter text").to_owned()
     };
 
     // Курсор всегда в конце: позиция внутри черновика из Android-редактора не передаётся.
@@ -1351,7 +1353,7 @@ fn render_text_input_page(
         ))
         .child(action_chip(
             "toolbar-input-clear",
-            "Очистить",
+            tr("Очистить", "Clear"),
             theme.surface2,
             theme.text2,
             UiCommand::ClearTextInput,
@@ -1359,7 +1361,7 @@ fn render_text_input_page(
         ))
         .child(action_chip(
             "toolbar-input-send",
-            "Отправить",
+            tr("Отправить", "Send"),
             theme.accent,
             theme.on_accent,
             UiCommand::SubmitTextInput,
@@ -1376,32 +1378,37 @@ fn render_macros_page(
 ) -> AnyElement {
     let use_two_rows = pager_height >= 60.0;
     let running = props.macros.iter().any(|m| m.active);
-    let (label, color, cmd) = if running {
-        ("Стоп", theme.danger, UiCommand::StopMacros)
-    } else {
-        ("Правка", theme.accent, UiCommand::EditMacros(Edit::List))
+    let side = |id: &'static str, icon, color, cmd: UiCommand| {
+        let send = on_cmd.clone();
+        div()
+            .id(id)
+            .w(px(46.0))
+            .flex_1()
+            .min_h(px(0.0))
+            .rounded(px(14.0))
+            .bg(theme.surface2)
+            .flex()
+            .items_center()
+            .justify_center()
+            .active(|s| s.opacity(0.72))
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                send(cmd.clone(), window, cx);
+            })
+            .child(icon_control(icon, 18.0, color))
     };
     let controls = div()
+        .h_full()
         .flex()
         .flex_shrink_0()
         .gap(px(3.0))
         .when(use_two_rows, |d| d.flex_col())
-        .child(action_chip(
-            "macro-add",
-            "+",
-            theme.accent,
-            theme.on_accent,
-            UiCommand::EditMacros(Edit::New),
-            on_cmd.clone(),
-        ))
-        .child(div().w(px(72.)).flex().justify_center().child(action_chip(
-            "macro-edit",
-            label,
-            theme.surface2,
-            color,
-            cmd,
-            on_cmd.clone(),
-        )));
+        .child(side("macro-add", Control::Plus, theme.accent, UiCommand::EditMacros(Edit::New)))
+        .child(if running {
+            side("macro-stop", Control::Stop, theme.danger, UiCommand::StopMacros)
+        } else {
+            side("macro-edit", Control::Edit, theme.text, UiCommand::EditMacros(Edit::List))
+        });
     let strip =
         div()
             .id("toolbar-macros-scroll")
@@ -1473,6 +1480,7 @@ fn render_macro_pill(
     on_cmd: CommandSink,
 ) -> impl IntoElement {
     let hold = on_cmd.clone();
+    let repeats = item.mode == Mode::Hold;
     let sensor = canvas(
         |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
         move |_, hitbox, window, cx| {
@@ -1488,10 +1496,16 @@ fn render_macro_pill(
                     {
                         window.capture_long_press(&owner);
                         window.prevent_default();
+                        if !repeats {
+                            // Долгое нажатие открывает макрос для правки.
+                            cx.stop_propagation();
+                            crate::jni_bridge::haptic(1);
+                            return cmd(UiCommand::EditMacros(Edit::Open(index)), window, cx);
+                        }
                         Trigger::Hold
                     }
                     TouchPhase::Ended | TouchPhase::Cancelled
-                        if window.has_long_press_capture(&owner) =>
+                        if repeats && window.has_long_press_capture(&owner) =>
                     {
                         Trigger::Release
                     }
@@ -1524,8 +1538,9 @@ fn render_macro_pill(
         .flex()
         .items_center()
         .justify_center()
-        .text_size(px(13.0))
-        .font_weight(FontWeight::BOLD)
+        .gap(px(6.0))
+        .text_size(px(14.0))
+        .font_weight(FontWeight::MEDIUM)
         .text_color(if item.active {
             theme.on_accent
         } else {
@@ -1537,7 +1552,13 @@ fn render_macro_pill(
             cx.stop_propagation();
             on_cmd(UiCommand::Macro(index, Trigger::Tap), window, cx);
         })
-        .child(item.name.clone())
+        .children(match (item.active, item.mode) {
+            (true, _) => Some(Control::Stop),
+            (_, Mode::Loop) => Some(Control::Loop),
+            (_, Mode::Hold) => Some(Control::Hold),
+            _ => None,
+        }.map(|icon| icon_control(icon, 14.0, if item.active { theme.on_accent } else { theme.accent })))
+        .child(div().max_w(px(190.0)).truncate().child(item.name.clone()))
         .child(sensor)
 }
 
@@ -1583,11 +1604,11 @@ fn render_new_session_modal(theme: &ThemePalette, on_cmd: CommandSink) -> AnyEle
         .flex()
         .flex_col()
         .gap(px(4.0))
-        .child(item("new-named", "С именем…", Default, true))
+        .child(item("new-named", tr("С именем…", "Named…"), Default, true))
         .when(crate::paths::paths().standalone(), |d| d.child(item("new-arch", "Arch Linux", Arch, false)))
         .child(item("new-termux", "Termux", Termux, false))
-        .child(item("new-failsafe", "Аварийный (оболочка Android)", Failsafe, false));
-    modal_shell("new-session-modal", "Новый сеанс", 300.0, theme, on_cmd.clone(), list, Vec::new())
+        .child(item("new-failsafe", tr("Аварийный (оболочка Android)", "Failsafe (Android shell)"), Failsafe, false));
+    modal_shell("new-session-modal", tr("Новый сеанс", "New session"), 300.0, theme, on_cmd.clone(), list, Vec::new())
 }
 
 fn render_split_chooser(
@@ -1598,8 +1619,8 @@ fn render_split_chooser(
     on_cmd: CommandSink,
 ) -> AnyElement {
     let side = match orientation {
-        SplitOrientation::Horizontal => "Справа от",
-        SplitOrientation::Vertical => "Под сеансом",
+        SplitOrientation::Horizontal => tr("Справа от", "Right of"),
+        SplitOrientation::Vertical => tr("Под сеансом", "Below session"),
     };
     let title = props
         .sessions
@@ -1625,7 +1646,7 @@ fn render_split_chooser(
                     modal_menu_item(
                         ("pick-session", s.id),
                         format!("{}  {}", s.index + 1, title),
-                        (!s.running).then_some("Завершён"),
+                        (!s.running).then_some(tr("Завершён", "Finished")),
                         theme.text,
                         false,
                         theme,
@@ -1641,7 +1662,7 @@ fn render_split_chooser(
         .when(props.sessions.len() < MAX_SESSIONS, |el| {
             el.child(modal_menu_item(
                 "split-new",
-                "+ Новый сеанс",
+                tr("+ Новый сеанс", "+ New session"),
                 None,
                 theme.accent,
                 false,
@@ -1663,7 +1684,7 @@ fn render_split_chooser(
         list,
         vec![modal_button(
             "split-cancel",
-            "Отмена",
+            tr("Отмена", "Cancel"),
             theme.surface2,
             theme.text,
             UiCommand::CancelModal,
@@ -1675,7 +1696,7 @@ fn render_split_chooser(
 fn render_window_menu(menu: &crate::wayland::Menu, theme: &ThemePalette, on_cmd: CommandSink) -> AnyElement {
     use crate::wayland::WindowCommand;
     let settings = menu.settings;
-    let on = |on: bool| Some(if on { "вкл" } else { "выкл" });
+    let on = |on: bool| Some(if on { tr("вкл", "on") } else { tr("выкл", "off") });
     let item = |id: &'static str, label: &str, badge, enabled: bool, command| {
         let color = if enabled { theme.text } else { theme.text2 };
         let command = enabled.then_some(UiCommand::Window(command));
@@ -1686,17 +1707,17 @@ fn render_window_menu(menu: &crate::wayland::Menu, theme: &ThemePalette, on_cmd:
         .flex()
         .flex_col()
         .gap(px(4.0))
-        .child(item("window-terminal", "К терминалу", None, true, WindowCommand::Terminal))
-        .child(item("window-next", "Следующее окно", None, menu.windows > 1, WindowCommand::Next))
-        .child(item("window-full", "Полный экран", on(menu.fullscreen), true, WindowCommand::Fullscreen))
-        .child(item("window-scale", "Масштаб", None, true, WindowCommand::ScaleBar))
-        .child(item("window-mode", "Мышь с курсором", on(settings.touchpad), true, WindowCommand::Touchpad))
+        .child(item("window-terminal", tr("К терминалу", "To the terminal"), None, true, WindowCommand::Terminal))
+        .child(item("window-next", tr("Следующее окно", "Next window"), None, menu.windows > 1, WindowCommand::Next))
+        .child(item("window-full", tr("Полный экран", "Full screen"), on(menu.fullscreen), true, WindowCommand::Fullscreen))
+        .child(item("window-scale", tr("Масштаб", "Scale"), None, true, WindowCommand::ScaleBar))
+        .child(item("window-mode", tr("Мышь с курсором", "Mouse with a cursor"), on(settings.touchpad), true, WindowCommand::Touchpad))
         .when(settings.touchpad, |el| {
-            el.child(item("window-buttons", "Кнопки мыши", on(settings.buttons), true, WindowCommand::Buttons))
+            el.child(item("window-buttons", tr("Кнопки мыши", "Mouse buttons"), on(settings.buttons), true, WindowCommand::Buttons))
         })
         .child(modal_menu_item(
             "window-close",
-            if menu.closing { "Завершить принудительно" } else { "Закрыть окно" },
+            if menu.closing { tr("Завершить принудительно", "Force quit") } else { tr("Закрыть окно", "Close window") },
             None,
             theme.danger,
             false,
@@ -1704,7 +1725,7 @@ fn render_window_menu(menu: &crate::wayland::Menu, theme: &ThemePalette, on_cmd:
             Some(UiCommand::Window(WindowCommand::Close)),
             on_cmd.clone(),
         ));
-    let cancel = modal_button("window-menu-cancel", "Готово", theme.surface2, theme.text, UiCommand::CancelModal, on_cmd.clone());
+    let cancel = modal_button("window-menu-cancel", tr("Готово", "Done"), theme.surface2, theme.text, UiCommand::CancelModal, on_cmd.clone());
     modal_shell("modal-window-menu", menu.title.clone(), 320.0, theme, on_cmd, list, vec![cancel])
 }
 
@@ -1724,9 +1745,9 @@ fn render_split_menu_modal(
         .child(modal_menu_item(
             "split-right",
             if choose {
-                "Добавить справа"
+                tr("Добавить справа", "Add on the right")
             } else {
-                "Новый сеанс справа"
+                tr("Новый сеанс справа", "New session on the right")
             },
             None,
             if can_split { theme.text } else { theme.text2 },
@@ -1741,9 +1762,9 @@ fn render_split_menu_modal(
         .child(modal_menu_item(
             "split-down",
             if choose {
-                "Добавить снизу"
+                tr("Добавить снизу", "Add below")
             } else {
-                "Новый сеанс снизу"
+                tr("Новый сеанс снизу", "New session below")
             },
             None,
             if can_split { theme.text } else { theme.text2 },
@@ -1759,7 +1780,7 @@ fn render_split_menu_modal(
             el.when_some(props.sessions.iter().find(|s| s.active), |el, active| {
                 el.child(modal_menu_item(
                     "split-only",
-                    "На весь экран",
+                    tr("На весь экран", "Fill the screen"),
                     None,
                     theme.text,
                     false,
@@ -1770,7 +1791,7 @@ fn render_split_menu_modal(
             })
             .child(modal_menu_item(
                 "split-swap",
-                "Обменять с соседней панелью",
+                tr("Обменять с соседней панелью", "Swap with the next pane"),
                 None,
                 theme.text,
                 false,
@@ -1780,7 +1801,7 @@ fn render_split_menu_modal(
             ))
             .child(modal_menu_item(
                 "split-close",
-                "Скрыть панель",
+                tr("Скрыть панель", "Hide pane"),
                 None,
                 theme.danger,
                 false,
@@ -1792,7 +1813,7 @@ fn render_split_menu_modal(
 
     modal_shell(
         "split-menu-modal",
-        "Разделение экрана",
+        tr("Разделение экрана", "Split screen"),
         300.0,
         theme,
         on_cmd,
@@ -1935,14 +1956,14 @@ fn render_context_menu_modal(
 
     modal_shell(
         "modal-context-menu",
-        "Меню терминала",
+        tr("Меню терминала", "Terminal menu"),
         340.0,
         theme,
         on_cmd.clone(),
         list,
         vec![modal_button(
             "ctx-close",
-            "Закрыть",
+            tr("Закрыть", "Close"),
             theme.surface2,
             theme.text,
             UiCommand::CancelModal,
@@ -1970,7 +1991,7 @@ fn render_session_menu_modal(
         .when(can_split, |el| {
             el.child(modal_menu_item(
                 "session-right",
-                "Открыть справа",
+                tr("Открыть справа", "Open on the right"),
                 Some("→"),
                 theme.text,
                 false,
@@ -1984,7 +2005,7 @@ fn render_session_menu_modal(
             ))
             .child(modal_menu_item(
                 "session-below",
-                "Открыть снизу",
+                tr("Открыть снизу", "Open below"),
                 Some("↓"),
                 theme.text,
                 false,
@@ -2000,7 +2021,7 @@ fn render_session_menu_modal(
         .when(!entry.active && entry.pane_id.is_some(), |el| {
             el.child(modal_menu_item(
                 "session-swap",
-                "Поменять с активной панелью",
+                tr("Поменять с активной панелью", "Swap with the active pane"),
                 None,
                 theme.text,
                 false,
@@ -2014,7 +2035,7 @@ fn render_session_menu_modal(
             |el, pane_id| {
                 el.child(modal_menu_item(
                     "session-only",
-                    "На весь экран",
+                    tr("На весь экран", "Fill the screen"),
                     None,
                     theme.text,
                     false,
@@ -2024,7 +2045,7 @@ fn render_session_menu_modal(
                 ))
                 .child(modal_menu_item(
                     "session-hide",
-                    "Скрыть панель",
+                    tr("Скрыть панель", "Hide pane"),
                     None,
                     theme.text,
                     false,
@@ -2036,7 +2057,7 @@ fn render_session_menu_modal(
         )
         .child(modal_menu_item(
             "session-rename",
-            "Переименовать",
+            tr("Переименовать", "Rename"),
             None,
             theme.text,
             false,
@@ -2047,9 +2068,9 @@ fn render_session_menu_modal(
         .child(modal_menu_item(
             "session-close",
             if entry.running {
-                "Завершить сеанс"
+                tr("Завершить сеанс", "End session")
             } else {
-                "Закрыть сеанс"
+                tr("Закрыть сеанс", "Close session")
             },
             None,
             theme.danger,
@@ -2068,7 +2089,7 @@ fn render_session_menu_modal(
         body,
         vec![modal_button(
             "session-menu-cancel",
-            "Отмена",
+            tr("Отмена", "Cancel"),
             theme.surface2,
             theme.text,
             UiCommand::CancelModal,
@@ -2083,7 +2104,7 @@ fn render_url_list_modal(urls: &[String], theme: &ThemePalette, on_cmd: CommandS
             .py(px(12.0))
             .text_size(px(14.0))
             .text_color(theme.text2)
-            .child("Ссылок на экране и в истории нет")
+            .child(tr("Ссылок на экране и в истории нет", "There are no links on the screen or in the history"))
     } else {
         div()
             .flex()
@@ -2113,14 +2134,14 @@ fn render_url_list_modal(urls: &[String], theme: &ThemePalette, on_cmd: CommandS
 
     modal_shell(
         "modal-url-list",
-        "Ссылки в терминале",
+        tr("Ссылки в терминале", "Links in the terminal"),
         420.0,
         theme,
         on_cmd.clone(),
         body,
         vec![modal_button(
             "url-list-close",
-            "Закрыть",
+            tr("Закрыть", "Close"),
             theme.surface2,
             theme.text,
             UiCommand::CancelModal,
@@ -2147,7 +2168,7 @@ fn render_url_action_modal(url: &str, theme: &ThemePalette, on_cmd: CommandSink)
         .child(url_box)
         .child(modal_menu_item(
             "url-act-copy",
-            "Копировать",
+            tr("Копировать", "Copy"),
             None,
             theme.text,
             false,
@@ -2157,7 +2178,7 @@ fn render_url_action_modal(url: &str, theme: &ThemePalette, on_cmd: CommandSink)
         ))
         .child(modal_menu_item(
             "url-act-open",
-            "Открыть",
+            tr("Открыть", "Open"),
             None,
             theme.text,
             false,
@@ -2167,7 +2188,7 @@ fn render_url_action_modal(url: &str, theme: &ThemePalette, on_cmd: CommandSink)
         ))
         .child(modal_menu_item(
             "url-act-share",
-            "Поделиться",
+            tr("Поделиться", "Share"),
             None,
             theme.text,
             false,
@@ -2178,14 +2199,14 @@ fn render_url_action_modal(url: &str, theme: &ThemePalette, on_cmd: CommandSink)
 
     modal_shell(
         "modal-url-action",
-        "Действие со ссылкой",
+        tr("Действие со ссылкой", "Link action"),
         380.0,
         theme,
         on_cmd.clone(),
         body,
         vec![modal_button(
             "url-act-cancel",
-            "Отмена",
+            tr("Отмена", "Cancel"),
             theme.surface2,
             theme.text,
             UiCommand::CancelModal,
@@ -2206,7 +2227,7 @@ fn render_confirm_paste_modal(text: &str, theme: &ThemePalette, on_cmd: CommandS
             div()
                 .text_size(px(13.0))
                 .text_color(theme.text2)
-                .child("Текст содержит переносы строк или управляющие символы, которые могут сразу выполнить команды в терминале."),
+                .child(tr("Текст содержит переносы строк или управляющие символы, которые могут сразу выполнить команды в терминале.", "The text has line breaks or control characters that can run commands in the terminal at once.")),
         )
         .child(
             div()
@@ -2229,7 +2250,7 @@ fn render_confirm_paste_modal(text: &str, theme: &ThemePalette, on_cmd: CommandS
 
     modal_shell(
         "modal-confirm-paste",
-        "Подтвердить вставку",
+        tr("Подтвердить вставку", "Confirm paste"),
         420.0,
         theme,
         on_cmd.clone(),
@@ -2237,7 +2258,7 @@ fn render_confirm_paste_modal(text: &str, theme: &ThemePalette, on_cmd: CommandS
         vec![
             modal_button(
                 "paste-cancel",
-                "Отмена",
+                tr("Отмена", "Cancel"),
                 theme.surface2,
                 theme.text,
                 UiCommand::CancelModal,
@@ -2245,7 +2266,7 @@ fn render_confirm_paste_modal(text: &str, theme: &ThemePalette, on_cmd: CommandS
             ),
             modal_button(
                 "paste-confirm",
-                "Вставить",
+                tr("Вставить", "Paste"),
                 theme.accent,
                 theme.on_accent,
                 UiCommand::ConfirmPaste(text.to_owned()),
@@ -2265,7 +2286,7 @@ fn render_rename_session_modal(
     let display = if has_text {
         buffer.to_owned()
     } else {
-        "Нажмите, чтобы ввести имя сеанса...".to_owned()
+        tr("Нажмите, чтобы ввести имя сеанса...", "Tap to enter a session name...").to_owned()
     };
 
     let cmd_kb = on_cmd.clone();
@@ -2323,7 +2344,7 @@ fn render_rename_session_modal(
                 ))
                 .child(action_chip(
                     "rename-clear",
-                    "Очистить",
+                    tr("Очистить", "Clear"),
                     theme.surface2,
                     theme.text2,
                     UiCommand::ClearTextInput,
@@ -2333,7 +2354,7 @@ fn render_rename_session_modal(
 
     modal_shell(
         "modal-rename-session",
-        "Переименовать сеанс",
+        tr("Переименовать сеанс", "Rename session"),
         380.0,
         theme,
         on_cmd.clone(),
@@ -2341,7 +2362,7 @@ fn render_rename_session_modal(
         vec![
             modal_button(
                 "rename-cancel",
-                "Отмена",
+                tr("Отмена", "Cancel"),
                 theme.surface2,
                 theme.text,
                 UiCommand::CancelModal,
@@ -2349,7 +2370,7 @@ fn render_rename_session_modal(
             ),
             modal_button(
                 "rename-save",
-                "Сохранить",
+                tr("Сохранить", "Save"),
                 theme.accent,
                 theme.on_accent,
                 UiCommand::ConfirmRenameSession(session_index),
@@ -2379,7 +2400,7 @@ fn render_style_modal(
             div()
                 .text_size(px(14.0))
                 .text_color(theme.text)
-                .child("Размер шрифта"),
+                .child(tr("Размер шрифта", "Font size")),
         )
         .child(
             div()
@@ -2416,11 +2437,11 @@ fn render_style_modal(
 
     let theme_row = modal_menu_item(
         "style-theme-toggle",
-        "Тема оформления",
+        tr("Тема оформления", "Theme"),
         Some(if props.dark_theme {
-            "Тёмная"
+            tr("Тёмная", "Dark")
         } else {
-            "Светлая"
+            tr("Светлая", "Light")
         }),
         theme.text,
         false,
@@ -2431,7 +2452,7 @@ fn render_style_modal(
 
     let reload_btn = modal_menu_item(
         "style-reload-cfg",
-        "Перечитать termux.properties / colors.properties",
+        tr("Перечитать termux.properties / colors.properties", "Reload termux.properties / colors.properties"),
         None,
         theme.accent,
         false,
@@ -2450,14 +2471,14 @@ fn render_style_modal(
 
     modal_shell(
         "modal-style",
-        "Оформление (Style)",
+        tr("Оформление (Style)", "Appearance (Style)"),
         400.0,
         theme,
         on_cmd.clone(),
         body,
         vec![modal_button(
             "style-close",
-            "Закрыть",
+            tr("Закрыть", "Close"),
             theme.surface2,
             theme.text,
             UiCommand::CancelModal,
@@ -2469,37 +2490,37 @@ fn render_style_modal(
 fn render_help_modal(theme: &ThemePalette, on_cmd: CommandSink) -> AnyElement {
     let lines = [
         (
-            "Тап по терминалу",
-            "Открывает ссылку под пальцем или вызывает клавиатуру.",
+            tr("Тап по терминалу", "Tap the terminal"),
+            tr("Открывает ссылку под пальцем или вызывает клавиатуру.", "Opens the link under your finger or shows the keyboard."),
         ),
         (
-            "Долгое нажатие",
-            "Включает выделение текста и панель копирования.",
+            tr("Долгое нажатие", "Long press"),
+            tr("Включает выделение текста и панель копирования.", "Starts text selection and shows the copy panel."),
         ),
         (
-            "Колесо макросов",
-            "Дважды коснитесь терминала и удерживайте третье касание. Ведите к макросу и отпустите. В центре — отмена.",
+            tr("Колесо макросов", "Macro wheel"),
+            tr("Дважды коснитесь терминала и удерживайте третье касание. Ведите к макросу и отпустите. В центре — отмена.", "Tap the terminal twice and hold the third touch. Move to a macro and release. The centre cancels."),
         ),
         (
-            "Щипок двумя пальцами",
-            "Плавно меняет размер шрифта терминала.",
+            tr("Щипок двумя пальцами", "Two-finger pinch"),
+            tr("Плавно меняет размер шрифта терминала.", "Smoothly changes the terminal font size."),
         ),
-        ("Прокрутка свайпом", "Листает историю терминала с инерцией."),
+        (tr("Прокрутка свайпом", "Swipe to scroll"), tr("Листает историю терминала с инерцией.", "Scrolls the terminal history with inertia.")),
         (
-            "Ручка слева (18×96dp)",
-            "Открывает шторку сеансов и настроек.",
-        ),
-        (
-            "Долгое нажатие на сеанс",
-            "Меню переименования и закрытия сеанса.",
+            tr("Ручка слева (18×96dp)", "Handle on the left (18×96dp)"),
+            tr("Открывает шторку сеансов и настроек.", "Opens the drawer with sessions and settings."),
         ),
         (
-            "Свайп вверх по extra-key",
-            "Вводит альтернативный popup-символ (например «|» на «-»).",
+            tr("Долгое нажатие на сеанс", "Long press on a session"),
+            tr("Меню переименования и закрытия сеанса.", "Menu for renaming and closing the session."),
+        ),
+        (
+            tr("Свайп вверх по extra-key", "Swipe up on an extra key"),
+            tr("Вводит альтернативный popup-символ (например «|» на «-»).", "Types the alternative popup character (for example “|” on “-”)."),
         ),
         (
             "Toolbar nav",
-            "Переключает страницы тулбара: Макросы / Клавиши / Ввод текста.",
+            tr("Переключает страницы тулбара: Макросы / Клавиши / Ввод текста.", "Switches toolbar pages: Macros / Keys / Text input."),
         ),
     ];
 
@@ -2533,14 +2554,14 @@ fn render_help_modal(theme: &ThemePalette, on_cmd: CommandSink) -> AnyElement {
 
     modal_shell(
         "modal-help",
-        "Справка god-termux",
+        tr("Справка god-termux", "god-termux help"),
         420.0,
         theme,
         on_cmd.clone(),
         body,
         vec![modal_button(
             "help-close",
-            "Понятно",
+            tr("Понятно", "Got it"),
             theme.accent,
             theme.on_accent,
             UiCommand::CancelModal,

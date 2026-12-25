@@ -1,4 +1,5 @@
 //! Показ окна программы во вкладке и всё, что нужно для управления им.
+use crate::i18n::tr;
 use super::{
     controls::WindowCommand,
     hand::{Hand, LONG_PRESS},
@@ -128,22 +129,22 @@ pub fn window_bar(pane: &Pane, open: Open, theme: &ThemePalette, on_cmd: &Comman
             d.child(
                 row()
                     .h(px(BUTTON))
-                    .child(button("Лупа", Control::Lens, settings.lens, WindowCommand::Lens))
-                    .child(button("Размер", Control::Scale, false, WindowCommand::ScaleBar))
-                    .child(button("Макросы", Control::Macro, false, WindowCommand::Macros))
-                    .child(button("Экран", Control::Fullscreen, open.full, WindowCommand::Fullscreen))
-                    .child(button("Окно", Control::Window, false, WindowCommand::Menu))
-                    .child(button("Скрыть", Control::Hide, false, WindowCommand::Bar)),
+                    .child(button(tr("Лупа", "Lens"), Control::Lens, settings.lens, WindowCommand::Lens))
+                    .child(button(tr("Размер", "Size"), Control::Scale, false, WindowCommand::ScaleBar))
+                    .child(button(tr("Макросы", "Macros"), Control::Macro, false, WindowCommand::Macros))
+                    .child(button(tr("Экран", "Screen"), Control::Fullscreen, open.full, WindowCommand::Fullscreen))
+                    .child(button(tr("Окно", "Window"), Control::Window, false, WindowCommand::Menu))
+                    .child(button(tr("Скрыть", "Hide"), Control::Hide, false, WindowCommand::Bar)),
             )
         })
         .child(
             row()
                 .h(px(BUTTON))
-                .child(button("Ввод", Control::Keyboard, open.keyboard, WindowCommand::Keyboard))
-                .child(button("Клавиши", Control::Keys, keys, WindowCommand::Keys))
-                .child(button("Мышь", Control::Mouse, settings.touchpad, WindowCommand::Touchpad))
-                .child(button("Терминал", Control::Terminal, false, WindowCommand::Terminal))
-                .child(button("Ещё", Control::Menu, open.panel == Panel::More || settings.lens, WindowCommand::More)),
+                .child(button(tr("Ввод", "Type"), Control::Keyboard, open.keyboard, WindowCommand::Keyboard))
+                .child(button(tr("Клавиши", "Keys"), Control::Keys, keys, WindowCommand::Keys))
+                .child(button(tr("Мышь", "Mouse"), Control::Mouse, settings.touchpad, WindowCommand::Touchpad))
+                .child(button(tr("Терминал", "Terminal"), Control::Terminal, false, WindowCommand::Terminal))
+                .child(button(tr("Ещё", "More"), Control::Menu, open.panel == Panel::More || settings.lens, WindowCommand::More)),
         )
 }
 
@@ -182,7 +183,7 @@ fn scale_buttons(theme: &ThemePalette, on_cmd: &CommandSink) -> impl IntoElement
         .child(key("−".into(), WindowCommand::Scale(-1)))
         .child(key(format!("{:.0}%", super::percent()), WindowCommand::ResetScale))
         .child(key("+".into(), WindowCommand::Scale(1)))
-        .child(key("Готово".into(), WindowCommand::ScaleBar))
+        .child(key(tr("Готово", "Done").into(), WindowCommand::ScaleBar))
 }
 
 /// ЛКМ, СКМ, ПКМ и прокрутка под курсором тачпада.
@@ -192,9 +193,9 @@ fn mouse_buttons(hand: &Arc<Mutex<Hand>>, theme: &ThemePalette) -> impl IntoElem
         key(label, theme).on_click(move |_, window, _| act(&hand, window, press))
     };
     row()
-        .child(key("ЛКМ", |h| h.click(Button::Left, (0., 0.))))
-        .child(key("СКМ", |h| h.click(Button::Middle, (0., 0.))))
-        .child(key("ПКМ", |h| h.click(Button::Right, (0., 0.))))
+        .child(key(tr("ЛКМ", "LMB"), |h| h.click(Button::Left, (0., 0.))))
+        .child(key(tr("СКМ", "MMB"), |h| h.click(Button::Middle, (0., 0.))))
+        .child(key(tr("ПКМ", "RMB"), |h| h.click(Button::Right, (0., 0.))))
         .child(key("▲", |h| h.wheel((0., 0.), (0., -60.), AxisSource::Wheel)))
         .child(key("▼", |h| h.wheel((0., 0.), (0., 60.), AxisSource::Wheel)))
 }

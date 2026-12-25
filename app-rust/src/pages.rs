@@ -2,6 +2,7 @@
 //! (`modsmgr.ModsScreen`, `adbfind.AdbScreen`, `glibcrt.GlibcScreen` форка).
 //! Данные собираются в фоновых потоках, рисуется снимок `PageData`.
 
+use crate::i18n::{tr, Lang};
 use std::{
     collections::HashSet,
     fs,
@@ -82,6 +83,7 @@ pub struct SettingsInfo {
     /// Узнаются при открытии страницы, а не в каждом кадре.
     pub storage: bool,
     pub background: bool,
+    pub language: Lang,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -97,6 +99,7 @@ pub struct PageData {
     pub mods: Vec<ModItem>,
     pub changed: HashSet<String>,
     pub shim_off: bool,
+    pub no_adb: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -106,6 +109,8 @@ pub enum PageCmd {
     Close,
     Refresh,
     FocusField,
+    ClearField,
+    Language(Lang),
     ToggleMod { name: String, builtin: bool, on: bool },
     OpenMod(PageKind),
     CopyModsPath,
@@ -118,6 +123,7 @@ pub enum PageCmd {
     AdbTest,
     AdbOpenTerminal,
     AdbDevSettings,
+    AdbInstall,
     GlibcToggleShim,
     TermuxShell,
     /// Новый сеанс с командой, которую вызвала страница пользователя.
@@ -154,13 +160,17 @@ fn home_file(rel: &str) -> PathBuf {
     Path::new(paths().home.as_str()).join(rel)
 }
 
-const BUILTINS: &[(&str, &str, &str, &str, bool, Option<PageKind>, Option<&str>)] = &[
-    ("modsmgr", "М", "Моды", "Список модов, включение и выключение, папка с модами", false, Some(PageKind::Mods), None),
-    ("adbfind", "A", "Привилегированный шелл", "Встроенный ADB вместо Shizuku (команда gsh)", true, Some(PageKind::Adb), None),
-    ("glibcrt", "G", "Совместимость Linux", "Запуск Linux-программ с glibc Arch, пути FHS", true, Some(PageKind::Glibc), None),
-    ("gldemo", "GL", "GL demo", "Окно с EGL-контекстом на GPU", true, None, Some("В версии на GPUI пока нет")),
-    ("wlcomp", "W", "Wayland-композитор", "Окна программ Linux открываются вкладками рядом с терминалом", true, None, Some("Включён всегда: запустите программу в терминале")),
-];
+type Builtin = (&'static str, &'static str, &'static str, &'static str, bool, Option<PageKind>, Option<&'static str>);
+
+fn builtins() -> [Builtin; 5] {
+    [
+    ("modsmgr", tr("М", "M"), tr("Моды", "Mods"), tr("Список модов, включение и выключение, папка с модами", "List of mods, turning them on and off, the mods folder"), false, Some(PageKind::Mods), None),
+    ("adbfind", "A", tr("Привилегированный шелл", "Privileged shell"), tr("Встроенный ADB вместо Shizuku (команда gsh)", "Built-in ADB instead of Shizuku (gsh command)"), true, Some(PageKind::Adb), None),
+    ("glibcrt", "G", tr("Совместимость Linux", "Linux compatibility"), tr("Запуск Linux-программ с glibc Arch, пути FHS", "Running Linux programs with Arch glibc, FHS paths"), true, Some(PageKind::Glibc), None),
+    ("gldemo", "GL", "GL demo", tr("Окно с EGL-контекстом на GPU", "A window with an EGL context on the GPU"), true, None, Some(tr("В версии на GPUI пока нет", "Not in the GPUI version yet"))),
+    ("wlcomp", "W", tr("Wayland-композитор", "Wayland compositor"), tr("Окна программ Linux открываются вкладками рядом с терминалом", "Linux program windows open as tabs next to the terminal"), true, None, Some(tr("Включён всегда: запустите программу в терминале", "Always on: start a program in the terminal"))),
+    ]
+}
 
 /// Имена выключенных встроенных модов из `~/.termux/builtin-mods.disabled`.
 pub fn disabled_builtins(text: &str) -> HashSet<String> {
@@ -191,17 +201,17 @@ fn load_mods() -> Vec<ModItem> {
     let off = disabled_builtins(&fs::read_to_string(home_file(".termux/builtin-mods.disabled")).unwrap_or_default());
     let log = loaded_from_log(&fs::read_to_string(termux_file("tmp/god-mods.log")).unwrap_or_default());
     let mut out = Vec::new();
-    for (name, icon, title, desc, toggleable, open, note) in BUILTINS {
+    for (name, icon, title, desc, toggleable, open, note) in builtins() {
         out.push(ModItem {
             name: name.to_string(),
             title: title.to_string(),
             desc: desc.to_string(),
             icon: icon.to_string(),
             builtin: true,
-            toggleable: *toggleable,
-            enabled: !off.contains(*name),
+            toggleable,
+            enabled: !off.contains(name),
             loaded: log.contains(&format!("builtin:{name}")),
-            openable: *open,
+            openable: open,
             note: note.map(str::to_string),
         });
     }
@@ -211,7 +221,7 @@ fn load_mods() -> Vec<ModItem> {
     dirs.sort();
     for d in dirs {
         let name = d.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
-        if !d.is_dir() || name.starts_with('.') || BUILTINS.iter().any(|b| b.0 == name) {
+        if !d.is_dir() || name.starts_with('.') || builtins().iter().any(|b| b.0 == name) {
             continue;
         }
         let (mut title, mut desc, mut icon) = (name.clone(), String::new(), name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default());
@@ -299,6 +309,25 @@ fn row(key: &str, value: impl Into<String>, tone: Tone) -> StatusRow {
 
 #[cfg(test)]
 #[test]
+fn settings_are_found_in_both_languages() {
+    let find = |q: &str| ENTRIES.iter().filter(|e| e.matches(q)).map(|e| e.id).collect::<Vec<_>>();
+    assert_eq!(find("  ").len(), ENTRIES.len());
+    assert_eq!(find("шрифт"), find("Font"));
+    assert_eq!(find("РАЗМЕР шрифта"), ["st-font", "st-style"]);
+    assert_eq!(find("темная тема"), ["st-dark"]);
+    assert_eq!(find("dark"), ["st-dark"]);
+    assert_eq!(find("язык"), ["st-lang"]);
+    assert_eq!(find("lang"), ["st-lang"]);
+    assert_eq!(find("отладка"), ["st-adb"]);
+    assert_eq!(find("debugging"), ["st-adb"]);
+    assert!(find("нетакогослова").is_empty());
+    // Поиск проверяет и номера: у каждой строки он свой.
+    let ids: HashSet<_> = ENTRIES.iter().map(|e| e.id).collect();
+    assert_eq!(ids.len(), ENTRIES.len());
+}
+
+#[cfg(test)]
+#[test]
 fn arch_glibc_requires_a_complete_pair() {
     let root = std::env::temp_dir().join(crate::macros::new_id());
     let lib = root.join("usr/lib");
@@ -314,12 +343,22 @@ fn arch_glibc_ready(root: &Path) -> bool {
     root.join("usr/lib/ld-linux-aarch64.so.1").is_file() && root.join("usr/lib/libc.so.6").is_file()
 }
 
+/// Arch и шим glibc пока есть только для 64-битного ARM. На остальных процессорах работает Termux.
+const ARCH_READY: bool = cfg!(target_arch = "aarch64");
+
+fn arch_missing() -> Vec<StatusRow> {
+    vec![row("Arch Linux", tr("Для этого процессора пока недоступен. Работают сессии Termux.", "Not available for this CPU yet. Termux sessions work."), Tone::Warn)]
+}
+
 /// Включена ли видеокарта для Arch. `None` — не Mali, драйвера для неё нет.
 fn arch_gpu() -> Option<bool> {
     Path::new("/dev/mali0").exists().then(|| termux_file("var/lib/garch/gpu/on").is_file())
 }
 
 fn arch_status() -> Vec<StatusRow> {
+    if !ARCH_READY {
+        return arch_missing();
+    }
     let root = termux_file("arch");
     let glibc = arch_glibc_ready(&root);
     let ready = root.join(".garch-ready").is_file() && root.join("usr/bin/bash").is_file() && glibc;
@@ -329,14 +368,14 @@ fn arch_status() -> Vec<StatusRow> {
         entries.flatten().filter(|entry| entry.file_type().is_ok_and(|t| t.is_dir())).count()
     }).unwrap_or(0);
     let gpu = arch_gpu().map(|on| {
-        row("Видеокарта", if on { "Включена" } else { "Выключена, рисует процессор" }, if on { Tone::Ok } else { Tone::Warn })
+        row(tr("Видеокарта", "GPU"), if on { tr("Включена", "On") } else { tr("Выключена, рисует процессор", "Off, the CPU does the drawing") }, if on { Tone::Ok } else { Tone::Warn })
     });
     let mut rows = vec![
-        row("Arch Linux ARM", if ready { format!("Установлено пакетов: {count}") }
-            else { "Требуется установка".into() }, if ready { Tone::Ok } else { Tone::Warn }),
-        row("glibc Arch", if glibc { "Установлена" } else { "Требуется установка" },
+        row("Arch Linux ARM", if ready { trf!("Установлено пакетов: {count}", "Packages installed: {count}") }
+            else { tr("Требуется установка", "Needs to be installed").into() }, if ready { Tone::Ok } else { Tone::Warn }),
+        row("glibc Arch", if glibc { tr("Установлена", "Installed") } else { tr("Требуется установка", "Needs to be installed") },
             if glibc { Tone::Ok } else { Tone::Warn }),
-        row("Зависимости pacman", if deps { "Готовы" } else { "Устанавливаются через pkg" },
+        row(tr("Зависимости pacman", "pacman dependencies"), if deps { tr("Готовы", "Ready") } else { tr("Устанавливаются через pkg", "Installed through pkg") },
             if deps { Tone::Ok } else { Tone::Warn }),
     ];
     rows.extend(gpu);
@@ -344,22 +383,25 @@ fn arch_status() -> Vec<StatusRow> {
 }
 
 fn glibc_status() -> (Vec<StatusRow>, bool) {
+    if !ARCH_READY {
+        return (arch_missing(), false);
+    }
     let shim_dir = termux_file("libexec/god-fhs");
     let sums = shim_dir.join("SHA256SUMS");
     let shim = if !sums.exists() {
-        row("Шим (запуск и пути)", "не установлен", Tone::Err)
+        row(tr("Шим (запуск и пути)", "Shim (launching and paths)"), tr("не установлен", "not installed"), Tone::Err)
     } else {
         let n = fs::read_to_string(&sums).map(|t| t.lines().filter(|l| !l.trim().is_empty()).count()).unwrap_or(0);
         let mut c = termux_command(&["sha256sum".into(), "-c".into(), "--quiet".into(), "SHA256SUMS".into()]);
         c.current_dir(&shim_dir).stdin(Stdio::null());
         match c.output() {
-            Ok(o) if o.status.success() && n > 0 => row("Шим (запуск и пути)", format!("установлен, хэши совпадают ({n} файла)"), Tone::Ok),
+            Ok(o) if o.status.success() && n > 0 => row(tr("Шим (запуск и пути)", "Shim (launching and paths)"), trf!("установлен, хэши совпадают ({n} файла)", "installed, hashes match (files: {n})"), Tone::Ok),
             Ok(o) => row(
-                "Шим (запуск и пути)",
-                format!("хэши не совпали: {}", String::from_utf8_lossy(&o.stdout).lines().next().unwrap_or("?")),
+                tr("Шим (запуск и пути)", "Shim (launching and paths)"),
+                trf!("хэши не совпали: {}", "hashes do not match: {}", String::from_utf8_lossy(&o.stdout).lines().next().unwrap_or("?")),
                 Tone::Err,
             ),
-            Err(e) => row("Шим (запуск и пути)", format!("не проверен: {e}"), Tone::Warn),
+            Err(e) => row(tr("Шим (запуск и пути)", "Shim (launching and paths)"), trf!("не проверен: {e}", "not checked: {e}"), Tone::Warn),
         }
     };
     let off = home_file(".termux/fhs.off").exists();
@@ -368,13 +410,13 @@ fn glibc_status() -> (Vec<StatusRow>, bool) {
     let rows = vec![
         row(
             "glibc Arch",
-            if glibc { "$PREFIX/arch/usr/lib" } else { "Установите Arch Linux ARM" },
+            if glibc { "$PREFIX/arch/usr/lib" } else { tr("Установите Arch Linux ARM", "Install Arch Linux ARM") },
             if glibc { Tone::Ok } else { Tone::Err },
         ),
         shim,
         row(
-            "Автоподключение",
-            if !profile { "нет profile.d-скрипта" } else if off { "выключено" } else { "включено для новых сессий" },
+            tr("Автоподключение", "Loaded automatically"),
+            if !profile { tr("нет profile.d-скрипта", "no profile.d script") } else if off { tr("выключено", "off") } else { tr("включено для новых сессий", "on for new sessions") },
             if !profile { Tone::Err } else if off { Tone::Warn } else { Tone::Ok },
         ),
     ];
@@ -388,26 +430,26 @@ fn adb_status() -> Vec<StatusRow> {
         Some(ep) => {
             let _ = run_capture(&["adb", "connect", ep]);
             if run_capture(&["adb", "-s", ep, "get-state"]) == "device" {
-                ("Подключено (shell, uid 2000)".to_string(), Tone::Ok)
+                (tr("Подключено (shell, uid 2000)", "Connected (shell, uid 2000)").to_string(), Tone::Ok)
             } else {
-                ("Не подключено — нужно сопряжение".to_string(), Tone::Warn)
+                (tr("Не подключено — нужно сопряжение", "Not connected, pairing is needed").to_string(), Tone::Warn)
             }
         }
         None => ("—".to_string(), Tone::Sub),
     };
     vec![
         row(
-            "Точка подключения",
-            ep.clone().unwrap_or_else(|| "не найдена — включите «Беспроводная отладка»".to_string()),
+            tr("Точка подключения", "Connection address"),
+            ep.clone().unwrap_or_else(|| tr("не найдена — включите «Беспроводная отладка»", "not found, turn on “Wireless debugging”").to_string()),
             if ep.is_some() { Tone::Ok } else { Tone::Err },
         ),
         row(
-            "Окно сопряжения",
-            pair.as_ref().map(|p| format!("открыто ({p})")).unwrap_or_else(|| "закрыто".to_string()),
+            tr("Окно сопряжения", "Pairing window"),
+            pair.as_ref().map(|p| trf!("открыто ({p})", "open ({p})")).unwrap_or_else(|| tr("закрыто", "closed").to_string()),
             if pair.is_some() { Tone::Ok } else { Tone::Sub },
         ),
         row("ADB", state, tone),
-        row("Команда в терминале", "dsu  (dsu --tab - в новой вкладке)", Tone::Sub),
+        row(tr("Команда в терминале", "Terminal command"), tr("dsu  (dsu --tab - в новой вкладке)", "dsu  (dsu --tab opens a new tab)"), Tone::Sub),
     ]
 }
 
@@ -427,13 +469,14 @@ pub fn open(core: &Shared, kind: PageKind) {
                 .unwrap_or_else(|| paths().prefix().rsplit('/').next().unwrap_or("usr").into());
             c.pages.output = crate::bootstrap::prefix::notice().unwrap_or_default().into();
             if !paths().prefix().ends_with(&format!("/{}", c.pages.field)) && c.pages.output.is_empty() {
-                c.pages.output = format!("После перезапуска — files/{}", c.pages.field);
+                c.pages.output = trf!("После перезапуска — files/{}", "After a restart: files/{}", c.pages.field);
             }
         }
         c.pages.field_focused = false;
         c.pages.status.clear();
         c.repaint();
     }
+    crate::wifi_adb::watch(kind == PageKind::Adb);
     refresh(core);
 }
 
@@ -443,11 +486,15 @@ pub fn close(core: &Shared) {
         let parent = c.pages.parent.take();
         c.pages.kind = None;
         c.pages.field_focused = false;
+        // Вывод команд доходит до 64 КБ, после закрытия он не нужен.
+        c.pages.output = String::new();
+        c.pages.status = Vec::new();
         c.repaint();
         parent
     };
-    if let Some(p) = parent {
-        open(core, p);
+    match parent {
+        Some(p) => open(core, p),
+        None => crate::wifi_adb::watch(false),
     }
 }
 
@@ -482,7 +529,9 @@ pub fn refresh(core: &Shared) {
             }
             PageKind::Adb => {
                 let rows = adb_status();
-                lock(&core).pages.status = rows;
+                let mut c = lock(&core);
+                c.pages.status = rows;
+                c.pages.no_adb = !termux_file("bin/adb").exists();
             }
         }
         lock(&core).repaint();
@@ -509,7 +558,7 @@ pub fn run_command(core: &Shared, title: String, argv: Vec<String>) {
     {
         let mut c = lock(core);
         if c.pages.running {
-            c.pages.output = "Подождите: предыдущая команда ещё выполняется".to_string();
+            c.pages.output = tr("Подождите: предыдущая команда ещё выполняется", "Please wait: the previous command is still running").to_string();
             c.repaint();
             return;
         }
@@ -550,11 +599,11 @@ pub fn run_command(core: &Shared, title: String, argv: Vec<String>) {
                 child.wait().ok().and_then(|s| s.code())
             }
             Err(e) => {
-                append_output(&core, &format!("Ошибка: {e}"));
+                append_output(&core, &trf!("Ошибка: {e}", "Error: {e}"));
                 None
             }
         };
-        append_output(&core, &format!("— завершено, код {}", code.map(|c| c.to_string()).unwrap_or_else(|| "?".into())));
+        append_output(&core, &trf!("— завершено, код {}", "— finished, code {}", code.map(|c| c.to_string()).unwrap_or_else(|| "?".into())));
         lock(&core).pages.running = false;
         refresh(&core);
     });
@@ -582,6 +631,11 @@ pub fn handle(core: &Shared, cmd: PageCmd) -> PageEffect {
     let field = lock(core).pages.field.trim().to_string();
     match cmd {
         PageCmd::Ui(_) => {}
+        PageCmd::ClearField => lock(core).pages.field.clear(),
+        PageCmd::Language(lang) => {
+            crate::i18n::set(lang);
+            lock(core).ui.language = lang;
+        }
         PageCmd::Close => close(core),
         PageCmd::Refresh => refresh(core),
         PageCmd::FocusField => {
@@ -594,7 +648,7 @@ pub fn handle(core: &Shared, cmd: PageCmd) -> PageEffect {
                 Ok(()) => {
                     c.pages.changed.insert(format!("{}{name}", if builtin { "builtin:" } else { "" }));
                 }
-                Err(e) => c.pages.output = format!("Не удалось: {e}"),
+                Err(e) => c.pages.output = trf!("Не удалось: {e}", "Failed: {e}"),
             }
             drop(c);
             refresh(core);
@@ -613,11 +667,11 @@ pub fn handle(core: &Shared, cmd: PageCmd) -> PageEffect {
         }
         PageCmd::CopyModsPath => {
             crate::android::set_clipboard(&format!("{}/mods", paths().config));
-            lock(core).pages.output = format!("Путь скопирован: {}/mods", paths().config);
+            lock(core).pages.output = trf!("Путь скопирован: {}/mods", "Path copied: {}/mods", paths().config);
         }
         PageCmd::AdbPair => {
             if field.len() != 6 || !field.chars().all(|c| c.is_ascii_digit()) {
-                lock(core).pages.output = "Введите 6-значный код".to_string();
+                lock(core).pages.output = tr("Введите 6-значный код", "Enter the 6-digit code").to_string();
             } else {
                 run_command(core, "dsu pair ******".to_string(), vec!["dsu".into(), "pair".into(), field]);
             }
@@ -625,7 +679,7 @@ pub fn handle(core: &Shared, cmd: PageCmd) -> PageEffect {
         PageCmd::AdbConnect => {
             let ep = fs::read_to_string(termux_file("tmp/adb-connect-port")).unwrap_or_default().trim().to_string();
             if ep.is_empty() {
-                lock(core).pages.output = "Точка подключения не найдена: включите «Беспроводная отладка»".to_string();
+                lock(core).pages.output = tr("Точка подключения не найдена: включите «Беспроводная отладка»", "Connection address not found: turn on “Wireless debugging”").to_string();
             } else {
                 run_command(core, format!("adb connect {ep}"), vec!["adb".into(), "connect".into(), ep]);
             }
@@ -633,11 +687,13 @@ pub fn handle(core: &Shared, cmd: PageCmd) -> PageEffect {
         PageCmd::AdbTest => run_command(core, "dsu -c id".to_string(), vec!["dsu".into(), "-c".into(), "id".into()]),
         PageCmd::AdbOpenTerminal => {
             if !termux_file("bin/dsu").exists() {
-                lock(core).pages.output = "Команда dsu не найдена в $PREFIX/bin".to_string();
+                lock(core).pages.output = tr("Команда dsu не найдена в $PREFIX/bin", "The dsu command was not found in $PREFIX/bin").to_string();
             } else {
                 return PageEffect::NewSession(crate::pty::SessionKind::Termux, Some("dsu".into()));
             }
         }
+        // Новому adb нужна libc++ свежее той, что в комплекте.
+        PageCmd::AdbInstall => return PageEffect::NewSession(crate::pty::SessionKind::Termux, Some("pkg install libc++ android-tools".into())),
         PageCmd::AdbDevSettings => return PageEffect::OpenDevSettings,
         PageCmd::RequestStorage => return PageEffect::RequestStorage,
         PageCmd::RequestBackground => return PageEffect::RequestBackground,
@@ -645,11 +701,11 @@ pub fn handle(core: &Shared, cmd: PageCmd) -> PageEffect {
             let f = home_file(".termux/fhs.off");
             let msg = if f.exists() {
                 let _ = fs::remove_file(&f);
-                "Шим включён: действует в новых сессиях"
+                tr("Шим включён: действует в новых сессиях", "Shim is on: applies to new sessions")
             } else {
                 let _ = fs::create_dir_all(f.parent().unwrap());
                 let _ = fs::write(&f, b"");
-                "Шим выключен: действует в новых сессиях"
+                tr("Шим выключен: действует в новых сессиях", "Shim is off: applies to new sessions")
             };
             lock(core).pages.output = msg.to_string();
             refresh(core);
@@ -665,7 +721,7 @@ pub fn handle(core: &Shared, cmd: PageCmd) -> PageEffect {
         PageCmd::ArchList => run_command(core, "garch list".into(), vec!["garch".into(), "list".into()]),
         PageCmd::ArchSearch | PageCmd::ArchInstall | PageCmd::ArchRemove => {
             if !valid_arch_package(&field) {
-                lock(core).pages.output = "Введите корректное имя пакета Arch".into();
+                lock(core).pages.output = tr("Введите корректное имя пакета Arch", "Enter a valid Arch package name").into();
             } else if matches!(cmd, PageCmd::ArchSearch) {
                 run_command(core, format!("garch search {field}"), vec!["garch".into(), "search".into(), field]);
             } else {
@@ -916,13 +972,13 @@ fn mod_card(p: &Pal, m: &ModItem, changed: &HashSet<String>, on: PageSink) -> gp
     let (status, color) = if let Some(n) = m.note.as_ref().filter(|n| !n.is_empty()) {
         (n.clone(), p.accent)
     } else if !m.enabled {
-        if changed.contains(&key) { ("Выключится после перезапуска Termux".to_string(), p.warn) } else { ("Выключен".to_string(), p.sub) }
+        if changed.contains(&key) { (tr("Выключится после перезапуска Termux", "Turns off after Termux restarts").to_string(), p.warn) } else { (tr("Выключен", "Off").to_string(), p.sub) }
     } else if m.loaded {
-        ("Работает".to_string(), p.ok)
+        (tr("Работает", "Running").to_string(), p.ok)
     } else if changed.contains(&key) {
-        ("Включится после перезапуска Termux".to_string(), p.warn)
+        (tr("Включится после перезапуска Termux", "Turns on after Termux restarts").to_string(), p.warn)
     } else {
-        ("Ждёт перезапуска Termux".to_string(), p.warn)
+        (tr("Ждёт перезапуска Termux", "Waiting for a Termux restart").to_string(), p.warn)
     };
     let mut top = div()
         .flex()
@@ -964,9 +1020,202 @@ fn mod_card(p: &Pal, m: &ModItem, changed: &HashSet<String>, on: PageSink) -> gp
     }
     let mut c = card(p).child(top);
     if let (Some(kind), true) = (m.openable, m.enabled) {
-        c = c.child(button(format!("mod-open-{key}"), "Открыть", true, p, PageCmd::OpenMod(kind), on));
+        c = c.child(button(format!("mod-open-{key}"), tr("Открыть", "Open"), true, p, PageCmd::OpenMod(kind), on));
     }
     c
+}
+
+/// Русский и английский текст. Поиск смотрит оба, какой бы язык ни был выбран.
+type Both = (&'static str, &'static str);
+
+struct Entry {
+    id: &'static str,
+    section: Both,
+    title: Both,
+    sub: Both,
+    /// Чего нет в подписи, но по чему строку будут искать.
+    words: &'static str,
+}
+
+const fn entry(id: &'static str, section: Both, title: Both, sub: Both, words: &'static str) -> Entry {
+    Entry { id, section, title, sub, words }
+}
+
+const POWER: Both = ("ЭКРАН И ПИТАНИЕ", "SCREEN AND POWER");
+const ACCESS: Both = ("ДОСТУП", "ACCESS");
+const LOOK: Both = ("ВНЕШНИЙ ВИД", "APPEARANCE");
+const TOOLS: Both = ("МОДЫ И ИНСТРУМЕНТЫ", "MODS AND TOOLS");
+const GPU: Both = ("ВИДЕОКАРТА", "GPU");
+const DIAGNOSTICS: Both = ("ДИАГНОСТИКА", "DIAGNOSTICS");
+const OTHER: Both = ("ПРОЧЕЕ", "OTHER");
+
+const ENTRIES: &[Entry] = &[
+    entry("st-wake", POWER, ("Не усыплять процессор", "Keep the processor awake"),
+        ("Wake lock: программы работают и при погашенном экране", "Wake lock: programs keep running while the screen is off"), "батарея сон battery sleep"),
+    entry("st-keep", POWER, ("Не гасить экран", "Keep the screen on"), ("Пока приложение открыто", "While the app is open"), "подсветка сон display sleep"),
+    entry("st-storage", ACCESS, ("Память телефона", "Phone storage"),
+        ("Нет доступа. Нажмите, чтобы разрешить", "No access. Tap to allow"), "файлы папки разрешение хранилище files folders permission sdcard"),
+    entry("st-background", ACCESS, ("Работа в фоне", "Background work"),
+        ("Android может закрывать сеансы. Нажмите, чтобы разрешить", "Android may close sessions. Tap to allow"), "батарея разрешение battery permission"),
+    entry("st-lang", LOOK, ("Язык", "Language"), ("Язык интерфейса", "Interface language"), "русский английский локализация перевод russian english locale translation"),
+    entry("st-dark", LOOK, ("Тёмная тема", "Dark theme"), ("Оформление шторки, меню и страниц", "Style of the drawer, menus and pages"), "светлая ночная цвет light night color colour"),
+    entry("st-nav", LOOK, ("Панель навигации тулбара", "Toolbar navigation"), ("Стрелки переключения страниц тулбара", "Arrows that switch toolbar pages"), "кнопки клавиши buttons keys"),
+    entry("st-pane-titles", LOOK, ("Заголовки сплит-панелей", "Split pane titles"),
+        ("Названия сеансов в мини-шапке панелей", "Session names in the small pane headers"), "разделение экрана окна window"),
+    entry("st-font", LOOK, ("Размер шрифта", "Font size"), ("", ""), "текст буквы крупнее мельче text zoom"),
+    entry("st-style", LOOK, ("Шрифт и тема (Style)", "Font and theme (Style)"), ("Размер шрифта и цветовая схема", "Font size and colour scheme"), "цвета оформление color"),
+    entry("st-prefix", TOOLS, ("Путь окружения", "Environment path"), ("", ""), "prefix папка usr folder"),
+    entry("st-rakit", TOOLS, ("Своя страница", "Custom page"),
+        ("Экран на HTML и CSS из ~/.config/god-termux/rakit", "An HTML and CSS screen from ~/.config/god-termux/rakit"), "свой экран виджет widget"),
+    entry("st-mods", TOOLS, ("Моды", "Mods"), ("Встроенные модули и ваши плагины", "Built-in modules and your plugins"), "дополнения расширения addons extensions wayland"),
+    entry("st-adb", TOOLS, ("Привилегированный шелл", "Privileged shell"),
+        ("Встроенный ADB вместо Shizuku (dsu)", "Built-in ADB instead of Shizuku (dsu)"), "беспроводная отладка сопряжение код gsh wireless debugging pairing code"),
+    entry("st-arch", TOOLS, ("Arch Linux ARM", "Arch Linux ARM"), ("Оболочка и пакеты pacman", "Shell and pacman packages"),
+        "арч линукс yay установить обновить видеокарта программы install update gpu programs"),
+    entry("st-glibc", TOOLS, ("Совместимость Linux", "Linux compatibility"), ("glibc Arch и пути FHS", "Arch glibc and FHS paths"), "шим линукс shim"),
+    entry("st-gpu", GPU, ("Драйвер PanVK", "PanVK driver"), ("", ""), "графика ускорение vulkan mali graphics acceleration"),
+    entry("st-prof", DIAGNOSTICS, ("Профайлер", "Profiler"),
+        ("Плавающее окошко: кадры, RAM и VRAM", "Floating window: frames, RAM and VRAM"), "память скорость fps memory performance"),
+    entry("st-reload", OTHER, ("Перечитать ~/.termux конфиги", "Reload ~/.termux configs"),
+        ("termux.properties, colors.properties, макросы, шрифт", "termux.properties, colors.properties, macros, font"), "настройки файлы config settings"),
+    entry("st-help", OTHER, ("Справка", "Help"), ("Жесты и клавиши", "Gestures and keys"), "помощь управление controls"),
+    entry("st-quit", OTHER, ("Выйти из приложения", "Quit the app"), ("", ""), "закрыть выход close exit"),
+];
+
+/// Буквы без регистра и без разницы между «е» и «ё».
+fn letters(text: &str) -> impl Iterator<Item = char> + '_ {
+    text.chars().flat_map(char::to_lowercase).map(|c| if c == 'ё' { 'е' } else { c })
+}
+
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty())
+}
+
+impl Entry {
+    /// Каждое слово запроса должно начинать какое-нибудь слово строки.
+    /// Вызывается в каждом кадре, поэтому ничего не копирует.
+    fn matches(&self, query: &str) -> bool {
+        let all = [self.title.0, self.title.1, self.sub.0, self.sub.1, self.section.0, self.section.1, self.words];
+        let starts = |text: &str, word: &str| {
+            let mut text = letters(text);
+            letters(word).all(|c| text.next() == Some(c))
+        };
+        words(query).all(|w| all.iter().any(|text| words(text).any(|t| starts(t, w))))
+    }
+}
+
+/// Поле поиска над настройками.
+fn search(p: &Pal, d: &PageData, on: PageSink) -> gpui::Div {
+    let clear = on.clone();
+    div().relative().px(px(16.0)).pb(px(4.0)).child(field(p, d, tr("Поиск: шрифт, theme, adb…", "Search: font, тема, adb…"), on)).when(!d.field.is_empty(), |el| {
+        el.child(
+            div()
+                .id("page-field-clear")
+                .absolute()
+                .right(px(20.0))
+                .top(px(10.0))
+                .size(px(44.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .active(|s| s.opacity(0.6))
+                .on_click(move |_: &ClickEvent, w, cx| clear(PageCmd::ClearField, w, cx))
+                .child(crate::icons::icon_control(crate::icons::Control::Close, 18.0, p.sub)),
+        )
+    })
+}
+
+fn settings(p: &Pal, d: &PageData, mut col: gpui::Div, on: PageSink) -> gpui::Div {
+    let st = &d.settings;
+    let say = |b: Both| tr(b.0, b.1);
+    let mut group: Option<(Both, gpui::Div)> = None;
+    let mut found = false;
+    if d.field.trim().is_empty() {
+        let theme = if st.dark { tr("тёмная", "dark") } else { tr("светлая", "light") };
+        let line = trf!("Сеансов: {} • Шрифт: {:.0} pt • Тема: {}", "Sessions: {} • Font: {:.0} pt • Theme: {}", st.sessions, st.font_size, theme);
+        col = col.child(card(p).child(label(line, 13.0, p.sub, false)));
+    }
+    for e in ENTRIES {
+        let shown = match e.id {
+            "st-storage" | "st-background" | "st-prefix" | "st-arch" => paths().standalone(),
+            "st-gpu" => st.gpu_driver.is_some(),
+            _ => true,
+        };
+        if !shown || !e.matches(&d.field) {
+            continue;
+        }
+        found = true;
+        let (title, sub) = (say(e.title), say(e.sub));
+        let toggle = |on_state: bool, cmd: UiCommand| toggle_row(p, e.id, title, sub, on_state, PageCmd::Ui(cmd), on.clone()).into_any_element();
+        let nav = |sub: &str, cmd: PageCmd| nav_row(p, e.id, title, sub, cmd, on.clone()).into_any_element();
+        let page = |kind: PageKind| nav(sub, PageCmd::OpenMod(kind));
+        let row = match e.id {
+            "st-wake" => toggle(st.wake_lock, UiCommand::ToggleWakeLock),
+            "st-keep" => toggle(st.keep_screen, UiCommand::ToggleKeepScreenOn),
+            "st-storage" => nav(if st.storage { tr("Доступ есть, папки в ~/storage", "Allowed, folders are in ~/storage") } else { sub }, PageCmd::RequestStorage),
+            "st-background" => nav(if st.background { tr("Без ограничений", "No restrictions") } else { sub }, PageCmd::RequestBackground),
+            "st-lang" => {
+                let mut row = div().py(px(8.0)).child(label(title, 15.0, p.text, true));
+                let mut all = div().flex().gap(px(8.0));
+                // Названия языков пишутся на них самих, чтобы свой можно было найти.
+                for (id, name, lang) in [("lang-auto", tr("Как в телефоне", "As on the phone"), Lang::Auto), ("lang-ru", "Русский", Lang::Ru), ("lang-en", "English", Lang::En)] {
+                    let button = button(id, name, st.language == lang, p, PageCmd::Language(lang), on.clone());
+                    all = all.child(div().flex_auto().child(button.px(px(8.0)).text_size(px(13.0))));
+                }
+                row = row.child(all);
+                row.into_any_element()
+            }
+            "st-dark" => toggle(st.dark, UiCommand::ToggleDarkTheme),
+            "st-nav" => toggle(st.toolbar_nav, UiCommand::ToggleToolbarNav),
+            "st-pane-titles" => toggle(st.show_pane_titles, UiCommand::TogglePaneTitles),
+            "st-font" => {
+                let step = |id: &'static str, text: &str, by: f32| {
+                    div().w(px(56.0)).child(button(id, text, false, p, PageCmd::Ui(UiCommand::ChangeFontSize(by)), on.clone()))
+                };
+                div()
+                    .flex()
+                    .items_center()
+                    .py(px(8.0))
+                    .child(div().flex_1().child(label(title, 15.0, p.text, true)).child(label(format!("{:.0} pt", st.font_size), 13.0, p.sub, false)))
+                    .child(step("st-font-minus", "−", -1.0))
+                    .child(div().w(px(8.0)))
+                    .child(step("st-font-plus", "+", 1.0))
+                    .into_any_element()
+            }
+            "st-style" => nav(sub, PageCmd::Ui(UiCommand::OpenStyle)),
+            "st-prefix" => nav(paths().prefix(), PageCmd::OpenMod(PageKind::Prefix)),
+            "st-rakit" => page(PageKind::Rakit),
+            "st-mods" => page(PageKind::Mods),
+            "st-adb" => page(PageKind::Adb),
+            "st-arch" => page(PageKind::Arch),
+            "st-glibc" => page(PageKind::Glibc),
+            "st-gpu" => {
+                let Some((enabled, status)) = &st.gpu_driver else { continue };
+                toggle_row(p, e.id, title, status, *enabled, PageCmd::Ui(UiCommand::ToggleGpuDriver), on.clone()).into_any_element()
+            }
+            "st-prof" => toggle(st.profiler, UiCommand::ToggleHud),
+            "st-reload" => nav(sub, PageCmd::Ui(UiCommand::ReloadConfig)),
+            "st-help" => nav(sub, PageCmd::Ui(UiCommand::OpenHelp)),
+            _ => button(e.id, title, false, p, PageCmd::Ui(UiCommand::QuitApp), on.clone()).text_color(p.err).border_color(p.err.opacity(0.4)).into_any_element(),
+        };
+        let (_, rows) = match group.take() {
+            Some(g) if g.0 == e.section => g,
+            other => {
+                col = close_group(p, col, other);
+                (e.section, card(p))
+            }
+        };
+        group = Some((e.section, rows.child(row)));
+    }
+    col = close_group(p, col, group);
+    col.when(!found, |col| col.child(label(tr("Ничего не нашлось", "Nothing found"), 15.0, p.sub, false).pt(px(24.0)).pl(px(4.0))))
+}
+
+fn close_group(p: &Pal, col: gpui::Div, group: Option<(Both, gpui::Div)>) -> gpui::Div {
+    match group {
+        Some((title, rows)) => col.child(section(p, tr(title.0, title.1))).child(rows),
+        None => col,
+    }
 }
 
 pub fn render_page(
@@ -985,108 +1234,31 @@ pub fn render_page(
         return Some(crate::rakit_page::render(look, info, safe_top, safe_bottom, on));
     }
     let (title, subtitle) = match kind {
-        PageKind::Prefix => ("Путь окружения", "Программы и библиотеки терминала"),
-        PageKind::Settings => ("Настройки", "Интерфейс, режимы работы, моды и инструменты"),
-        PageKind::Mods => ("Моды", "Встроенные модули и ваши плагины"),
-        PageKind::Adb => ("Привилегированный шелл", "Встроенный ADB вместо Shizuku · команда gsh"),
-        PageKind::Arch => ("Arch Linux ARM", "Оболочка по умолчанию и пакеты"),
-        PageKind::Glibc => ("Совместимость Linux", "glibc Arch Linux ARM и пути FHS"),
-        PageKind::Rakit => ("Своя страница", ""),
+        PageKind::Prefix => (tr("Путь окружения", "Environment path"), tr("Программы и библиотеки терминала", "Terminal programs and libraries")),
+        PageKind::Settings => (tr("Настройки", "Settings"), tr("Интерфейс, режимы работы, моды и инструменты", "Interface, behaviour, mods and tools")),
+        PageKind::Mods => (tr("Моды", "Mods"), tr("Встроенные модули и ваши плагины", "Built-in modules and your plugins")),
+        PageKind::Adb => (tr("Привилегированный шелл", "Privileged shell"), tr("Встроенный ADB вместо Shizuku · команда gsh", "Built-in ADB instead of Shizuku · gsh command")),
+        PageKind::Arch => ("Arch Linux ARM", tr("Оболочка по умолчанию и пакеты", "Default shell and packages")),
+        PageKind::Glibc => (tr("Совместимость Linux", "Linux compatibility"), tr("glibc Arch Linux ARM и пути FHS", "Arch Linux ARM glibc and FHS paths")),
+        PageKind::Rakit => (tr("Своя страница", "Custom page"), ""),
     };
     let mut col = div().flex().flex_col().px(px(16.0)).pb(safe_bottom + px(32.0));
     match kind {
         PageKind::Rakit => {}
         PageKind::Settings => {
-            let st = &d.settings;
-            let ui = |c: UiCommand| PageCmd::Ui(c);
-            col = col
-                .child(
-                    card(&p).child(label(
-                        format!(
-                            "Сеансов: {} • Шрифт: {:.0} pt • Тема: {}",
-                            st.sessions,
-                            st.font_size,
-                            if st.dark { "тёмная" } else { "светлая" }
-                        ),
-                        13.0,
-                        p.sub,
-                        false,
-                    )),
-                )
-                .child(section(&p, "ЭКРАН И ПИТАНИЕ"))
-                .child(
-                    card(&p)
-                        .child(toggle_row(&p, "st-wake", "Wake lock", "Не давать процессору засыпать", st.wake_lock, ui(UiCommand::ToggleWakeLock), on.clone()))
-                        .child(toggle_row(&p, "st-keep", "Keep screen on", "Не гасить экран", st.keep_screen, ui(UiCommand::ToggleKeepScreenOn), on.clone())),
-                )
-                .when(paths().standalone(), |col| col
-                    .child(section(&p, "ДОСТУП"))
-                    .child(card(&p)
-                        .child(nav_row(&p, "st-storage", "Память телефона",
-                            if st.storage { "Доступ есть, папки в ~/storage" } else { "Нет доступа. Нажмите, чтобы разрешить" },
-                            PageCmd::RequestStorage, on.clone()))
-                        .child(nav_row(&p, "st-background", "Работа в фоне",
-                            if st.background { "Без ограничений" } else { "Android может закрывать сеансы. Нажмите, чтобы разрешить" },
-                            PageCmd::RequestBackground, on.clone()))))
-                .child(section(&p, "ВНЕШНИЙ ВИД"))
-                .child(
-                    card(&p)
-                        .child(toggle_row(&p, "st-dark", "Тёмная тема", "Оформление шторки, меню и страниц", st.dark, ui(UiCommand::ToggleDarkTheme), on.clone()))
-                        .child(toggle_row(&p, "st-nav", "Панель навигации тулбара", "Стрелки переключения страниц тулбара", st.toolbar_nav, ui(UiCommand::ToggleToolbarNav), on.clone()))
-                        .child(toggle_row(&p, "st-pane-titles", "Заголовки сплит-панелей", "Названия сеансов в мини-шапке панелей", st.show_pane_titles, ui(UiCommand::TogglePaneTitles), on.clone()))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .py(px(8.0))
-                                .child(div().flex_1().child(label("Размер шрифта", 15.0, p.text, true)).child(label(format!("{:.0} pt", st.font_size), 13.0, p.sub, false)))
-                                .child(div().w(px(56.0)).child(button("st-font-minus", "−", false, &p, ui(UiCommand::ChangeFontSize(-1.0)), on.clone())))
-                                .child(div().w(px(8.0)))
-                                .child(div().w(px(56.0)).child(button("st-font-plus", "+", false, &p, ui(UiCommand::ChangeFontSize(1.0)), on.clone()))),
-                        )
-                        .child(nav_row(&p, "st-style", "Шрифт и тема (Style)", "Размер шрифта и цветовая схема", ui(UiCommand::OpenStyle), on.clone())),
-                )
-                .child(section(&p, "МОДЫ И ИНСТРУМЕНТЫ"))
-                .child(
-                    card(&p)
-                        .when(paths().standalone(), |c| c.child(
-                            nav_row(&p, "st-prefix", "Путь окружения", paths().prefix(),
-                                PageCmd::OpenMod(PageKind::Prefix), on.clone())))
-                        .child(nav_row(&p, "st-rakit", "Своя страница", "Экран на HTML и CSS из ~/.config/god-termux/rakit", PageCmd::OpenMod(PageKind::Rakit), on.clone()))
-                        .child(nav_row(&p, "st-mods", "Моды", "Встроенные модули и ваши плагины", PageCmd::OpenMod(PageKind::Mods), on.clone()))
-                        .child(nav_row(&p, "st-adb", "Привилегированный шелл", "Встроенный ADB вместо Shizuku (dsu)", PageCmd::OpenMod(PageKind::Adb), on.clone()))
-                        .when(paths().standalone(), |c| c.child(
-                            nav_row(&p, "st-arch", "Arch Linux ARM", "Оболочка и пакеты pacman", PageCmd::OpenMod(PageKind::Arch), on.clone())))
-                        .child(nav_row(&p, "st-glibc", "Совместимость Linux", "glibc Arch и пути FHS", PageCmd::OpenMod(PageKind::Glibc), on.clone())),
-                )
-                .children(st.gpu_driver.as_ref().map(|_| section(&p, "ВИДЕОКАРТА")))
-                .children(st.gpu_driver.as_ref().map(|(enabled, status)| {
-                    card(&p).child(toggle_row(&p, "st-gpu", "Драйвер PanVK", status, *enabled, ui(UiCommand::ToggleGpuDriver), on.clone()))
-                }))
-                .child(section(&p, "ДИАГНОСТИКА"))
-                .child(
-                    card(&p)
-                        .child(toggle_row(&p, "st-prof", "Профайлер", "Плавающее окошко: кадры, RAM и VRAM", st.profiler, ui(UiCommand::ToggleHud), on.clone())),
-                )
-                .child(section(&p, "ПРОЧЕЕ"))
-                .child(
-                    card(&p)
-                        .child(nav_row(&p, "st-reload", "Перечитать ~/.termux конфиги", "termux.properties, colors.properties, макросы, шрифт", ui(UiCommand::ReloadConfig), on.clone()))
-                        .child(nav_row(&p, "st-help", "Справка", "Жесты и клавиши", ui(UiCommand::OpenHelp), on.clone())),
-                )
-                .child(button("st-quit", "Выйти из приложения", false, &p, ui(UiCommand::QuitApp), on.clone()).text_color(p.err).border_color(p.err.opacity(0.4)));
+            col = settings(&p, d, col, on.clone());
         }
         PageKind::Prefix => {
             col = col.child(card(&p)
-                .child(label("Текущий $PREFIX", 14.0, p.sub, true))
+                .child(label(tr("Текущий $PREFIX", "Current $PREFIX"), 14.0, p.sub, true))
                 .child(mono(&p, paths().prefix()))
-                .child(label("Имя папки внутри files", 15.0, p.text, true).pt(px(12.0)))
-                .child(field(&p, d, "Например, tools", on.clone()))
-                .child(label("Можно использовать латинские буквы, цифры, дефис, точку и подчёркивание. Папка должна быть свободна.", 13.0, p.sub, false).pt(px(8.0)))
-                .child(button("prefix-save", "Сохранить путь", true, &p, PageCmd::SavePrefix, on.clone()))
-                .child(button("prefix-reset", "Вернуть files/usr", false, &p, PageCmd::ResetPrefix, on.clone()))
+                .child(label(tr("Имя папки внутри files", "Folder name inside files"), 15.0, p.text, true).pt(px(12.0)))
+                .child(field(&p, d, tr("Например, tools", "For example, tools"), on.clone()))
+                .child(label(tr("Можно использовать латинские буквы, цифры, дефис, точку и подчёркивание. Папка должна быть свободна.", "Latin letters, digits, hyphens, dots and underscores are allowed. The folder must not exist yet."), 13.0, p.sub, false).pt(px(8.0)))
+                .child(button("prefix-save", tr("Сохранить путь", "Save path"), true, &p, PageCmd::SavePrefix, on.clone()))
+                .child(button("prefix-reset", tr("Вернуть files/usr", "Restore files/usr"), false, &p, PageCmd::ResetPrefix, on.clone()))
                 .when(!d.output.is_empty(), |c| c.child(mono(&p, &d.output)))
-                .child(label("Перенос произойдёт после полного перезапуска приложения. Домашняя папка останется на месте. Старый адрес files/usr будет доступен для программ.", 13.0, p.sub, false).pt(px(12.0))));
+                .child(label(tr("Перенос произойдёт после полного перезапуска приложения. Домашняя папка останется на месте. Старый адрес files/usr будет доступен для программ.", "The move happens after a full app restart. The home folder stays in place. The old files/usr address stays available to programs."), 13.0, p.sub, false).pt(px(12.0))));
         }
         PageKind::Mods => {
             col = col
@@ -1094,22 +1266,22 @@ pub fn render_page(
                     div()
                         .flex()
                         .gap(px(8.0))
-                        .child(div().flex_1().child(button("mods-path", "Копировать путь", false, &p, PageCmd::CopyModsPath, on.clone())))
-                        .child(div().flex_1().child(button("mods-refresh", "Обновить", false, &p, PageCmd::Refresh, on.clone()))),
+                        .child(div().flex_1().child(button("mods-path", tr("Копировать путь", "Copy path"), false, &p, PageCmd::CopyModsPath, on.clone())))
+                        .child(div().flex_1().child(button("mods-refresh", tr("Обновить", "Refresh"), false, &p, PageCmd::Refresh, on.clone()))),
                 );
             if !d.changed.is_empty() {
                 col = col.child(
                     card_toned(p.warn.opacity(0.13), p.warn.opacity(0.4))
-                        .child(label("Есть изменения", 15.0, p.warn, true))
-                        .child(label("Они вступят в силу после перезапуска Termux.", 13.0, p.text, false)),
+                        .child(label(tr("Есть изменения", "There are changes"), 15.0, p.warn, true))
+                        .child(label(tr("Они вступят в силу после перезапуска Termux.", "They take effect after Termux restarts."), 13.0, p.text, false)),
                 );
             }
-            col = col.child(label("ВСТРОЕННЫЕ", 12.0, p.sub, true).pt(px(22.0)).pl(px(4.0)));
+            col = col.child(label(tr("ВСТРОЕННЫЕ", "BUILT-IN"), 12.0, p.sub, true).pt(px(22.0)).pl(px(4.0)));
             // modsmgr — это сама эта страница: карточка открывала бы себя же.
             for m in d.mods.iter().filter(|m| m.builtin && m.name != "modsmgr") {
                 col = col.child(mod_card(&p, m, &d.changed, on.clone()));
             }
-            col = col.child(label("СВОИ МОДЫ", 12.0, p.sub, true).pt(px(22.0)).pl(px(4.0)));
+            col = col.child(label(tr("СВОИ МОДЫ", "YOUR MODS"), 12.0, p.sub, true).pt(px(22.0)).pl(px(4.0)));
             let ext: Vec<_> = d.mods.iter().filter(|m| !m.builtin).collect();
             for m in &ext {
                 col = col.child(mod_card(&p, m, &d.changed, on.clone()));
@@ -1118,9 +1290,9 @@ pub fn render_page(
                 col = col.child(
                     card(&p)
                         .items_center()
-                        .child(label("Своих модов пока нет", 15.0, p.text, true))
+                        .child(label(tr("Своих модов пока нет", "You have no mods yet"), 15.0, p.text, true))
                         .child(label(
-                            "Положите папку с модом (mod.json, classes.dex, lib/) в ~/.termux/mods и перезапустите Termux.",
+                            tr("Положите папку с модом (mod.json, classes.dex, lib/) в ~/.termux/mods и перезапустите Termux.", "Put a mod folder (mod.json, classes.dex, lib/) in ~/.termux/mods and restart Termux."),
                             13.0,
                             p.sub,
                             false,
@@ -1129,29 +1301,39 @@ pub fn render_page(
             }
         }
         PageKind::Adb => {
-            let mut status = card(&p).child(label("Статус", 16.0, p.text, true));
+            let mut status = card(&p).child(label(tr("Статус", "Status"), 16.0, p.text, true));
             for r in &d.status {
                 status = status.child(status_row(&p, r));
             }
+            // Без adb не работает ни сопряжение, ни `dsu`.
+            if d.no_adb {
+                col = col.child(
+                    card_toned(p.warn.opacity(0.13), p.warn.opacity(0.4))
+                        .child(label(tr("Сначала установите adb", "Install adb first"), 15.0, p.warn, true))
+                        .child(label(tr("Откроется сеанс Termux: пакет ставит pkg, в сеансе Arch он не нужен.", "A Termux session will open: pkg installs the package, it is not needed in Arch."), 13.0, p.text, false))
+                        .child(button("adb-install", tr("Установить adb", "Install adb"), true, &p, PageCmd::AdbInstall, on.clone())),
+                );
+            }
             col = col.child(status).child(
                 card(&p)
-                    .child(label("Сопряжение", 16.0, p.text, true))
+                    .child(label(tr("Сопряжение", "Pairing"), 16.0, p.text, true))
                     .child(label(
-                        "Откройте «Беспроводная отладка → Подключить устройство с помощью кода» и введите код.",
+                        tr("Включите Wi‑Fi и откройте отладку в окошке. Там нажмите «Подключить устройство с помощью кода» и введите код сюда, окошко не закрывайте. Адрес найдётся сам.",
+                            "Turn on Wi‑Fi and open debugging in a small window. There tap “Pair device with pairing code” and enter the code here, keeping the window open. The address is found automatically."),
                         13.0,
                         p.sub,
                         false,
                     ))
-                    .child(field(&p, d, "Код из 6 цифр", on.clone()))
-                    .child(button("adb-pair", "Сопрячь", true, &p, PageCmd::AdbPair, on.clone())),
+                    .child(button("adb-dev", tr("Беспроводная отладка в окошке", "Wireless debugging in a window"), false, &p, PageCmd::AdbDevSettings, on.clone()))
+                    .child(field(&p, d, tr("Код из 6 цифр", "6-digit code"), on.clone()))
+                    .child(button("adb-pair", tr("Сопрячь", "Pair"), true, &p, PageCmd::AdbPair, on.clone())),
             );
             col = col.child(
                 card(&p)
-                    .child(label("Действия", 16.0, p.text, true))
-                    .child(button("adb-connect", "Подключить", false, &p, PageCmd::AdbConnect, on.clone()))
-                    .child(button("adb-test", "Проверить (shell id)", false, &p, PageCmd::AdbTest, on.clone()))
-                    .child(button("adb-term", "Открыть привилегированный терминал", true, &p, PageCmd::AdbOpenTerminal, on.clone()))
-                    .child(button("adb-dev", "Открыть «Для разработчиков»", false, &p, PageCmd::AdbDevSettings, on.clone()))
+                    .child(label(tr("Действия", "Actions"), 16.0, p.text, true))
+                    .child(button("adb-connect", tr("Подключить", "Connect"), false, &p, PageCmd::AdbConnect, on.clone()))
+                    .child(button("adb-test", tr("Проверить (shell id)", "Check (shell id)"), false, &p, PageCmd::AdbTest, on.clone()))
+                    .child(button("adb-term", tr("Открыть привилегированный терминал", "Open a privileged terminal"), true, &p, PageCmd::AdbOpenTerminal, on.clone()))
                     .when(!d.output.is_empty(), |c| c.child(mono(&p, &d.output))),
             );
         }
@@ -1162,26 +1344,26 @@ pub fn render_page(
             }
             let ready = d.status.first().is_some_and(|r| matches!(r.tone, Tone::Ok));
             col = col.child(status).child(card(&p)
-                .when(!ready, |c| c
-                    .child(label("Первая сессия автоматически скачает и установит Arch. Если загрузка прервалась, повторите её здесь.", 13.0, p.sub, false))
-                    .child(button("arch-init", "Установить и открыть Arch", true, &p, PageCmd::ArchShell, on.clone())))
-                .child(button("termux-shell", "Открыть сессию Termux", false, &p, PageCmd::TermuxShell, on.clone()))
+                .when(!ready && ARCH_READY, |c| c
+                    .child(label(tr("Первая сессия автоматически скачает и установит Arch. Если загрузка прервалась, повторите её здесь.", "The first session downloads and installs Arch automatically. If the download was interrupted, repeat it here."), 13.0, p.sub, false))
+                    .child(button("arch-init", tr("Установить и открыть Arch", "Install and open Arch"), true, &p, PageCmd::ArchShell, on.clone())))
+                .child(button("termux-shell", tr("Открыть сессию Termux", "Open a Termux session"), false, &p, PageCmd::TermuxShell, on.clone()))
                 .when(ready, |c| c
-                    .child(button("arch-shell", "Открыть сессию Arch", true, &p, PageCmd::ArchShell, on.clone()))
-                    .child(button("arch-update", "Обновить систему Arch", false, &p, PageCmd::ArchUpdate, on.clone()))
+                    .child(button("arch-shell", tr("Открыть сессию Arch", "Open an Arch session"), true, &p, PageCmd::ArchShell, on.clone()))
+                    .child(button("arch-update", tr("Обновить систему Arch", "Update Arch"), false, &p, PageCmd::ArchUpdate, on.clone()))
                     .children(arch_gpu().map(|gpu| {
-                        let label = if gpu { "Выключить видеокарту" } else { "Включить видеокарту" };
+                        let label = if gpu { tr("Выключить видеокарту", "Turn the GPU off") } else { tr("Включить видеокарту", "Turn the GPU on") };
                         button("arch-gpu", label, false, &p, PageCmd::ArchGpu(!gpu), on.clone())
                     }))
-                    .child(button("arch-list", "Установленные пакеты", false, &p, PageCmd::ArchList, on.clone()))
-                    .child(field(&p, d, "Имя пакета Arch", on.clone()))
-                    .child(button("arch-search", "Найти пакет", false, &p, PageCmd::ArchSearch, on.clone()))
-                    .child(button("arch-install", "Установить пакет", false, &p, PageCmd::ArchInstall, on.clone()))
-                    .child(button("arch-remove", "Удалить пакет", false, &p, PageCmd::ArchRemove, on.clone())))
+                    .child(button("arch-list", tr("Установленные пакеты", "Installed packages"), false, &p, PageCmd::ArchList, on.clone()))
+                    .child(field(&p, d, tr("Имя пакета Arch", "Arch package name"), on.clone()))
+                    .child(button("arch-search", tr("Найти пакет", "Find package"), false, &p, PageCmd::ArchSearch, on.clone()))
+                    .child(button("arch-install", tr("Установить пакет", "Install package"), false, &p, PageCmd::ArchInstall, on.clone()))
+                    .child(button("arch-remove", tr("Удалить пакет", "Remove package"), false, &p, PageCmd::ArchRemove, on.clone())))
                 .when(!d.output.is_empty(), |c| c.child(mono(&p, &d.output))));
         }
         PageKind::Glibc => {
-            let mut status = card(&p).child(label("Состояние", 16.0, p.text, true));
+            let mut status = card(&p).child(label(tr("Состояние", "State"), 16.0, p.text, true));
             for r in &d.status {
                 status = status.child(status_row(&p, r));
             }
@@ -1189,16 +1371,16 @@ pub fn render_page(
                 .child(status)
                 .child(
                     card(&p)
-                        .child(label("Совместимость", 16.0, p.text, true))
+                        .child(label(tr("Совместимость", "Compatibility"), 16.0, p.text, true))
                         .child(label(
-                            "Шим подменяет /lib, /usr, /bin, /etc и запуск glibc-бинарников. Применяется к новым сессиям.",
+                            tr("Шим подменяет /lib, /usr, /bin, /etc и запуск glibc-бинарников. Применяется к новым сессиям.", "The shim redirects /lib, /usr, /bin, /etc and starts glibc programs. It applies to new sessions."),
                             13.0,
                             p.sub,
                             false,
                         ))
                         .child(button(
                             "glibc-shim",
-                            if d.shim_off { "Включить шим для новых сессий" } else { "Выключить шим для новых сессий" },
+                            if d.shim_off { tr("Включить шим для новых сессий", "Turn the shim on for new sessions") } else { tr("Выключить шим для новых сессий", "Turn the shim off for new sessions") },
                             false,
                             &p,
                             PageCmd::GlibcToggleShim,
@@ -1232,11 +1414,12 @@ pub fn render_page(
                                 let on = on.clone();
                                 move |_: &ClickEvent, w, cx| on(PageCmd::Close, w, cx)
                             })
-                            .child("‹ Назад"),
+                            .child(tr("‹ Назад", "‹ Back")),
                     )
                     .child(label(title, 26.0, p.text, true))
                     .child(label(subtitle, 13.0, p.sub, false).pb(px(6.0))),
             )
+            .children((kind == PageKind::Settings).then(|| search(&p, d, on.clone())))
             .child(div().id("page-scroll").flex_1().min_h_0().overflow_y_scroll().child(col))
             .into_any_element(),
     )

@@ -1,5 +1,6 @@
 //! То, что приходит снаружи: «Поделиться» из других приложений и команды своей оболочки
 //! (termux-open, termux-setup-storage, termux-reload-settings).
+use crate::i18n::tr;
 use crate::{
     java::{attempt, on_main, text, with_env, Activity, ClipData, ContentResolver, Context, Intent, Uri, UriBuilder},
     jni_bridge::{self, RELOAD},
@@ -57,7 +58,7 @@ pub fn share(env: &mut Env, window: &JObject, intent: &JObject, restored: bool) 
     if files.is_empty() {
         return finish(env, &window, shared);
     }
-    jni_bridge::show_toast(env, &window.as_context(), "Сохраняю в ~/downloads…", false)?;
+    jni_bridge::show_toast(env, &window.as_context(), tr("Сохраняю в ~/downloads…", "Saving to ~/downloads…"), false)?;
     let window = env.new_global_ref(&*window)?;
     std::thread::spawn(move || {
         let (mut paths, mut failure) = (String::new(), None);
@@ -72,7 +73,7 @@ pub fn share(env: &mut Env, window: &JObject, intent: &JObject, restored: bool) 
         });
         on_main(move |env| {
             if let Some(e) = failure {
-                jni_bridge::show_toast(env, &window.as_context(), &format!("Не удалось сохранить: {e}"), true)?;
+                jni_bridge::show_toast(env, &window.as_context(), &trf!("Не удалось сохранить: {e}", "Could not save: {e}"), true)?;
             }
             finish(env, &window, Some(paths).filter(|p| !p.is_empty()))
         });
@@ -94,7 +95,7 @@ fn finish(env: &mut Env, window: &Activity, text: Option<String>) -> Result<()> 
 
 fn save(env: &mut Env, context: &Context, uri: &Uri) -> io::Result<String> {
     let mut made = None;
-    let mut reason = "файл недоступен".to_string();
+    let mut reason = tr("файл недоступен", "the file is not available").to_string();
     let saved = attempt(env, "сохранение файла", |env| {
         let mut refuse = |why: &str| {
             reason = why.into();
@@ -104,10 +105,10 @@ fn save(env: &mut Env, context: &Context, uri: &Uri) -> io::Result<String> {
         let own = files_authority(env, context)?;
         // По file: чужое приложение заставило бы нас прочитать наши же закрытые файлы.
         if text(env, scheme)?.as_deref() != Some("content") {
-            return refuse("неизвестный источник");
+            return refuse(tr("неизвестный источник", "unknown source"));
         }
         if text(env, authority)? == Some(own) {
-            return refuse("файл уже в терминале");
+            return refuse(tr("файл уже в терминале", "the file is already in the terminal"));
         }
         let resolver = context.get_content_resolver(env)?;
         let name = attempt(env, "имя файла", |env| display_name(env, &resolver, uri)).flatten();
@@ -119,7 +120,7 @@ fn save(env: &mut Env, context: &Context, uri: &Uri) -> io::Result<String> {
         made = Some(path.clone());
         let input = resolver.open_input_stream(env, uri)?;
         if input.is_null() {
-            return refuse("файл недоступен");
+            return refuse(tr("файл недоступен", "the file is not available"));
         }
         let buffer = JByteArray::new(env, 1 << 16)?;
         let mut bytes = vec![0i8; 1 << 16];
@@ -278,7 +279,7 @@ fn open(
 ) -> std::result::Result<(), String> {
     let file = local_file(data);
     if let Some(path) = file.as_deref().filter(|p| !p.is_file() || File::open(p).is_err()) {
-        return Err(format!("Не могу прочитать {}", path.display()));
+        return Err(trf!("Не могу прочитать {}", "Cannot read {}", path.display()));
     }
     let opened = attempt(env, "termux-open", |env| {
         let action = JString::new(env, if send { SEND } else { "android.intent.action.VIEW" })?;
@@ -322,7 +323,7 @@ fn open(
         out.add_flags(env, NEW_TASK)?;
         context.start_activity(env, out)
     });
-    opened.ok_or_else(|| "Нет приложения, чтобы открыть это".into())
+    opened.ok_or_else(|| tr("Нет приложения, чтобы открыть это", "No app can open this").into())
 }
 
 #[cfg(test)]

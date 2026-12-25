@@ -1,4 +1,5 @@
 //! Окно терминала: что Android сообщает о нём и о чём просит его приложение.
+use crate::i18n::tr;
 use crate::{
     android, editor, intake,
     java::{self, lock, on_main, with_env, Activity, Context, Insets, InsetsType, KeyEvent, Toast, View30, WindowInsets, WindowInsets30},
@@ -142,6 +143,7 @@ pub fn event(env: &mut Env, name: &str, this: &JObject, arg: &JObject, number: i
         "service gone" => service::gone(env, this)?,
         "share" => intake::share(env, this, arg, number != 0)?,
         "receive" => intake::receive(env, this, arg)?,
+        name if name.starts_with("nsd ") => crate::wifi_adb::event(env, name, arg, number)?,
         _ => {
             let act = window();
             return editor::event(env, act.as_ref().map(|act| &***act), name, this, arg, number);
@@ -373,7 +375,7 @@ fn storage_answer(env: &mut Env, act: &Activity) -> Result<()> {
         service_action(STORAGE);
     } else if !act.should_show_request_permission_rationale(env, name)? {
         // После двух отказов Android больше не показывает вопрос.
-        show_toast(env, &act.as_context(), "Включите доступ к файлам в разрешениях приложения", true)?;
+        show_toast(env, &act.as_context(), tr("Включите доступ к файлам в разрешениях приложения", "Allow file access in the app permissions"), true)?;
         let package = act.as_context().get_package_name(env)?.try_to_string(env)?;
         android::start(env, act, "android.settings.APPLICATION_DETAILS_SETTINGS", Some(&format!("package:{package}")))?;
     }

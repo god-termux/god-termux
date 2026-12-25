@@ -1,6 +1,7 @@
 //! Радиальное меню макросов: «тап, тап, тап-и-удержание» открывает кольцо кнопок вокруг пальца
 //! (`RadialMenu`/`RadialGesture` форка): ведите к кнопке и отпустите, центр — отмена.
 
+use crate::i18n::tr;
 use std::time::{Duration, Instant};
 
 use gpui::{div, px, AnyElement, FontWeight, IntoElement, ParentElement, Styled};
@@ -216,8 +217,8 @@ pub fn render_radial(r: &RadialState, theme: &ThemePalette) -> AnyElement {
             .bg(theme.accent.opacity(0.6)),
     );
     let tip = match r.sel {
-        Some(i) => format!("{}  —  отпустите", r.labels[i]),
-        None => "Ведите к кнопке  ·  в центре отмена".to_string(),
+        Some(i) => trf!("{}  —  отпустите", "{}  —  release", r.labels[i]),
+        None => tr("Ведите к кнопке  ·  в центре отмена", "Move to a button  ·  centre cancels").to_string(),
     };
     let tip_w = 28.0 + tip.chars().count() as f32 * 7.2;
     root.child(

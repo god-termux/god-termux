@@ -1,6 +1,7 @@
 //! Страница на HTML и CSS: рисует документ `rakit` средствами GPUI и передаёт
 //! ему касания и клавиши. Файлы лежат в `~/.config/god-termux/rakit`, без них
 //! показывается встроенный пример.
+use crate::i18n::tr;
 use crate::pages::{PageCmd, PageSink};
 use gpui::*;
 use rakit::{
@@ -281,12 +282,12 @@ impl State {
                 "toast" => crate::jni_bridge::toast(&arg),
                 "create" => {
                     let text = match create_files() {
-                        Ok(()) => format!("Файлы лежат в {}", dir().display()),
-                        Err(e) => format!("Не удалось создать файлы: {e}"),
+                        Ok(()) => trf!("Файлы лежат в {}", "The files are in {}", dir().display()),
+                        Err(e) => trf!("Не удалось создать файлы: {e}", "Could not create the files: {e}"),
                     };
                     crate::jni_bridge::toast(&text);
                 }
-                other => self.report(format!("неизвестная функция {other}()")),
+                other => self.report(trf!("неизвестная функция {other}()", "unknown function {other}()")),
             }
         }
         self.ui.take_events();
@@ -382,7 +383,7 @@ fn copy(ui: &Ui) {
     let text = ui.selected_text();
     if !text.is_empty() {
         crate::android::set_clipboard(&text);
-        crate::jni_bridge::toast("Скопировано");
+        crate::jni_bridge::toast(tr("Скопировано", "Copied"));
     }
 }
 
@@ -667,12 +668,12 @@ pub fn render(look: Look, info: Info, top: Pixels, bottom: Pixels, on: PageSink)
         .px(px(8.0))
         .flex()
         .justify_between()
-        .child(link("rakit-back", "‹ Назад").on_click(move |_: &ClickEvent, w, cx| {
+        .child(link("rakit-back", tr("‹ Назад", "‹ Back")).on_click(move |_: &ClickEvent, w, cx| {
             free(w, cx);
             close(PageCmd::Close, w, cx);
         }))
         .children(picked.then(|| {
-            link("rakit-copy", "Копировать").on_click(|_: &ClickEvent, w, _| {
+            link("rakit-copy", tr("Копировать", "Copy")).on_click(|_: &ClickEvent, w, _| {
                 with(|s| {
                     copy(&s.ui);
                     s.ui.clear_selection();

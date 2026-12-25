@@ -1,4 +1,5 @@
 //! Standalone variant only. Build a complete prefix beside usr before publishing it.
+use crate::i18n::tr;
 pub(crate) mod prefix;
 mod relocate;
 use relocate::Relocation;
@@ -52,7 +53,7 @@ fn safe_path(root: &Path, name: &str) -> io::Result<PathBuf> {
             .components()
             .all(|c| matches!(c, Component::Normal(_)))
     {
-        return Err(invalid(format!("Недопустимый путь {name}")));
+        return Err(invalid(trf!("Недопустимый путь {name}", "Invalid path {name}")));
     }
     Ok(root.join(name))
 }
@@ -62,12 +63,12 @@ fn directory(root: &Path, path: &Path) -> io::Result<()> {
     let mut dir = root.to_owned();
     for part in path
         .strip_prefix(root)
-        .map_err(|_| invalid("Путь вне PREFIX"))?
+        .map_err(|_| invalid(tr("Путь вне PREFIX", "Path is outside PREFIX")))?
     {
         dir.push(part);
         match fs::symlink_metadata(&dir) {
             Ok(m) if m.is_dir() => (),
-            Ok(_) => return Err(invalid(format!("Ожидался каталог {}", dir.display()))),
+            Ok(_) => return Err(invalid(trf!("Ожидался каталог {}", "Expected a directory: {}", dir.display()))),
             Err(e) if e.kind() == io::ErrorKind::NotFound => fs::create_dir(&dir)?,
             Err(e) => return Err(e),
         }
@@ -83,7 +84,7 @@ fn link(root: &Path, name: &str, target: &str) -> io::Result<()> {
             Component::Normal(_) => depth += 1,
             Component::CurDir => (),
             Component::ParentDir if depth > 0 => depth -= 1,
-            _ => return Err(invalid(format!("Ссылка вне PREFIX {name}"))),
+            _ => return Err(invalid(trf!("Ссылка вне PREFIX {name}", "Link points outside PREFIX: {name}"))),
         }
     }
     directory(root, dest.parent().unwrap())?;
@@ -114,12 +115,12 @@ fn unpack(
     for entry in entries {
         let dest = safe_path(root, &entry.path)?;
         if entry.size > 64 * 1024 * 1024 {
-            return Err(invalid("Слишком большой файл bootstrap"));
+            return Err(invalid(tr("Слишком большой файл bootstrap", "The bootstrap file is too large")));
         }
         buf.resize(entry.size, 0);
         reader.read_exact(&mut buf)?;
         if digest(&buf) != entry.sha256 {
-            return Err(invalid(format!("Ошибка SHA-256 {}", entry.path)));
+            return Err(invalid(trf!("Ошибка SHA-256 {}", "SHA-256 mismatch: {}", entry.path)));
         }
         relocation.adapt(entry, &mut buf, refresh)?;
         directory(root, dest.parent().unwrap())?;
@@ -161,7 +162,7 @@ fn unpack(
         }
     }
     if reader.read(&mut [0])? != 0 {
-        return Err(invalid("Лишние данные в bootstrap"));
+        return Err(invalid(tr("Лишние данные в bootstrap", "Extra data in the bootstrap")));
     }
     Ok(())
 }
@@ -172,6 +173,11 @@ fn runtime(
     data: impl Read,
     relocation: &mut Relocation,
 ) -> io::Result<()> {
+    let sums = format!("{SHIM}/SHA256SUMS");
+    if cfg!(not(target_arch = "aarch64")) && !manifest.runtime.iter().any(|entry| entry.path == sums) {
+        // Для этого процессора Arch ещё не перенесён, шима в комплекте нет.
+        return unpack(root, &manifest.runtime, data, true, relocation);
+    }
     let shim = root.join(SHIM);
     directory(root, &shim)?;
     let ok = shim.join(".ok");
@@ -185,7 +191,7 @@ fn runtime(
     for name in SHIM_FILES {
         let expected = format!("{}  {name}", digest(&fs::read(shim.join(name))?));
         if !sums.lines().any(|line| line == expected) {
-            return Err(invalid(format!("Ошибка проверки шима {name}")));
+            return Err(invalid(trf!("Ошибка проверки шима {name}", "Shim check failed: {name}")));
         }
     }
     File::create_new(ok)?;
@@ -196,7 +202,7 @@ fn check_login(root: &Path) -> io::Result<()> {
     for name in ["bin/login", "bin/sh"] {
         let m = fs::metadata(root.join(name)).map_err(|e| invalid(format!("{name} — {e}")))?;
         if !m.is_file() || m.permissions().mode() & 0o100 == 0 {
-            return Err(invalid(format!("Не запускается {name}")));
+            return Err(invalid(trf!("Не запускается {name}", "{name} does not start")));
         }
     }
     Ok(())
@@ -224,12 +230,12 @@ fn install_for<R: Read>(
     let fresh = match fs::symlink_metadata(&root) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => true,
         Err(e) => return Err(e),
-        Ok(m) if !m.is_dir() => return Err(invalid("usr не является каталогом")),
+        Ok(m) if !m.is_dir() => return Err(invalid(tr("usr не является каталогом", "usr is not a directory"))),
         Ok(_) if fs::symlink_metadata(root.join(OWNER)).is_ok_and(|m| m.is_file()) => false,
         Ok(_) if fs::read_dir(&root)?.next().is_none() => true,
         Ok(_) => {
             return Err(invalid(
-                "Найден существующий usr без метки GPUI. Файлы сохранены.",
+                tr("Найден существующий usr без метки GPUI. Файлы сохранены.", "Found an existing usr without the GPUI mark. The files were kept."),
             ))
         }
     };
@@ -245,7 +251,7 @@ fn install_for<R: Read>(
     // Only this private staging directory can be discarded after interruption.
     match fs::symlink_metadata(&stage) {
         Ok(m) if m.is_dir() => fs::remove_dir_all(&stage)?,
-        Ok(_) => return Err(invalid("Некорректный каталог распаковки")),
+        Ok(_) => return Err(invalid(tr("Некорректный каталог распаковки", "Invalid extraction directory"))),
         Err(e) if e.kind() == io::ErrorKind::NotFound => (),
         Err(e) => return Err(e),
     }
@@ -278,16 +284,16 @@ fn install_for<R: Read>(
 pub fn setup(app: &android_activity::AndroidApp) -> io::Result<()> {
     let files = app
         .internal_data_path()
-        .ok_or_else(|| invalid("Нет доступа к данным приложения"))?;
+        .ok_or_else(|| invalid(tr("Нет доступа к данным приложения", "No access to the app data")))?;
     let package = crate::paths::package_from_files(&files).ok_or_else(|| {
-        invalid("Нужен основной профиль Android и допустимый ID приложения до 32 байт")
+        invalid(tr("Нужен основной профиль Android и допустимый ID приложения до 32 байт", "The main Android profile and an app ID of up to 32 bytes are required"))
     })?;
     let assets = app.asset_manager();
     install_for(&files, package, |name| {
         let path = CString::new(format!("termux/{name}")).unwrap();
         assets
             .open(&path)
-            .ok_or_else(|| invalid(format!("В APK отсутствует {name}")))
+            .ok_or_else(|| invalid(trf!("В APK отсутствует {name}", "The APK has no {name}")))
     })?;
     prefix::start(&files)
 }
@@ -351,14 +357,14 @@ impl Root {
             .text_color(rgb(0xedeeef))
             .text_size(px(19.))
             .child(if state.error.is_some() {
-                "Не удалось подготовить Termux"
+                tr("Не удалось подготовить Termux", "Could not set up Termux")
             } else {
-                "Подготовка Termux…"
+                tr("Подготовка Termux…", "Setting up Termux…")
             })
             .child(
                 div().text_size(px(14.)).text_color(rgb(0xb6beca)).child(
                     state.error.clone().unwrap_or_else(|| {
-                        "Проверка окружения и установка компонентов из APK".into()
+                        tr("Проверка окружения и установка компонентов из APK", "Checking the environment and installing components from the APK").into()
                     }),
                 ),
             )
@@ -371,7 +377,7 @@ impl Root {
                         .bg(rgb(0x7aa7ff))
                         .text_color(rgb(0x0b1220))
                         .text_size(px(15.))
-                        .child("Повторить")
+                        .child(tr("Повторить", "Retry"))
                         .on_click(
                             cx.listener(move |root, _, _, cx| root.begin_setup(app.clone(), cx)),
                         ),

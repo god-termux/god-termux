@@ -4,6 +4,9 @@
 //! Размер в пикселях, например 1080x1956. С `WLSHOT_GPU=1` каждый кадр рисует тот же
 //! рисовальщик, что и в приложении. С `GOD_DMABUF=0` буферы видеокарты не принимаются.
 #[allow(dead_code)]
+#[path = "../src/i18n.rs"]
+mod i18n;
+#[allow(dead_code)]
 #[path = "../src/wayland/keys.rs"]
 mod keys;
 #[allow(dead_code)]

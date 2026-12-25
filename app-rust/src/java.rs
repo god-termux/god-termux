@@ -48,7 +48,7 @@ android! {
             static extern fn on { sig = (event: JString, this: JObject, arg: JObject, number: jint) -> jboolean, fn = on },
             static extern fn run_task { sig = (task: jlong), fn = run_task },
         },
-        is_instance_of = { runnable: Runnable, insets_listener: InsetsListener, a11y_listener: A11yListener },
+        is_instance_of = { runnable: Runnable, insets_listener: InsetsListener, a11y_listener: A11yListener, discovery: DiscoveryListener, resolve: ResolveListener },
     }
     Editor => "dev.gpui.mobile.Editor" {
         constructors { fn new(context: Context) },
@@ -73,6 +73,7 @@ android! {
             fn get_files_dir() -> JFile,
             fn check_self_permission(name: JString) -> jint,
             fn start_activity(intent: Intent),
+            fn start_activity_with { sig = (intent: Intent, options: Bundle), name = "startActivity" },
             fn start_foreground_service(intent: Intent) -> ComponentName,
             fn stop_service(intent: Intent) -> bool,
         },
@@ -286,8 +287,36 @@ android! {
     }
 
     // Буфер обмена, ссылки, чужие и свои файлы.
-    ComponentName => "android.content.ComponentName" {}
-    Bundle => "android.os.Bundle" {}
+    ComponentName => "android.content.ComponentName" {
+        constructors { fn new(package: JString, class: JString) },
+        is_instance_of = { parcelable: Parcelable },
+    }
+    Bundle => "android.os.Bundle" { methods { fn put_int(key: JString, value: jint) } }
+    ActivityOptions => "android.app.ActivityOptions" {
+        methods {
+            static fn make_basic() -> ActivityOptions,
+            fn set_launch_bounds(bounds: Rect) -> ActivityOptions,
+            fn to_bundle() -> Bundle,
+        },
+    }
+    Rect => "android.graphics.Rect" { constructors { fn new(left: jint, top: jint, right: jint, bottom: jint) } }
+    NsdManager => "android.net.nsd.NsdManager" {
+        methods {
+            fn discover_services(kind: JString, protocol: jint, listener: DiscoveryListener),
+            fn stop_service_discovery(listener: DiscoveryListener),
+            fn resolve_service(info: NsdServiceInfo, listener: ResolveListener),
+        },
+    }
+    DiscoveryListener => "android.net.nsd.NsdManager$DiscoveryListener" {}
+    ResolveListener => "android.net.nsd.NsdManager$ResolveListener" {}
+    NsdServiceInfo => "android.net.nsd.NsdServiceInfo" {
+        methods {
+            fn get_service_type() -> JString,
+            fn get_host() -> InetAddress,
+            fn get_port() -> jint,
+        },
+    }
+    InetAddress => "java.net.InetAddress" { methods { fn get_host_address() -> JString } }
     Parcelable => "android.os.Parcelable" {}
     ArrayList => "java.util.ArrayList" {
         methods {
@@ -306,6 +335,7 @@ android! {
             fn set_action(action: JString) -> Intent,
             fn set_class_name(context: Context, class: JString) -> Intent,
             fn add_flags(flags: jint) -> Intent,
+            fn set_package(name: JString) -> Intent,
             fn get_data() -> Uri,
             fn set_data(uri: Uri) -> Intent,
             fn set_type(kind: JString) -> Intent,

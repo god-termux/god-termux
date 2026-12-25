@@ -1,4 +1,5 @@
 //! Move the private prefix before the first PTY. Compiled paths still use files/usr.
+use crate::i18n::tr;
 use super::{fs, invalid, io, symlink, CString, Path, OWNER};
 use std::{os::unix::ffi::OsStrExt, sync::OnceLock};
 
@@ -17,7 +18,7 @@ fn validate(name: &str) -> io::Result<()> {
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
     {
-        return Err(invalid("Введите имя папки до 48 символов. Начните с латинской буквы или цифры. Допустимы также точка, дефис и подчёркивание. Имя home занято."));
+        return Err(invalid(tr("Введите имя папки до 48 символов. Начните с латинской буквы или цифры. Допустимы также точка, дефис и подчёркивание. Имя home занято.", "Enter a folder name of up to 48 characters. Start with a Latin letter or a digit. Dots, hyphens and underscores are allowed too. The name home is taken.")));
     }
     Ok(())
 }
@@ -37,10 +38,10 @@ pub(super) fn current(files: &Path) -> io::Result<String> {
             let target = fs::read_link(alias)?;
             let name = target
                 .to_str()
-                .ok_or_else(|| invalid("Некорректная ссылка usr"))?;
+                .ok_or_else(|| invalid(tr("Некорректная ссылка usr", "Invalid usr link")))?;
             validate(name)?;
             if name == DEFAULT || !owned(&files.join(name)) {
-                return Err(invalid("Ссылка usr не ведёт к окружению приложения"));
+                return Err(invalid(tr("Ссылка usr не ведёт к окружению приложения", "The usr link does not lead to the app environment")));
             }
             Ok(name.into())
         }
@@ -50,13 +51,13 @@ pub(super) fn current(files: &Path) -> io::Result<String> {
 fn check_destination(files: &Path, old: &str, name: &str) -> io::Result<()> {
     validate(name)?;
     if !owned(&files.join(old)) {
-        return Err(invalid("Нет установленного окружения приложения"));
+        return Err(invalid(tr("Нет установленного окружения приложения", "The app environment is not installed")));
     }
     if name != DEFAULT && name != old {
         match fs::symlink_metadata(files.join(name)) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => (),
             Err(e) => return Err(e),
-            Ok(_) => return Err(invalid("Имя уже занято. Выберите свободное имя папки.")),
+            Ok(_) => return Err(invalid(tr("Имя уже занято. Выберите свободное имя папки.", "This name is taken. Choose a free folder name."))),
         }
     }
     Ok(())
@@ -66,7 +67,7 @@ fn check_destination(files: &Path, old: &str, name: &str) -> io::Result<()> {
 pub(crate) fn pending(files: &Path) -> io::Result<Option<String>> {
     match fs::read_link(files.join(REQUEST)) {
         Ok(p) => {
-            let name = p.to_str().ok_or_else(|| invalid("Неверное имя папки"))?;
+            let name = p.to_str().ok_or_else(|| invalid(tr("Неверное имя папки", "Invalid folder name")))?;
             validate(name)?;
             Ok(Some(name.into()))
         }
@@ -84,7 +85,7 @@ pub(crate) fn request(files: &Path, name: &str) -> io::Result<String> {
         if fs::symlink_metadata(&request).is_ok_and(|m| m.is_symlink()) {
             fs::remove_file(request)?;
         }
-        return Ok("Оставлен текущий путь.".into());
+        return Ok(tr("Оставлен текущий путь.", "The current path was kept.").into());
     }
     let tmp = files.join(format!(".gpui-prefix-{}", crate::macros::new_id()));
     symlink(name, &tmp)?;
@@ -92,8 +93,8 @@ pub(crate) fn request(files: &Path, name: &str) -> io::Result<String> {
         let _ = fs::remove_file(tmp);
         return Err(e);
     }
-    Ok(format!(
-        "После полного перезапуска окружение переместится в files/{name}."
+    Ok(trf!(
+        "После полного перезапуска окружение переместится в files/{name}.", "After a full restart the environment will move to files/{name}."
     ))
 }
 
@@ -102,7 +103,7 @@ pub(crate) fn request(files: &Path, name: &str) -> io::Result<String> {
 fn exchange(files: &Path, name: &str) -> io::Result<()> {
     let path = |s: &str| {
         CString::new(files.join(s).as_os_str().as_bytes())
-            .map_err(|_| invalid("Неверный путь окружения"))
+            .map_err(|_| invalid(tr("Неверный путь окружения", "Invalid environment path")))
     };
     let usr = path(DEFAULT)?;
     let target = path(name)?;
@@ -153,11 +154,11 @@ pub(super) fn start(files: &Path) -> io::Result<()> {
     }
     let failure = apply(files)
         .err()
-        .map(|e| format!("Перенос не выполнен. {e}"));
+        .map(|e| trf!("Перенос не выполнен. {e}", "The move failed. {e}"));
     let name = current(files)?;
     let dir = files.join(&name);
     if !owned(&dir) {
-        return Err(invalid("Не найдено окружение приложения"));
+        return Err(invalid(tr("Не найдено окружение приложения", "The app environment was not found")));
     }
     super::check_login(&dir)?;
     let base = crate::paths::paths().prefix.strip_suffix("/usr").unwrap();

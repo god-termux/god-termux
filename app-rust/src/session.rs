@@ -1,5 +1,6 @@
 //! Управление сеансами терминала (`Session`, `SessionManager`), обработка OSC/BEL, выделения, URL и мыши.
 
+use crate::i18n::tr;
 use std::sync::mpsc::Sender;
 
 use vt100::{Callbacks, MouseProtocolEncoding, MouseProtocolMode};
@@ -316,8 +317,8 @@ impl Session {
         self.fd = -1;
         self.pid = 0;
         let msg = match code {
-            Some(0) | None => "\r\n[Процесс завершён — нажмите Enter]\r\n".to_string(),
-            Some(c) => format!("\r\n[Процесс завершён (код {c}) — нажмите Enter]\r\n"),
+            Some(0) | None => tr("\r\n[Процесс завершён — нажмите Enter]\r\n", "\r\n[Process finished — press Enter]\r\n").to_string(),
+            Some(c) => trf!("\r\n[Процесс завершён (код {c}) — нажмите Enter]\r\n", "\r\n[Process finished (code {c}) — press Enter]\r\n"),
         };
         let _ = self.feed(msg.as_bytes());
     }
@@ -448,6 +449,20 @@ impl Session {
     /// Оболочка ждёт команду. Без наших меток этого не узнать, поэтому там всегда «да».
     pub(crate) fn at_prompt(&self) -> bool {
         self.running && (self.shell_name != "Arch" || self.parser.callbacks().prompt.is_some())
+    }
+
+    /// Идёт ли команда, запущенная из оболочки. В Arch это видно по меткам, в
+    /// обычном Termux терминал отдан группе процессов команды, а не оболочки.
+    pub(crate) fn command_running(&self) -> bool {
+        if self.window.is_some() || !self.running {
+            return false;
+        }
+        if self.shell_name == "Arch" {
+            return self.parser.callbacks().prompt.is_none();
+        }
+        // SAFETY: `tcgetpgrp` только спрашивает ядро о PTY этого сеанса и отвечает -1, если его нет.
+        let front = unsafe { libc::tcgetpgrp(self.fd) };
+        front > 0 && front != self.pid
     }
 
     /// Вставляет текст с учётом режима `bracketed paste` (`\x1b[200~..\x1b[201~`).

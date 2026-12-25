@@ -1,4 +1,5 @@
 //! Общий с MacroStore файл. Храним исходные шаги, раскрываем цепочки только при запуске.
+use crate::i18n::tr;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -12,7 +13,7 @@ use std::{
 
 type Extra = BTreeMap<String, Value>;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Book {
     #[serde(rename = "macros")]
     pub items: Vec<Button>,
@@ -24,7 +25,32 @@ pub struct Book {
     source: Option<Arc<str>>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Как кнопка запускает макрос.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    #[default]
+    Once,
+    /// Повторяется, пока держат палец.
+    Hold,
+    /// Повторяется до следующего касания.
+    Loop,
+}
+impl Mode {
+    fn is_once(&self) -> bool {
+        *self == Mode::Once
+    }
+    /// Незнакомое значение не должно мешать прочесть весь файл.
+    fn read<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Ok(match Value::deserialize(d)?.as_str() {
+            Some("hold") => Mode::Hold,
+            Some("loop") => Mode::Loop,
+            _ => Mode::Once,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Button {
     #[serde(default = "new_id")]
     pub id: String,
@@ -32,12 +58,14 @@ pub struct Button {
     pub name: String,
     #[serde(default = "once")]
     pub repeat: u32,
+    #[serde(default, deserialize_with = "Mode::read", skip_serializing_if = "Mode::is_once")]
+    pub mode: Mode,
     pub steps: Vec<Value>,
     #[serde(flatten)]
     extra: Extra,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Snippet {
     pub name: String,
     pub text: String,
@@ -68,6 +96,7 @@ impl Button {
             id: new_id(),
             name: String::new(),
             repeat: 1,
+            mode: Mode::Once,
             steps: vec![],
             extra: Extra::new(),
         }
@@ -82,22 +111,19 @@ impl Snippet {
             extra: Extra::new(),
         }
     }
-    pub fn step(&self) -> Value {
-        json!({"t":"text","s":format!("{}{}",self.text,if self.enter {"\r"} else {""})})
-    }
 }
 fn snippets() -> Vec<Snippet> {
     [
-        ("Список файлов", "ls -la"),
-        ("В домашнюю папку", "cd ~"),
-        ("Очистить экран", "clear"),
-        ("Обновить пакеты", "pkg update && pkg upgrade -y"),
+        (tr("Список файлов", "List files"), "ls -la"),
+        (tr("В домашнюю папку", "Go to home folder"), "cd ~"),
+        (tr("Очистить экран", "Clear the screen"), "clear"),
+        (tr("Обновить пакеты", "Update packages"), "pkg update && pkg upgrade -y"),
         ("git status", "git status"),
         ("git pull", "git pull"),
-        ("Место на диске", "df -h"),
-        ("Память", "free -h"),
-        ("Мои IP-адреса", "ip -brief addr"),
-        ("Проверка сети", "ping -c 3 1.1.1.1"),
+        (tr("Место на диске", "Disk space"), "df -h"),
+        (tr("Память", "Memory"), "free -h"),
+        (tr("Мои IP-адреса", "My IP addresses"), "ip -brief addr"),
+        (tr("Проверка сети", "Check the network"), "ping -c 3 1.1.1.1"),
     ]
     .into_iter()
     .map(|(n, t)| Snippet::new(n.into(), t.into(), true))
@@ -135,6 +161,8 @@ pub enum MacroStep {
     Key(String),
     DelayMs(u64),
     Clipboard,
+    /// Дождаться, пока оболочка снова примет команду.
+    Prompt,
 }
 
 fn read(path: &Path) -> io::Result<Option<String>> {
@@ -158,20 +186,20 @@ impl Book {
             button
         };
         let mut phone = Button::new();
-        phone.name = "Буфер телефона".into();
+        phone.name = tr("Буфер телефона", "Phone clipboard").into();
         phone.steps = vec![json!({"t": "clip"})];
         Ok(Self {
             items: vec![
-                key("Копировать", "CTRL", "C"),
-                key("Вставить", "CTRL", "V"),
-                key("Вырезать", "CTRL", "X"),
-                key("Выделить всё", "CTRL", "A"),
-                key("Отменить", "CTRL", "Z"),
-                key("Повторить", "CTRL+SHIFT", "Z"),
-                key("Сохранить", "CTRL", "S"),
-                key("Найти", "CTRL", "F"),
+                key(tr("Копировать", "Copy"), "CTRL", "C"),
+                key(tr("Вставить", "Paste"), "CTRL", "V"),
+                key(tr("Вырезать", "Cut"), "CTRL", "X"),
+                key(tr("Выделить всё", "Select all"), "CTRL", "A"),
+                key(tr("Отменить", "Undo"), "CTRL", "Z"),
+                key(tr("Повторить", "Redo"), "CTRL+SHIFT", "Z"),
+                key(tr("Сохранить", "Save"), "CTRL", "S"),
+                key(tr("Найти", "Find"), "CTRL", "F"),
                 phone,
-                key("Выйти", "CTRL", "Q"),
+                key(tr("Выйти", "Quit"), "CTRL", "Q"),
             ],
             ..Self::default()
         })
@@ -201,7 +229,7 @@ impl Book {
             output.sync_all()?;
             if read(path)?.as_deref() != self.source.as_deref() {
                 return Err(io::Error::other(
-                    "Файл изменился. Откройте редактор заново.",
+                    tr("Файл изменился. Откройте редактор заново.", "The file has changed. Open the editor again."),
                 ));
             }
             fs::rename(&tmp, path)
@@ -218,114 +246,133 @@ impl Book {
         self.visit(index, &mut Vec::new(), &mut emit)
     }
 
-    fn visit(
-        &self,
-        index: usize,
-        stack: &mut Vec<usize>,
-        emit: &mut impl FnMut(MacroStep) -> bool,
-    ) -> bool {
+    fn visit(&self, index: usize, stack: &mut Vec<usize>, emit: &mut impl FnMut(MacroStep) -> bool) -> bool {
         let Some(button) = self.items.get(index) else {
             return false;
         };
-        if stack.len() > 8 || stack.contains(&index) {
+        if stack.len() > DEPTH || stack.contains(&index) {
             return false;
         }
         stack.push(index);
-        let mut held = Vec::<&str>::new();
-        for _ in 0..button.repeat.clamp(1, 99) {
-            for step in &button.steps {
-                let key = step["k"].as_str().unwrap_or("");
-                let ms = step["ms"].as_u64().unwrap_or(100).min(60_000);
-                let kind = step["t"].as_str().unwrap_or("key");
-                let ok = match kind {
-                    "text" => emit(MacroStep::Text(
-                        step["s"].as_str().unwrap_or_default().into(),
-                    )),
-                    "clip" => emit(MacroStep::Clipboard),
-                    "delay" => emit(MacroStep::DelayMs(ms)),
-                    "macro" => self
-                        .items
-                        .iter()
-                        .position(|b| step["s"] == b.id)
-                        .is_some_and(|i| self.visit(i, stack, emit)),
-                    "key" | "combo" | "hold" => {
-                        let action = step["a"].as_str().unwrap_or("tap");
-                        if action == "up" {
-                            held.retain(|&m| m != key);
-                            continue;
-                        }
-                        if matches!(key, "CTRL" | "ALT" | "SHIFT") {
-                            if action == "down" && !held.contains(&key) {
-                                held.push(key);
-                            }
-                        } else if !matches!(key, "SUPER" | "PRTSC" | "MENU" | "") {
-                            let mut mods = held.clone();
-                            mods.extend(
-                                step["mods"]
-                                    .as_str()
-                                    .unwrap_or("")
-                                    .split('+')
-                                    .filter(|s| !s.is_empty()),
-                            );
-                            mods.push(key);
-                            if !emit(MacroStep::Key(mods.join("+"))) {
-                                return false;
-                            }
-                        }
-                        kind != "hold" || emit(MacroStep::DelayMs(ms))
-                    }
-                    _ => false,
-                };
-                if !ok {
-                    return false;
+        let mut held = Vec::new();
+        let done = (0..button.repeat.clamp(1, MAX_REPEAT)).all(|_| self.run(&button.steps, 0, &mut held, stack, emit));
+        stack.pop();
+        done
+    }
+
+    fn run<'a>(
+        &'a self, steps: &'a [Value], depth: usize, held: &mut Vec<&'a str>, stack: &mut Vec<usize>,
+        emit: &mut impl FnMut(MacroStep) -> bool,
+    ) -> bool {
+        for step in steps {
+            let key = step["k"].as_str().unwrap_or("");
+            let ms = step["ms"].as_u64().unwrap_or(100).min(MAX_DELAY);
+            let kind = step["t"].as_str().unwrap_or("key");
+            let ok = match kind {
+                "text" => emit(MacroStep::Text(step["s"].as_str().unwrap_or_default().into())),
+                "clip" => emit(MacroStep::Clipboard),
+                "prompt" => emit(MacroStep::Prompt),
+                "delay" => emit(MacroStep::DelayMs(ms)),
+                "macro" => self.called(step).is_some_and(|i| self.visit(i, stack, emit)),
+                "repeat" => {
+                    depth < DEPTH && (0..count(step)).all(|_| self.run(inner(step), depth + 1, held, stack, emit))
                 }
+                "key" | "combo" | "hold" => {
+                    let action = step["a"].as_str().unwrap_or("tap");
+                    if action == "up" {
+                        held.retain(|&m| m != key);
+                        continue;
+                    }
+                    if matches!(key, "CTRL" | "ALT" | "SHIFT") {
+                        if action == "down" && !held.contains(&key) {
+                            held.push(key);
+                        }
+                    } else if !matches!(key, "SUPER" | "PRTSC" | "MENU" | "") {
+                        let mut mods = held.clone();
+                        mods.extend(step["mods"].as_str().unwrap_or("").split('+').filter(|s| !s.is_empty()));
+                        mods.push(key);
+                        if !emit(MacroStep::Key(mods.join("+"))) {
+                            return false;
+                        }
+                    }
+                    kind != "hold" || emit(MacroStep::DelayMs(ms))
+                }
+                _ => false,
+            };
+            if !ok {
+                return false;
             }
         }
-        stack.pop();
         true
     }
-}
 
-impl Book {
+    fn called(&self, step: &Value) -> Option<usize> {
+        self.items.iter().position(|b| step["s"] == b.id)
+    }
+
+    /// Кнопка, которая запускает эту, если такая есть.
+    pub fn caller(&self, id: &str) -> Option<&Button> {
+        fn calls(steps: &[Value], id: &str) -> bool {
+            steps.iter().any(|s| (s["t"] == "macro" && s["s"] == id) || calls(inner(s), id))
+        }
+        self.items.iter().find(|b| b.id != id && calls(&b.steps, id))
+    }
+
     // Check the graph before the first byte reaches the PTY, even for externally edited files.
     pub fn validate(&self, index: usize) -> Result<(), String> {
-        fn check(book: &Book, i: usize, stack: &mut Vec<usize>) -> Result<usize, String> {
-            let b = book.items.get(i).ok_or("Нет такой кнопки")?;
-            if stack.contains(&i) {
-                return Err("Макрос вызывает сам себя через цепочку".into());
+        const LIMIT: usize = 100_000;
+        fn all(book: &Book, steps: &[Value], depth: usize, stack: &mut Vec<usize>) -> Result<usize, String> {
+            if depth > DEPTH {
+                return Err(tr("Слишком много повторов друг в друге", "Too many repeats inside each other").into());
             }
-            if stack.len() > 8 {
-                return Err("Слишком длинная цепочка".into());
-            }
-            if b.steps.is_empty() {
-                return Err("В цепочке есть пустая кнопка".into());
-            }
-            stack.push(i);
-            let mut size = 0;
-            for s in &b.steps {
-                size += if s["t"] == "macro" {
-                    let j = book
-                        .items
-                        .iter()
-                        .position(|b| s["s"] == b.id)
-                        .ok_or("Кнопка в цепочке не найдена")?;
-                    check(book, j, stack)?
-                } else {
-                    1
+            let mut size = 0usize;
+            for s in steps {
+                size += match s["t"].as_str() {
+                    Some("macro") => check(book, book.called(s).ok_or(tr("Макрос из блока «Выполнить» удалён", "The macro in a “Run” block was deleted"))?, stack)?,
+                    Some("repeat") if inner(s).is_empty() => return Err(tr("В блоке «Повторить» пусто", "A “Repeat” block is empty").into()),
+                    Some("repeat") => all(book, inner(s), depth + 1, stack)? * count(s) as usize,
+                    _ => 1,
                 };
-                if size > 100_000 {
-                    break;
+                if size > LIMIT {
+                    return Err(tr("Больше 100 000 шагов за один запуск", "More than 100,000 steps in one run").into());
                 }
             }
+            Ok(size)
+        }
+        fn check(book: &Book, i: usize, stack: &mut Vec<usize>) -> Result<usize, String> {
+            let b = book.items.get(i).ok_or(tr("Нет такой кнопки", "No such button"))?;
+            if stack.contains(&i) {
+                return Err(tr("Макрос запускает сам себя", "The macro runs itself").into());
+            }
+            if stack.len() > DEPTH {
+                return Err(tr("Слишком длинная цепочка макросов", "The chain of macros is too long").into());
+            }
+            if b.steps.is_empty() {
+                return Err(if stack.is_empty() { tr("Добавьте хотя бы один блок", "Add at least one block") } else { tr("Один из запускаемых макросов пуст", "One of the macros it runs is empty") }.into());
+            }
+            stack.push(i);
+            let size = all(book, &b.steps, 0, stack)? * b.repeat.clamp(1, MAX_REPEAT) as usize;
             stack.pop();
-            size *= b.repeat.clamp(1, 99) as usize;
-            if size > 100_000 {
-                return Err("Больше 100 000 шагов за один запуск".into());
+            if size > LIMIT {
+                return Err(tr("Больше 100 000 шагов за один запуск", "More than 100,000 steps in one run").into());
             }
             Ok(size)
         }
         check(self, index, &mut vec![]).map(|_| ())
     }
+}
+
+const DEPTH: usize = 8;
+pub const MAX_REPEAT: u32 = 99;
+pub const MAX_DELAY: u64 = 60_000;
+
+/// Сколько раз повторить блоки внутри `repeat`.
+pub fn count(step: &Value) -> u32 {
+    step["n"].as_u64().unwrap_or(1).clamp(1, MAX_REPEAT.into()) as u32
+}
+/// Блоки внутри `repeat`.
+pub fn inner(step: &Value) -> &[Value] {
+    step["steps"].as_array().map_or(&[], Vec::as_slice)
 }
 
 #[cfg(test)]
@@ -372,5 +419,31 @@ mod tests {
         assert!(b.validate(0).is_err());
         b.items[0].repeat = 1;
         assert!(b.validate(0).is_ok());
+    }
+
+    #[test]
+    fn repeats_nest_and_unknown_modes_do_not_break_the_file() {
+        let raw = json!({"macros":[
+            {"label":"a","mode":"loop","steps":[
+                {"t":"repeat","n":2,"steps":[{"t":"text","s":"x"},{"t":"repeat","n":3,"steps":[{"t":"key","k":"ENTER"}]}]},
+                {"t":"prompt"}]},
+            {"label":"b","mode":"новый","steps":[{"t":"repeat","n":2,"steps":[]}]}]});
+        let b: Book = serde_json::from_value(raw).unwrap();
+        assert_eq!((b.items[0].mode, b.items[1].mode), (Mode::Loop, Mode::Once));
+        let mut out = String::new();
+        assert!(b.validate(0).is_ok() && b.validate(1).is_err());
+        assert!(b.play(0, |s| {
+            out += match s { MacroStep::Text(_) => "x", MacroStep::Key(_) => "-", MacroStep::Prompt => ".", _ => "?" };
+            true
+        }));
+        assert_eq!(out, "x---x---.");
+        let mut deep = json!({"t":"clip"});
+        for _ in 0..12 {
+            deep = json!({"t":"repeat","n":99,"steps":[deep]});
+        }
+        let mut b = Book::default();
+        b.items[0].steps = vec![deep];
+        assert!(b.validate(0).is_err());
+        assert!(!b.play(0, |_| panic!("шаг глубже предела")));
     }
 }

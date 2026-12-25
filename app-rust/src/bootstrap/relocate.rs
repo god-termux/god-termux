@@ -1,4 +1,5 @@
 //! Patch only the byte ranges indexed at packaging time, after verifying the source hash.
+use crate::i18n::tr;
 use super::{digest, invalid, io, Entry, SHIM};
 use crate::paths::{DEFAULT_PACKAGE, TEMPLATE};
 use md5::{Digest, Md5};
@@ -20,7 +21,7 @@ impl<'a> Relocation<'a> {
             || (version == 3 && marker == TEMPLATE && package.len() <= marker.len()))
         {
             return Err(invalid(
-                "Для этого ID нужен переносимый bootstrap с подходящей длиной имени",
+                tr("Для этого ID нужен переносимый bootstrap с подходящей длиной имени", "This app ID needs a relocatable bootstrap with a matching name length"),
             ));
         }
         let mut elf_slot = package.as_bytes().to_vec();
@@ -44,19 +45,19 @@ impl<'a> Relocation<'a> {
     fn patch(&self, buf: &mut Vec<u8>, offsets: &[usize]) -> io::Result<()> {
         let elf = buf.starts_with(b"\x7fELF");
         if !elf && buf.contains(&0) {
-            return Err(invalid("Неизвестный формат двоичного файла"));
+            return Err(invalid(tr("Неизвестный формат двоичного файла", "Unknown binary file format")));
         }
         let marker = self.marker.as_bytes();
         let mut read = 0;
         let mut write = 0;
         for &pos in offsets {
             if pos < read || buf.get(pos..).is_none_or(|s| !s.starts_with(marker)) {
-                return Err(invalid("Неверное смещение имени пакета"));
+                return Err(invalid(tr("Неверное смещение имени пакета", "Invalid package name offset")));
             }
             let end = pos + marker.len();
             if elf {
                 if pos == 0 || buf[pos - 1] != b'/' || !matches!(buf.get(end), Some(b'/' | 0)) {
-                    return Err(invalid("Ожидался компонент пути ELF"));
+                    return Err(invalid(tr("Ожидался компонент пути ELF", "Expected an ELF path component")));
                 }
                 buf[pos..end].copy_from_slice(&self.elf_slot);
             } else {
@@ -113,10 +114,10 @@ fn update_sums(
         .filter(|line| !line.is_empty())
     {
         if line.get(width..width + 2) != Some(b"  ") {
-            return Err(invalid("Некорректный список контрольных сумм"));
+            return Err(invalid(tr("Некорректный список контрольных сумм", "Invalid checksum list")));
         }
         let file = std::str::from_utf8(&line[width + 2..])
-            .map_err(|_| invalid("Некорректное имя файла"))?;
+            .map_err(|_| invalid(tr("Некорректное имя файла", "Invalid file name")))?;
         if let Some(sum) = file.strip_prefix(root).and_then(|f| sums.get(f)) {
             line[..width].copy_from_slice(sum.as_bytes());
         }

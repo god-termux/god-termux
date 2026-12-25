@@ -1,385 +1,654 @@
-//! GPUI editor. All changes stay in a private copy until explicit save.
+//! Редактор макросов. Макрос собирается из блоков, как алгоритм: блоки идут сверху вниз,
+//! «Повторить» охватывает другие. Всё меняется в своей копии и попадает в файл только при
+//! сохранении. Рисует редактор `macro_ui`.
+use crate::i18n::tr;
 use crate::{
     jni_bridge, lock,
     macro_player::{self, Trigger},
-    macros::{self, Book, Button, Snippet},
-    theme::ThemePalette,
-    ui_chrome::{CommandSink, UiCommand},
+    macros::{self, Book, Button, Mode, Snippet, MAX_DELAY, MAX_REPEAT},
     Root,
 };
-use gpui::{div, prelude::*, px, AnyElement, FontWeight, Hsla, Pixels};
 use serde_json::{json, Value};
 use std::{
     path::Path,
     sync::atomic::{AtomicI32, Ordering},
 };
 
+/// Строка алгоритма. Повтор хранится началом и концом, поэтому блоки двигаются как в списке.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Row {
+    Step(Value),
+    Open(u32),
+    End,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Field {
     Name,
-    Repeat,
-    Text(bool),
-    Delay,
-    Hold,
-    SnippetName,
+    Text,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Page {
+pub enum Page {
     List,
-    Button,
-    Delete,
-    Steps,
-    Keys,
-    Chain,
-    Snippets,
-    Input(Field),
+    Edit,
     Error,
+}
+/// Что открыто внизу вместо набора блоков.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Sheet {
+    None,
+    Text,
+    Keys,
+    Delay,
+    Count,
+    Call,
+    Delete,
+    Leave,
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kind {
+    Text,
+    Keys,
+    Delay,
+    Repeat,
+    Prompt,
+    Clip,
+    Call,
 }
 #[derive(Clone, Copy, Debug)]
 pub enum Action {
     New,
     List,
     Open(usize),
+    Run(usize),
     Back,
     Save,
-    Preview,
-    Stop,
+    Discard,
     Copy,
-    Move(bool),
     Delete,
     ConfirmDelete,
-    Step(usize),
-    MoveStep(usize, bool),
+    Mode(Mode),
+    Name,
+    /// Новый блок на месте курсора.
+    Add(Kind),
+    /// Касание блока: настроить его и продолжать после него.
+    Row(usize),
     Remove(usize),
-    Keys,
+    /// Курсор сразу под шапкой.
+    Top,
     Key(&'static str),
-    KeyMode(&'static str),
     Mod(&'static str),
-    Clip,
-    Chain,
+    Ms(u32),
+    Count(u32),
     Call(usize),
-    Snippets,
-    Use(usize),
-    Forget(usize),
-    Field(Field),
-    Apply,
-    Clear,
+    /// Нажимать ли Enter после текста.
+    Enter(bool),
+    Snippet(usize),
+    Star,
+    /// Закрыть нижнюю панель.
+    Done,
     Focus,
-    SaveSnippet,
+    /// Перестановка в списке и растягивание повтора за нижний край.
+    Grab(usize),
+    Drag(usize),
+    /// Блок отрывают от алгоритма или берут из набора и несут за пальцем.
+    Lift(usize),
+    Take(Kind),
+    /// Над каким местом его держат. `None` — не над алгоритмом.
+    Over(Option<usize>),
+    Drop,
+    /// Жест прерван: блок возвращается туда, откуда его взяли.
+    Return,
 }
 use Action as A;
 
-pub struct Editor {
-    book: Book,
-    /// Правим кнопки окон, а не терминала.
-    windows: bool,
-    page: Page,
-    index: usize,
-    slot: usize,
-    token: i32,
-    value: String,
-    snippet: Option<(String, bool)>,
-    key_mode: &'static str,
-    key: String,
-    mods: Vec<&'static str>,
-    error: String,
+/// Блоки в руке. В `rows` их в это время нет.
+pub struct Carry {
+    pub part: Vec<Row>,
+    pub to: Option<usize>,
+    /// Откуда взяты. `None` — из набора.
+    pub home: Option<usize>,
 }
-enum Effect {
+
+pub struct Editor {
+    pub book: Book,
+    /// Как книга лежит в файле и какой была, когда открыли макрос.
+    stored: Book,
+    clean: Book,
+    /// Правим кнопки окон, а не терминала.
+    pub windows: bool,
+    pub page: Page,
+    /// Макрос открыт прямо с панели: после него список не нужен.
+    direct: bool,
+    pub index: usize,
+    pub rows: Vec<Row>,
+    /// Куда встанет следующий блок.
+    pub at: usize,
+    /// Блок, который настраивают в нижней панели.
+    pub cur: Option<usize>,
+    pub sheet: Sheet,
+    field: Option<(Field, i32)>,
+    pub mods: Vec<&'static str>,
+    pub drag: Option<usize>,
+    pub carry: Option<Carry>,
+    pub error: String,
+}
+#[derive(Debug, PartialEq)]
+pub enum Effect {
     Stay,
     Close,
+    /// Записать книгу и остаться в списке.
+    Write,
+    /// Записать книгу и выйти из макроса.
     Save,
-    Preview,
+    Run(usize),
+}
+
+/// Раскладывает шаги в строки.
+fn unfold(steps: &[Value], out: &mut Vec<Row>) {
+    for s in steps {
+        if s["t"] == "repeat" {
+            out.push(Row::Open(macros::count(s)));
+            unfold(macros::inner(s), out);
+            out.push(Row::End);
+        } else {
+            out.push(Row::Step(s.clone()));
+        }
+    }
+}
+fn fold(rows: &[Row]) -> Vec<Value> {
+    let mut stack = vec![(1, Vec::new())];
+    for row in rows {
+        match row {
+            Row::Step(s) => stack.last_mut().unwrap().1.push(s.clone()),
+            Row::Open(n) => stack.push((*n, Vec::new())),
+            Row::End if stack.len() > 1 => {
+                let (n, steps) = stack.pop().unwrap();
+                stack.last_mut().unwrap().1.push(json!({"t":"repeat","n":n,"steps":steps}));
+            }
+            Row::End => {}
+        }
+    }
+    stack.swap_remove(0).1
+}
+/// Сколько строк занимает блок вместе со всем, что внутри.
+pub fn span(rows: &[Row], i: usize) -> usize {
+    let mut depth = 0;
+    if matches!(rows.get(i), Some(Row::Open(_))) {
+        for (n, row) in rows[i..].iter().enumerate() {
+            depth += match row {
+                Row::Open(_) => 1,
+                Row::End => -1,
+                Row::Step(_) => 0,
+            };
+            if depth == 0 {
+                return n + 1;
+            }
+        }
+    }
+    1
+}
+/// Насколько вложена каждая строка. Начало и конец повтора стоят снаружи.
+pub fn depths(rows: &[Row]) -> Option<Vec<usize>> {
+    let mut depth = 0usize;
+    let all = rows.iter().map(|row| match row {
+        Row::Step(_) => Some(depth),
+        Row::Open(_) => {
+            depth += 1;
+            Some(depth - 1)
+        }
+        Row::End => {
+            depth = depth.checked_sub(1)?;
+            Some(depth)
+        }
+    });
+    let all = all.collect::<Option<Vec<_>>>()?;
+    (depth == 0).then_some(all)
+}
+
+fn text_of(step: &Value) -> (&str, bool) {
+    let s = step["s"].as_str().unwrap_or("");
+    s.strip_suffix('\r').map_or((s, false), |s| (s, true))
+}
+fn text_step(text: &str, enter: bool) -> Value {
+    json!({"t":"text","s":format!("{text}{}", if enter { "\r" } else { "" })})
+}
+fn short(text: &str) -> String {
+    let line = text.trim().lines().next().unwrap_or("").trim();
+    let mut out: String = line.chars().take(24).collect();
+    if out.len() < line.len() {
+        out.push('…');
+    }
+    out
 }
 
 impl Editor {
-    fn new(book: Book) -> Self {
+    pub fn new(book: Book, windows: bool) -> Self {
         Self {
+            stored: book.clone(),
+            clean: book.clone(),
             book,
-            windows: false,
+            windows,
             page: Page::List,
+            direct: false,
             index: 0,
-            slot: 0,
-            token: 0,
-            value: String::new(),
-            snippet: None,
-            key_mode: "tap",
-            key: String::new(),
+            rows: vec![],
+            at: 0,
+            cur: None,
+            sheet: Sheet::None,
+            field: None,
             mods: vec![],
+            drag: None,
+            carry: None,
             error: String::new(),
         }
     }
-    pub fn input(&mut self, token: i32, text: String) {
-        if matches!(self.page, Page::Input(_)) && self.token == token {
-            self.value = text;
-        }
-    }
-    fn field(&mut self, field: Field, value: String) {
-        static TOKEN: AtomicI32 = AtomicI32::new(3);
-        self.token = TOKEN.fetch_add(1, Ordering::Relaxed);
-        self.page = Page::Input(field);
-        self.value = value;
-    }
-    fn button(&self) -> &Button {
+    pub fn button(&self) -> &Button {
         &self.book.items[self.index]
     }
-    fn step(&self) -> &Value {
-        self.button().steps.get(self.slot).unwrap_or(&Value::Null)
+    pub fn focused(&self, field: Field) -> bool {
+        self.field.is_some_and(|f| f.0 == field)
     }
+    fn focus(&mut self, field: Field) {
+        static TOKEN: AtomicI32 = AtomicI32::new(3);
+        self.field = Some((field, TOKEN.fetch_add(1, Ordering::Relaxed)));
+    }
+    /// Текст блока, который сейчас настраивают, и нажимается ли после него Enter.
+    pub fn text(&self) -> (&str, bool) {
+        match self.cur.and_then(|i| self.rows.get(i)) {
+            Some(Row::Step(s)) => text_of(s),
+            _ => ("", false),
+        }
+    }
+    /// Готовый текст, который совпадает с набранным.
+    pub fn starred(&self) -> Option<usize> {
+        let (text, enter) = self.text();
+        self.book.snippets.iter().position(|s| s.text == text && s.enter == enter)
+    }
+    fn value(&self) -> String {
+        match self.field {
+            Some((Field::Name, _)) => self.button().name.clone(),
+            Some((Field::Text, _)) => self.text().0.into(),
+            None => String::new(),
+        }
+    }
+    pub fn input(&mut self, token: i32, text: String) {
+        match self.field {
+            Some((Field::Name, t)) if t == token => self.book.items[self.index].name = text,
+            Some((Field::Text, t)) if t == token => self.set_text(&text, self.text().1),
+            _ => {}
+        }
+    }
+    #[cfg(test)]
+    pub fn type_text(&mut self, text: &str) {
+        self.input(self.field.unwrap().1, text.into());
+    }
+    fn set_text(&mut self, text: &str, enter: bool) {
+        if let Some(Row::Step(s)) = self.cur.and_then(|i| self.rows.get_mut(i)) {
+            *s = text_step(text, enter);
+            self.keep();
+        }
+    }
+    /// Переносит строки в книгу.
+    fn keep(&mut self) {
+        self.book.items[self.index].steps = fold(&self.rows);
+    }
+    pub fn dirty(&self) -> bool {
+        self.book != self.clean
+    }
+    /// Имя, если его не придумали: первый блок макроса.
+    pub fn auto_name(&self) -> String {
+        let first = self.rows.iter().find_map(|r| match r {
+            Row::Step(s) => Some(short(crate::macro_ui::value(&self.book, s).trim_end_matches('↵'))),
+            _ => None,
+        });
+        first.filter(|s| !s.is_empty()).unwrap_or_else(|| tr("Макрос", "Macro").into())
+    }
+
+    fn edit(&mut self, index: usize) {
+        let Some(b) = self.book.items.get_mut(index) else { return };
+        // Повтор всего макроса теперь такой же блок, как остальные.
+        let n = std::mem::replace(&mut b.repeat, 1).min(MAX_REPEAT);
+        if n > 1 && !b.steps.is_empty() {
+            let steps = std::mem::take(&mut b.steps);
+            b.steps.push(json!({"t":"repeat","n":n,"steps":steps}));
+        }
+        self.rows.clear();
+        unfold(&b.steps, &mut self.rows);
+        (self.index, self.at, self.page) = (index, self.rows.len(), Page::Edit);
+        self.close_sheet();
+        self.clean = self.book.clone();
+    }
+    fn close_sheet(&mut self) {
+        // Пустой «Напечатать» ничего не делает.
+        if let (Sheet::Text, Some(i)) = (self.sheet, self.cur) {
+            if self.text().0.is_empty() {
+                self.remove(i);
+            }
+        }
+        (self.sheet, self.cur, self.field) = (Sheet::None, None, None);
+        self.mods.clear();
+    }
+    /// Закрывает панель перед действием со строкой `i` и говорит, где она теперь.
+    fn settle(&mut self, i: usize) -> Option<usize> {
+        let (before, cur) = (self.rows.len(), self.cur);
+        self.close_sheet();
+        match cur.filter(|_| self.rows.len() < before) {
+            Some(c) if c == i => None,
+            Some(c) if c < i => Some(i - 1),
+            _ => Some(i),
+        }
+        .filter(|&i| i < self.rows.len())
+    }
+    fn remove(&mut self, i: usize) {
+        let end = i + span(&self.rows, i);
+        if end > i + 1 {
+            // Блоки внутри повтора остаются на месте.
+            self.rows.remove(end - 1);
+            self.at -= usize::from(self.at >= end);
+        }
+        self.rows.remove(i);
+        self.at -= usize::from(self.at > i);
+        self.keep();
+    }
+    fn insert(&mut self, step: Value) {
+        self.rows.insert(self.at, Row::Step(step));
+        self.at += 1;
+        self.keep();
+    }
+    /// Меняет настраиваемый блок или ставит новый.
     fn put(&mut self, step: Value) {
-        let steps = &mut self.book.items[self.index].steps;
-        if let Some(old) = steps.get_mut(self.slot) {
-            *old = step;
-        } else {
-            steps.push(step);
+        match self.cur.and_then(|i| self.rows.get_mut(i)) {
+            Some(row) => *row = Row::Step(step),
+            None => return self.insert(step),
         }
-        self.page = Page::Button;
+        self.keep();
+        self.close_sheet();
     }
-    fn key_step(&mut self, ms: Option<u32>) {
-        let key = &self.key;
-        let step = if let Some(ms) = ms {
-            json!({"t":"hold","k":key,"ms":ms})
-        } else if !self.mods.is_empty() {
-            json!({"t":"combo","k":key,"mods":self.mods.join("+")})
-        } else {
-            json!({"t":"key","k":key,"a":self.key_mode})
-        };
-        self.put(step);
-    }
-    fn apply(&mut self) -> Result<(), String> {
-        let Page::Input(field) = self.page else {
-            return Ok(());
-        };
-        let num = |lo, hi| {
-            self.value
-                .trim()
-                .parse::<u32>()
-                .ok()
-                .filter(|n| (lo..=hi).contains(n))
-                .ok_or_else(|| format!("Введите число от {lo} до {hi}"))
-        };
-        match field {
-            Field::Name => {
-                let name = self.value.trim();
-                if name.is_empty() {
-                    return Err("Введите название".into());
-                }
-                self.book.items[self.index].name = name.into();
-                self.page = Page::Button;
-            }
-            Field::Repeat => {
-                self.book.items[self.index].repeat = num(1, 99)?;
-                self.page = Page::Button;
-            }
-            Field::Text(enter) => {
-                if self.value.is_empty() {
-                    return Err("Введите текст".into());
-                }
-                self.put(json!({"t":"text","s":format!("{}{}",self.value,if enter{"\r"}else{""})}));
-            }
-            Field::Delay => self.put(json!({"t":"delay","ms":num(0,60000)?})),
-            Field::Hold => self.key_step(Some(num(0, 60000)?)),
-            Field::SnippetName => {
-                let (text, enter) = self.snippet.take().unwrap();
-                let name = self.value.trim();
-                let s = Snippet::new(
-                    if name.is_empty() {
-                        text.chars().take(24).collect()
-                    } else {
-                        name.into()
-                    },
-                    text,
-                    enter,
-                );
-                self.put(s.step());
-                self.book.snippets.push(s);
-            }
+    fn setup(&mut self, i: usize, sheet: Sheet) {
+        (self.cur, self.sheet) = (Some(i), sheet);
+        if sheet == Sheet::Text {
+            self.focus(Field::Text);
         }
-        Ok(())
     }
-    fn update(&mut self, action: Action) -> Result<Effect, String> {
+    /// Строки нового блока.
+    fn fresh(&self, kind: Kind) -> Vec<Row> {
+        let step = match kind {
+            Kind::Repeat => return vec![Row::Open(2), Row::End],
+            // Чаще всего печатают команду, поэтому Enter включён сразу.
+            Kind::Text => text_step("", !self.windows),
+            Kind::Delay => json!({"t":"delay","ms":500}),
+            Kind::Prompt => json!({"t":"prompt"}),
+            Kind::Clip => json!({"t":"clip"}),
+            Kind::Keys => json!({"t":"key","k":"ENTER","a":"tap"}),
+            Kind::Call => {
+                let other = self.book.items.iter().enumerate().find(|(i, _)| *i != self.index);
+                other.map_or(Value::Null, |(_, b)| json!({"t":"macro","k":b.name,"s":b.id}))
+            }
+        };
+        vec![Row::Step(step)]
+    }
+    /// Ставит новый блок и сразу открывает его настройку.
+    fn place(&mut self, i: usize, rows: Vec<Row>) {
+        self.at = i + rows.len();
+        self.rows.splice(i..i, rows);
+        self.keep();
+        self.open_row(i);
+    }
+    /// Открывает настройку блока; следующий встанет после него.
+    fn open_row(&mut self, i: usize) {
+        self.at = i + 1;
+        let sheet = match &self.rows[i] {
+            Row::Open(_) => Sheet::Count,
+            Row::End => Sheet::None,
+            Row::Step(s) => match s["t"].as_str().unwrap_or("key") {
+                "text" => Sheet::Text,
+                "delay" => Sheet::Delay,
+                "macro" => Sheet::Call,
+                "key" | "combo" | "hold" => {
+                    let mods = s["mods"].as_str().unwrap_or("");
+                    self.mods = ["CTRL", "ALT", "SHIFT"].into_iter().filter(|m| mods.split('+').any(|s| s == *m)).collect();
+                    Sheet::Keys
+                }
+                _ => Sheet::None,
+            },
+        };
+        if sheet != Sheet::None {
+            self.setup(i, sheet);
+        }
+    }
+    /// Переносит блок так, чтобы он встал на место строки `to`.
+    fn shift(&mut self, to: usize) {
+        let Some(from) = self.drag else { return };
+        if self.page == Page::List {
+            if to < self.book.items.len() {
+                let b = self.book.items.remove(from);
+                self.book.items.insert(to, b);
+                self.drag = Some(to);
+            }
+            return;
+        }
+        let mut rows = self.rows.clone();
+        let part: Vec<Row> = rows.drain(from..from + span(&self.rows, from)).collect();
+        let to = to.min(rows.len());
+        let end = to + part.len();
+        rows.splice(to..to, part);
+        // Конец повтора не может оказаться выше начала.
+        if depths(&rows).is_some() {
+            (self.rows, self.drag, self.at) = (rows, Some(to), end);
+            self.keep();
+        }
+    }
+    pub fn update(&mut self, action: Action) -> Result<Effect, String> {
         self.error.clear();
+        if self.carry.is_some() && !matches!(action, A::Over(_) | A::Drop | A::Return) {
+            self.update(A::Return)?;
+        }
         match action {
             A::List => self.page = Page::List,
             A::New => {
-                self.index = self.book.items.len();
+                self.close_sheet();
                 self.book.items.push(Button::new());
-                self.page = Page::Button;
+                self.edit(self.book.items.len() - 1);
             }
-            A::Open(i) => {
-                self.index = i;
-                self.page = Page::Button;
-            }
+            A::Open(i) => self.edit(i),
+            A::Run(i) => return Ok(Effect::Run(i)),
             A::Back => {
-                self.page = match self.page {
-                    Page::List | Page::Button | Page::Error => return Ok(Effect::Close),
-                    Page::Steps | Page::Delete | Page::Input(Field::Name | Field::Repeat) => {
-                        Page::Button
-                    }
-                    Page::Input(Field::SnippetName) => {
-                        let (s, enter) = self.snippet.take().unwrap();
-                        self.field(Field::Text(enter), s);
-                        self.page
-                    }
-                    Page::Input(Field::Hold) => Page::Keys,
-                    _ => Page::Steps,
+                if self.sheet != Sheet::None {
+                    self.close_sheet();
+                } else if self.page != Page::Edit {
+                    return Ok(Effect::Close);
+                } else if self.dirty() {
+                    self.field = None;
+                    self.sheet = Sheet::Leave;
+                } else {
+                    return self.update(A::Discard);
                 }
+            }
+            A::Discard => {
+                self.close_sheet();
+                self.book = self.stored.clone();
+                if self.direct {
+                    return Ok(Effect::Close);
+                }
+                self.page = Page::List;
+            }
+            A::Save => {
+                self.close_sheet();
+                self.book.validate(self.index)?;
+                let name = self.button().name.trim().to_owned();
+                let name = if name.is_empty() { self.auto_name() } else { name };
+                self.book.items[self.index].name = name;
+                return Ok(Effect::Save);
             }
             A::Copy => {
-                if self.button().steps.is_empty() || self.button().name.trim().is_empty() {
-                    return Err("Сначала добавьте название и шаги".into());
-                }
+                self.close_sheet();
+                self.book.validate(self.index)?;
                 let mut b = self.button().clone();
                 b.id = macros::new_id();
-                b.name.push_str(" (копия)");
+                b.name = trf!("{} (копия)", "{} (copy)", if b.name.is_empty() { self.auto_name() } else { b.name });
                 self.index += 1;
                 self.book.items.insert(self.index, b);
             }
-            A::Move(up) => {
-                let j = neighbor(self.index, up, self.book.items.len());
-                self.book.items.swap(self.index, j);
-                self.index = j;
+            A::Delete => {
+                self.close_sheet();
+                self.sheet = Sheet::Delete;
             }
-            A::Delete => self.page = Page::Delete,
             A::ConfirmDelete => {
-                if self.book.items.iter().any(|b| {
-                    b.id != self.button().id
-                        && b.steps
-                            .iter()
-                            .any(|s| s["t"] == "macro" && s["s"] == self.button().id)
-                }) {
-                    return Err("Эта кнопка используется в цепочке. Сначала уберите ссылку.".into());
+                if let Some(b) = self.book.caller(&self.button().id) {
+                    return Err(trf!("Этот макрос запускает «{}». Сначала уберите блок «Выполнить» там.", "This macro is run by “{}”. Remove the “Run” block there first.", b.name));
                 }
+                self.sheet = Sheet::None;
+                // Незаконченные правки удаляемого макроса не нужны, остальные уже в файле.
+                self.book.items.remove(self.index);
                 return Ok(Effect::Save);
             }
-            A::Preview | A::Save => {
-                let button = &mut self.book.items[self.index];
-                if button.steps.is_empty() {
-                    return Err("Добавьте хотя бы один шаг".into());
-                }
-                if button.name.is_empty() {
-                    button.name = "Кнопка".into();
-                }
-                self.book.validate(self.index)?;
-                return Ok(if matches!(action, A::Save) {
-                    Effect::Save
-                } else {
-                    Effect::Preview
-                });
+            A::Mode(m) => self.book.items[self.index].mode = m,
+            A::Name => {
+                self.close_sheet();
+                self.focus(Field::Name);
             }
-            A::Step(i) => {
-                self.slot = i;
-                self.page = Page::Steps;
+            A::Top => {
+                self.close_sheet();
+                self.at = 0;
             }
-            A::MoveStep(i, up) => {
-                let steps = &mut self.book.items[self.index].steps;
-                let j = neighbor(i, up, steps.len());
-                steps.swap(i, j);
+            A::Add(kind) => {
+                self.close_sheet();
+                match kind {
+                    // Клавиши и макрос сначала выбирают, а потом ставят.
+                    Kind::Keys => self.sheet = Sheet::Keys,
+                    Kind::Call => self.sheet = Sheet::Call,
+                    _ => self.place(self.at, self.fresh(kind)),
+                }
+            }
+            A::Row(i) => {
+                let same = self.cur == Some(i);
+                let Some(i) = self.settle(i).filter(|_| !same) else { return Ok(Effect::Stay) };
+                // Один Enter — это клавиша, а не пустой текст.
+                if matches!(&self.rows[i], Row::Step(s) if s["t"] == "text" && text_of(s).0.is_empty()) {
+                    self.rows[i] = Row::Step(json!({"t":"key","k":"ENTER","a":"tap"}));
+                    self.keep();
+                }
+                self.open_row(i);
             }
             A::Remove(i) => {
-                self.book.items[self.index].steps.remove(i);
-            }
-            A::Field(f) => {
-                let s = self.step();
-                let text = match f {
-                    Field::Name => self.button().name.clone(),
-                    Field::Repeat => self.button().repeat.to_string(),
-                    Field::Text(_) => {
-                        if s["t"] == "text" {
-                            let v = s["s"].as_str().unwrap_or("");
-                            v.strip_suffix('\r').unwrap_or(v).into()
-                        } else {
-                            String::new()
-                        }
-                    }
-                    Field::Delay | Field::Hold => s["ms"]
-                        .as_u64()
-                        .unwrap_or(if f == Field::Delay { 500 } else { 1000 })
-                        .to_string(),
-                    Field::SnippetName => String::new(),
-                };
-                self.field(f, text);
-            }
-            A::Keys => {
-                self.key_mode = match (self.step()["t"].as_str(), self.step()["a"].as_str()) {
-                    (Some("hold"), _) => "hold",
-                    (_, Some("down")) => "down",
-                    (_, Some("up")) => "up",
-                    _ => "tap",
-                };
-                let mods = self.step()["mods"].as_str().unwrap_or("");
-                self.mods = ["CTRL", "ALT", "SHIFT"]
-                    .into_iter()
-                    .filter(|m| mods.split('+').any(|s| s == *m))
-                    .collect();
-                self.page = Page::Keys;
+                if let Some(i) = self.settle(i) {
+                    self.remove(i);
+                }
             }
             A::Mod(m) => {
-                self.key_mode = "tap";
                 if self.mods.contains(&m) {
                     self.mods.retain(|&v| v != m);
                 } else {
                     self.mods.push(m);
                 }
             }
-            A::KeyMode(mode) => {
-                self.key_mode = mode;
-                self.mods.clear();
-            }
             A::Key(k) => {
-                self.key = k.into();
-                if self.key_mode == "hold" {
-                    return self.update(A::Field(Field::Hold));
-                }
-                self.key_step(None);
+                let mods = std::mem::take(&mut self.mods).join("+");
+                self.put(if mods.is_empty() {
+                    json!({"t":"key","k":k,"a":"tap"})
+                } else {
+                    json!({"t":"combo","k":k,"mods":mods})
+                });
             }
-            A::Clip => self.put(json!({"t":"clip"})),
-            A::Chain => self.page = Page::Chain,
+            A::Ms(ms) => {
+                if let Some(Row::Step(s)) = self.cur.and_then(|i| self.rows.get_mut(i)) {
+                    s["ms"] = u64::from(ms).min(MAX_DELAY).into();
+                    self.keep();
+                }
+            }
+            A::Count(n) => {
+                if let Some(Row::Open(old)) = self.cur.and_then(|i| self.rows.get_mut(i)) {
+                    *old = n.clamp(1, MAX_REPEAT);
+                    self.keep();
+                }
+            }
             A::Call(i) => {
                 let b = &self.book.items[i];
                 self.put(json!({"t":"macro","k":b.name,"s":b.id}));
+                self.close_sheet();
             }
-            A::Snippets => self.page = Page::Snippets,
-            A::Use(i) => self.put(self.book.snippets[i].step()),
-            A::Forget(i) => {
-                self.book.snippets.remove(i);
+            A::Enter(on) => {
+                let text = self.text().0.to_owned();
+                self.set_text(&text, on);
             }
-            A::SaveSnippet => {
-                let Page::Input(Field::Text(enter)) = self.page else {
-                    return Ok(Effect::Stay);
-                };
-                if self.value.is_empty() {
-                    return Err("Введите текст".into());
+            A::Snippet(i) => {
+                let s = self.book.snippets[i].clone();
+                self.set_text(&s.text, s.enter);
+                self.focus(Field::Text);
+            }
+            A::Star => {
+                let (text, enter) = self.text();
+                if let Some(i) = self.starred() {
+                    self.book.snippets.remove(i);
+                } else if !text.trim().is_empty() {
+                    let s = Snippet::new(short(text), text.into(), enter);
+                    self.book.snippets.insert(0, s);
                 }
-                self.snippet = Some((std::mem::take(&mut self.value), enter));
-                self.field(Field::SnippetName, String::new());
             }
-            A::Focus | A::Stop => (),
-            A::Clear => self.field(
-                match self.page {
-                    Page::Input(f) => f,
-                    _ => return Ok(Effect::Stay),
-                },
-                String::new(),
-            ),
-            A::Apply => self.apply()?,
+            A::Done => self.close_sheet(),
+            A::Focus => {
+                if self.field.is_none() && self.sheet == Sheet::Text {
+                    self.focus(Field::Text);
+                }
+            }
+            A::Grab(i) => {
+                self.drag = if self.page == Page::List { Some(i).filter(|&i| i < self.book.items.len()) } else { self.settle(i) };
+            }
+            A::Drag(to) => self.shift(to),
+            A::Lift(i) => {
+                if let Some(i) = self.settle(i) {
+                    let part = self.rows.drain(i..i + span(&self.rows, i)).collect();
+                    self.carry = Some(Carry { part, to: Some(i), home: Some(i) });
+                    self.at = self.rows.len();
+                }
+            }
+            A::Take(kind) => {
+                self.close_sheet();
+                self.carry = Some(Carry { part: self.fresh(kind), to: None, home: None });
+            }
+            A::Over(to) => {
+                let end = self.rows.len();
+                if let Some(c) = &mut self.carry {
+                    c.to = to.map(|to| to.min(end));
+                }
+            }
+            A::Return => {
+                if let Some(Carry { part, home: Some(home), .. }) = self.carry.take() {
+                    self.rows.splice(home..home, part);
+                    self.at = self.rows.len();
+                }
+                self.drag = None;
+            }
+            A::Drop if self.carry.is_some() => {
+                let Some(Carry { part, to, home }) = self.carry.take() else { return Ok(Effect::Stay) };
+                match (to, home) {
+                    (Some(to), None) => self.place(to, part),
+                    (Some(to), Some(_)) => {
+                        self.at = to + part.len();
+                        self.rows.splice(to..to, part);
+                        self.keep();
+                    }
+                    // Блок отпустили над набором: он удалён.
+                    (None, _) => {
+                        self.at = self.at.min(self.rows.len());
+                        self.keep();
+                    }
+                }
+            }
+            A::Drop => {
+                let moved = self.drag.take().is_some();
+                if moved && self.page == Page::List && self.book != self.stored {
+                    return Ok(Effect::Write);
+                }
+            }
         }
         Ok(Effect::Stay)
-    }
-}
-fn neighbor(i: usize, up: bool, n: usize) -> usize {
-    if up {
-        i.saturating_sub(1)
-    } else {
-        (i + 1).min(n - 1)
     }
 }
 
 impl Root {
     pub(super) fn edit_macros(&mut self, action: Action) {
-        if matches!(action, A::Stop) {
-            lock(&self.core).player.stop();
-            return;
-        }
         let (previous, windows) = {
             let mut c = lock(&self.core);
             let previous = c.editor.take();
@@ -392,495 +661,80 @@ impl Root {
         let mut editor = if let Some(e) = previous {
             e
         } else {
-            if !matches!(action, A::New | A::List) {
+            if !matches!(action, A::New | A::List | A::Open(_)) {
                 return;
             }
             lock(&self.core).player.stop();
             match if windows { Book::load_windows(&path) } else { Book::load(&path) } {
                 Ok(book) => {
                     lock(&self.core).set_macros(windows, book.clone());
-                    Editor { windows, ..Editor::new(book) }
+                    Editor { direct: !matches!(action, A::List), ..Editor::new(book, windows) }
                 }
                 Err(e) => {
-                    let mut ed = Editor::new(Book::default());
+                    let mut ed = Editor::new(Book::default(), windows);
                     ed.page = Page::Error;
-                    ed.error = format!("Не удалось открыть {file}. {e}");
+                    ed.error = trf!("Не удалось открыть {file}. {e}", "Could not open {file}. {e}");
                     lock(&self.core).editor = Some(ed);
                     return;
                 }
             }
         };
-        let old_token = matches!(editor.page, Page::Input(_)).then_some(editor.token);
-        let mut close = false;
-        let mut preview = None;
         if editor.page == Page::Error {
-            close = true;
-        } else {
-            match editor.update(action) {
-                Ok(Effect::Save) => {
-                    let mut saved = editor.book.clone();
-                    if matches!(action, A::ConfirmDelete) {
-                        saved.items.remove(editor.index);
-                    }
-                    match saved.save(&path) {
-                        Ok(()) => {
-                            let mut c = lock(&self.core);
-                            c.player.stop();
-                            c.set_macros(windows, saved);
-                            close = true;
-                        }
-                        Err(e) => editor.error = format!("Не удалось сохранить. {e}"),
-                    }
-                }
-                Ok(Effect::Close) => {
-                    lock(&self.core).player.stop();
-                    close = true;
-                }
-                Ok(Effect::Preview) => preview = Some((editor.index, editor.book.clone())),
-                Ok(Effect::Stay) => (),
-                Err(e) => editor.error = e,
-            }
+            return;
         }
-        let new_token = matches!(editor.page, Page::Input(_)).then_some(editor.token);
-        let multiline = matches!(editor.page, Page::Input(Field::Text(_)));
-        let value = editor.value.clone();
+        let old = editor.field;
+        let (rows, page) = (editor.rows.len(), editor.page);
+        let mut run = None;
+        let mut close = false;
+        match editor.update(action) {
+            Ok(Effect::Stay) => (),
+            Ok(Effect::Close) => close = true,
+            Ok(Effect::Run(i)) => (close, run) = (true, Some(i)),
+            Ok(effect) => match editor.book.save(&path) {
+                Ok(()) => {
+                    let mut c = lock(&self.core);
+                    c.player.stop();
+                    c.set_macros(windows, editor.book.clone());
+                    editor.stored = editor.book.clone();
+                    if effect == Effect::Save {
+                        (close, editor.page) = (editor.direct, Page::List);
+                    }
+                }
+                Err(e) => {
+                    editor.error = trf!("Не удалось сохранить. {e}", "Could not save. {e}");
+                    if effect == Effect::Write || matches!(action, A::ConfirmDelete) {
+                        editor.book = editor.stored.clone();
+                        editor.page = Page::List;
+                    }
+                }
+            },
+            Err(e) => editor.error = e,
+        }
+        if editor.page != page {
+            self.macro_view.scroll.set_offset(Default::default());
+        } else if editor.rows.len() > rows {
+            // Шапка тоже строка прокрутки, поэтому последний добавленный блок — это `at`.
+            self.macro_view.scroll.scroll_to_item(editor.at);
+        }
+        let field = editor.field.filter(|_| !close);
+        let value = editor.value();
         if !close {
             lock(&self.core).editor = Some(editor);
         }
-        if matches!(action, A::Focus) {
+        if field.is_some() && matches!(action, A::Focus) {
             self.set_keyboard(true);
         }
-        if old_token != new_token {
-            if let Some(token) = new_token {
-                jni_bridge::set_editor(Some(&value), token, multiline);
+        if old != field {
+            if let Some((field, token)) = field {
+                jni_bridge::set_editor(Some(&value), token, field == Field::Text);
                 self.set_keyboard(true);
             } else {
                 self.set_keyboard(false);
                 jni_bridge::set_draft(None);
             }
         }
-        if let Some((index, book)) = preview {
-            lock(&self.core).player.stop();
-            macro_player::start(&self.core, index, Trigger::Once, Some(book.into()));
-        }
-    }
-}
-
-fn describe(book: &Book, s: &Value) -> String {
-    let key = s["k"].as_str().unwrap_or("");
-    let ms = s["ms"].as_u64().unwrap_or(100);
-    match s["t"].as_str() {
-        Some("text") => {
-            let text = s["s"].as_str().unwrap_or("");
-            let (label, t) = if let Some(t) = text.strip_suffix('\r') {
-                ("Команда", t)
-            } else {
-                ("Текст", text)
-            };
-            format!("{label} · {}", t.replace(['\n', '\r'], " ↵ "))
-        }
-        Some("macro") => format!(
-            "Запуск · {}",
-            book.items
-                .iter()
-                .find(|b| s["s"] == b.id)
-                .map_or(key, |b| &b.name)
-        ),
-        Some("clip") => "Буфер обмена".into(),
-        Some("delay") => format!("Пауза · {ms} мс"),
-        Some("hold") => format!("{key} · держать {ms} мс"),
-        Some("combo") => format!("{}+{key}", s["mods"].as_str().unwrap_or("")),
-        _ => format!(
-            "{}{}",
-            match s["a"].as_str() {
-                Some("down") => "Зажать ",
-                Some("up") => "Отпустить ",
-                _ => "",
-            },
-            key
-        ),
-    }
-}
-
-impl Editor {
-    pub fn render(
-        &self,
-        t: &ThemePalette,
-        top: Pixels,
-        bottom: Pixels,
-        playing: bool,
-        sink: CommandSink,
-    ) -> AnyElement {
-        let counter = std::cell::Cell::new(0usize);
-        let btn = |label: String, cmd: A, bg: Hsla, fg: Hsla| {
-            let id = counter.get();
-            counter.set(id + 1);
-            let send = sink.clone();
-            div()
-                .id(("macro-action", id))
-                .h(px(40.))
-                .min_w(px(36.))
-                .px(px(10.))
-                .rounded(px(11.))
-                .bg(bg)
-                .text_color(fg)
-                .text_size(px(14.))
-                .font_weight(FontWeight::MEDIUM)
-                .flex()
-                .items_center()
-                .justify_center()
-                .active(|s| s.opacity(0.65))
-                .on_click(move |_, w, cx| {
-                    cx.stop_propagation();
-                    send(UiCommand::EditMacros(cmd), w, cx);
-                })
-                .child(div().truncate().child(label))
-        };
-        let basic = |label: &str, cmd| btn(label.into(), cmd, t.surface2, t.text);
-        let primary = |label: &str, cmd| btn(label.into(), cmd, t.accent, t.on_accent);
-        let danger = |label: &str, cmd| btn(label.into(), cmd, t.surface2, t.danger);
-        let toggle = |label: &str, cmd, selected| {
-            if selected {
-                primary(label, cmd)
-            } else {
-                basic(label, cmd)
-            }
-        };
-        let row = || {
-            div()
-                .w_full()
-                .flex()
-                .flex_shrink_0()
-                .gap(px(5.))
-                .items_center()
-        };
-        let hint = |s: &str| {
-            div()
-                .text_color(t.text2)
-                .text_size(px(13.))
-                .child(s.to_owned())
-        };
-        let mut body = div()
-            .id(("macro-scroll", self.page_id()))
-            .flex_1()
-            .min_h(px(0.))
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .py(px(6.));
-        let mut footer = row();
-        let mut title = if self.windows { "Макросы окон" } else { "Макросы" };
-        let mut back = "Назад";
-        match self.page {
-            Page::Error => back = "Закрыть",
-            Page::List => {
-                back = "Закрыть";
-                body=body.child(hint("Выберите кнопку для правки. Удержание повторяет макрос, двойное касание включает цикл. Ещё одно касание останавливает его."));
-                for (i, b) in self.book.items.iter().enumerate() {
-                    body = body.child(
-                        basic(
-                            &format!("{}   {}   ×{}", i + 1, b.name, b.repeat),
-                            A::Open(i),
-                        )
-                        .flex_shrink_0(),
-                    );
-                }
-                footer = footer.child(primary("+ Новая кнопка", A::New).flex_1());
-            }
-            Page::Button => {
-                let b = self.button();
-                title = "Кнопка";
-                back = "Отмена";
-                body = body
-                    .child(
-                        row()
-                            .child(
-                                basic(
-                                    if b.name.is_empty() {
-                                        "Название…"
-                                    } else {
-                                        &b.name
-                                    },
-                                    A::Field(Field::Name),
-                                )
-                                .flex_1(),
-                            )
-                            .child(basic(
-                                &format!("Повтор ×{}", b.repeat),
-                                A::Field(Field::Repeat),
-                            )),
-                    )
-                    .child(
-                        row()
-                            .child(
-                                hint(&format!(
-                                    "Позиция {} из {}",
-                                    self.index + 1,
-                                    self.book.items.len()
-                                ))
-                                .flex_1(),
-                            )
-                            .child(basic("↑", A::Move(true)))
-                            .child(basic("↓", A::Move(false))),
-                    )
-                    .child(hint("Шаги · нажмите на шаг, чтобы изменить"));
-                for (i, s) in b.steps.iter().enumerate() {
-                    body = body.child(
-                        row()
-                            .child(
-                                basic(
-                                    &format!("{}. {}", i + 1, describe(&self.book, s)),
-                                    A::Step(i),
-                                )
-                                .flex_1(),
-                            )
-                            .child(basic("↑", A::MoveStep(i, true)))
-                            .child(basic("↓", A::MoveStep(i, false)))
-                            .child(danger("×", A::Remove(i))),
-                    );
-                }
-                body = body
-                    .child(basic("+ Добавить шаг", A::Step(b.steps.len())).flex_shrink_0())
-                    .child(
-                        row()
-                            .child(basic("Дублировать", A::Copy).flex_1())
-                            .child(danger("Удалить", A::Delete).flex_1()),
-                    );
-                footer = footer
-                    .child(
-                        if playing {
-                            danger("Стоп", A::Stop)
-                        } else {
-                            basic("Запустить", A::Preview)
-                        }
-                        .flex_1(),
-                    )
-                    .child(primary("Сохранить", A::Save).flex_1());
-            }
-            Page::Delete => {
-                title = "Удалить кнопку?";
-                body = body.child(self.button().name.clone());
-                footer = footer.child(danger("Удалить и сохранить", A::ConfirmDelete).flex_1());
-            }
-            Page::Steps => {
-                title = "Выберите шаг";
-                if !self.step().is_null() {
-                    body = body.child(hint(&describe(&self.book, self.step())));
-                }
-                for (label, a) in [
-                    ("Клавиша, сочетание или удержание", A::Keys),
-                    ("Команда с Enter", A::Field(Field::Text(true))),
-                    ("Текст", A::Field(Field::Text(false))),
-                    ("Пауза в миллисекундах", A::Field(Field::Delay)),
-                    ("Готовый текст", A::Snippets),
-                    ("Вставить из буфера", A::Clip),
-                    ("Запустить другой макрос", A::Chain),
-                ] {
-                    body = body.child(basic(label, a).flex_shrink_0());
-                }
-            }
-            Page::Keys => {
-                title = "Клавиша";
-                body = body.child(hint("Действие"));
-                let mut modes = row().flex_wrap();
-                for (n, k) in [
-                    ("Нажать", "tap"),
-                    ("Зажать", "down"),
-                    ("Отпустить", "up"),
-                    ("На время", "hold"),
-                ] {
-                    modes = modes.child(toggle(n, A::KeyMode(k), self.key_mode == k));
-                }
-                let mut mods = row();
-                for k in ["CTRL", "ALT", "SHIFT"] {
-                    mods = mods.child(toggle(k, A::Mod(k), self.mods.contains(&k)).flex_1());
-                }
-                body = body
-                    .child(modes)
-                    .child(hint("Модификаторы для сочетания"))
-                    .child(mods)
-                    .child(hint("Выберите клавишу"));
-                let mut keys = row().flex_wrap();
-                for k in [
-                    "ESC",
-                    "TAB",
-                    "ENTER",
-                    "SPACE",
-                    "BACKSPACE",
-                    "DELETE",
-                    "INSERT",
-                    "UP",
-                    "DOWN",
-                    "LEFT",
-                    "RIGHT",
-                    "HOME",
-                    "END",
-                    "PGUP",
-                    "PGDN",
-                    "CTRL",
-                    "ALT",
-                    "SHIFT",
-                    "F1",
-                    "F2",
-                    "F3",
-                    "F4",
-                    "F5",
-                    "F6",
-                    "F7",
-                    "F8",
-                    "F9",
-                    "F10",
-                    "F11",
-                    "F12",
-                    "A",
-                    "B",
-                    "C",
-                    "D",
-                    "E",
-                    "F",
-                    "G",
-                    "H",
-                    "I",
-                    "J",
-                    "K",
-                    "L",
-                    "M",
-                    "N",
-                    "O",
-                    "P",
-                    "Q",
-                    "R",
-                    "S",
-                    "T",
-                    "U",
-                    "V",
-                    "W",
-                    "X",
-                    "Y",
-                    "Z",
-                    "1",
-                    "2",
-                    "3",
-                    "4",
-                    "5",
-                    "6",
-                    "7",
-                    "8",
-                    "9",
-                    "0",
-                ] {
-                    keys = keys.child(basic(k, A::Key(k)).flex_shrink_0());
-                }
-                body = body.child(keys);
-            }
-            Page::Chain => {
-                title = "Другой макрос";
-                if self.book.items.len() < 2 {
-                    body = body.child(hint("Других кнопок пока нет"));
-                }
-                for (i, b) in self.book.items.iter().enumerate() {
-                    if i != self.index {
-                        body = body.child(basic(&b.name, A::Call(i)).flex_shrink_0());
-                    }
-                }
-            }
-            Page::Snippets => {
-                title = "Готовый текст";
-                body = body.child(hint(
-                    "Для нового шаблона выберите «Текст» или «Команда» и нажмите «В шаблоны».",
-                ));
-                for (i, s) in self.book.snippets.iter().enumerate() {
-                    body = body.child(
-                        row()
-                            .child(basic(&format!("{} · {}", s.name, s.text), A::Use(i)).flex_1())
-                            .child(danger("×", A::Forget(i))),
-                    );
-                }
-            }
-            Page::Input(f) => {
-                title = match f {
-                    Field::Text(true) => "Команда с Enter",
-                    Field::Text(false) => "Текст",
-                    Field::Delay => "Пауза, мс",
-                    Field::Hold => "Удержание, мс",
-                    Field::Name => "Название",
-                    Field::Repeat => "Повторы от 1 до 99",
-                    Field::SnippetName => "Имя шаблона",
-                };
-                let value = if self.value.is_empty() {
-                    "Введите значение…".to_owned()
-                } else {
-                    format!("{}│", self.value)
-                };
-                let send = sink.clone();
-                body = body.child(
-                    div()
-                        .id("macro-field")
-                        .rounded(px(12.))
-                        .min_h(px(54.))
-                        .flex_shrink_0()
-                        .p(px(12.))
-                        .bg(t.surface2)
-                        .border_1()
-                        .border_color(t.accent)
-                        .text_size(px(16.))
-                        .child(value)
-                        .on_click(move |_, w, cx| send(UiCommand::EditMacros(A::Focus), w, cx)),
-                );
-                footer = footer.child(basic("Стереть", A::Clear));
-                if matches!(f, Field::Text(_)) {
-                    footer = footer.child(basic("В шаблоны", A::SaveSnippet));
-                }
-                footer = footer.child(primary("Готово", A::Apply).flex_1());
-            }
-        }
-        div()
-            .size_full()
-            .bg(t.bg)
-            .text_color(t.text)
-            .pt(top)
-            .pb(bottom)
-            .child(
-                div()
-                    .size_full()
-                    .p(px(12.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.))
-                    .child(
-                        row().child(basic(back, A::Back)).child(
-                            div()
-                                .flex_1()
-                                .truncate()
-                                .text_size(px(18.))
-                                .font_weight(FontWeight::BOLD)
-                                .child(title),
-                        ),
-                    )
-                    .child(body)
-                    .when(!self.error.is_empty(), |el| {
-                        el.child(
-                            div()
-                                .text_size(px(13.))
-                                .text_color(t.danger)
-                                .child(self.error.clone()),
-                        )
-                    })
-                    .child(footer),
-            )
-            .into_any_element()
-    }
-    fn page_id(&self) -> usize {
-        match self.page {
-            Page::List => 1,
-            Page::Button => 2,
-            Page::Steps => 3,
-            Page::Keys => 4,
-            Page::Chain => 5,
-            Page::Snippets => 6,
-            Page::Input(_) => 7,
-            _ => 0,
+        if let Some(i) = run {
+            macro_player::start(&self.core, i, Trigger::Tap);
         }
     }
 }
@@ -888,41 +742,149 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn edit_macros_commands_templates_and_steps() {
-        let mut e = Editor::new(Book::default());
+
+    fn blank() -> Editor {
+        let mut e = Editor::new(Book::default(), false);
         e.update(A::New).unwrap();
-        e.update(A::Field(Field::Name)).unwrap();
-        e.input(e.token, "Пример".into());
-        e.update(A::Apply).unwrap();
-        e.update(A::Step(0)).unwrap();
-        e.update(A::Field(Field::Text(true))).unwrap();
-        e.input(e.token - 1, "не то поле".into());
-        assert!(e.value.is_empty());
-        e.input(e.token, "echo привет".into());
-        e.update(A::SaveSnippet).unwrap();
-        e.input(e.token, "шаблон".into());
-        e.update(A::Apply).unwrap();
-        assert_eq!(e.button().steps[0]["s"], "echo привет\r");
-        assert_eq!(e.book.snippets.last().unwrap().name, "шаблон");
-        e.update(A::Step(1)).unwrap();
-        e.update(A::Keys).unwrap();
+        e
+    }
+    fn token(e: &Editor) -> i32 {
+        e.field.unwrap().1
+    }
+    /// Алгоритм одной строкой: `2[a b]`.
+    fn plan(e: &Editor) -> String {
+        let one = |r: &Row| match r {
+            Row::Step(s) => format!("{} ", crate::macro_ui::value(&e.book, s)),
+            Row::Open(n) => format!("{n}["),
+            Row::End => "] ".into(),
+        };
+        e.rows.iter().map(one).collect()
+    }
+
+    #[test]
+    fn blocks_are_added_nested_named_and_saved() {
+        let mut e = blank();
+        assert!(!e.dirty());
+        assert!(e.update(A::Save).is_err(), "пустой макрос не сохраняется");
+        e.update(A::Add(Kind::Text)).unwrap();
+        e.input(token(&e) - 1, "не то поле".into());
+        assert_eq!(e.text(), ("", true));
+        e.input(token(&e), "git fetch".into());
+        e.update(A::Star).unwrap();
+        assert_eq!((e.book.snippets[0].text.as_str(), e.starred()), ("git fetch", Some(0)));
+        e.update(A::Enter(true)).unwrap();
+        assert_eq!(e.text(), ("git fetch", true));
+        e.update(A::Add(Kind::Repeat)).unwrap();
+        e.update(A::Count(3)).unwrap();
+        e.update(A::Add(Kind::Keys)).unwrap();
         e.update(A::Mod("CTRL")).unwrap();
+        e.update(A::Key("X")).unwrap();
+        e.update(A::Key("ENTER")).unwrap();
+        // Клавиши добавляются подряд, пока панель открыта.
+        assert_eq!((e.sheet, e.at), (Sheet::Keys, 4));
+        assert_eq!(plan(&e), "git fetch↵ 3[Ctrl+X Enter ] ");
+        assert_eq!(e.update(A::Save), Ok(Effect::Save));
+        assert_eq!(e.button().name, "git fetch");
+        assert_eq!(e.button().steps[1], json!({"t":"repeat","n":3,"steps":[
+            {"t":"combo","k":"X","mods":"CTRL"},{"t":"key","k":"ENTER","a":"tap"}]}));
+    }
+
+    #[test]
+    fn editing_a_block_replaces_it_and_empty_text_disappears() {
+        let mut e = blank();
+        e.update(A::Add(Kind::Keys)).unwrap();
+        e.update(A::Key("A")).unwrap();
+        e.update(A::Key("B")).unwrap();
+        e.update(A::Row(0)).unwrap();
         e.update(A::Key("C")).unwrap();
-        e.update(A::MoveStep(1, true)).unwrap();
-        assert_eq!(e.button().steps[0]["mods"], "CTRL");
+        assert_eq!((plan(&e).as_str(), e.sheet, e.at), ("C B ", Sheet::None, 1));
+        e.update(A::Add(Kind::Text)).unwrap();
+        assert_eq!(e.rows.len(), 3);
+        // Касание блока ниже закрывает пустой текст и попадает туда, куда ткнули.
+        e.update(A::Row(2)).unwrap();
+        assert_eq!((plan(&e).as_str(), e.cur), ("C B ", Some(1)));
+        e.update(A::Add(Kind::Text)).unwrap();
+        e.update(A::Remove(2)).unwrap();
+        assert_eq!(plan(&e), "C B ");
+        e.update(A::Add(Kind::Delay)).unwrap();
+        e.update(A::Ms(999_999)).unwrap();
+        e.update(A::Remove(2)).unwrap();
+        assert_eq!(plan(&e), "C B ");
+    }
+
+    #[test]
+    fn dragging_keeps_repeats_whole() {
+        let mut e = blank();
+        e.rows = vec![Row::Open(2), Row::Step(json!({"t":"key","k":"A"})), Row::End, Row::Step(json!({"t":"key","k":"B"}))];
+        let mut go = |from, to| {
+            e.update(A::Grab(from)).unwrap();
+            e.update(A::Drag(to)).unwrap();
+            e.update(A::Drop).unwrap();
+            plan(&e)
+        };
+        assert_eq!(go(0, 1), "B 2[A ] ");
+        // Блок заходит внутрь и выходит.
+        assert_eq!(go(0, 1), "2[B A ] ");
+        assert_eq!(go(1, 3), "2[A ] B ");
+        // Конец растягивает повтор, но не уходит выше начала.
+        assert_eq!(go(2, 3), "2[A B ] ");
+        assert_eq!(go(3, 0), "2[A B ] ");
         e.update(A::Remove(0)).unwrap();
-        e.update(A::Field(Field::Repeat)).unwrap();
-        e.input(e.token, "100".into());
-        assert!(e.update(A::Apply).is_err());
-        e.input(e.token, "5".into());
-        e.update(A::Apply).unwrap();
-        let old = e.button().id.clone();
-        e.update(A::Copy).unwrap();
-        e.update(A::Move(true)).unwrap();
-        assert_ne!(e.button().id, old);
-        assert_eq!(e.button().repeat, 5);
-        assert!(matches!(e.update(A::Save), Ok(Effect::Save)));
-        assert!(matches!(e.update(A::ConfirmDelete), Ok(Effect::Save)));
+        assert_eq!(plan(&e), "A B ");
+        assert_eq!(e.at, 2);
+    }
+
+    #[test]
+    fn blocks_are_carried_in_out_and_away() {
+        let mut e = blank();
+        let mut go = |all: &[Action]| {
+            for a in all {
+                e.update(*a).unwrap();
+            }
+            (plan(&e), e.sheet)
+        };
+        // Из набора в алгоритм: блок встаёт и сразу настраивается.
+        assert_eq!(go(&[A::Take(Kind::Repeat), A::Over(Some(9)), A::Drop]), ("2[] ".into(), Sheet::Count));
+        assert_eq!(go(&[A::Take(Kind::Keys), A::Over(Some(1)), A::Drop, A::Key("A")]), ("2[A ] ".into(), Sheet::None));
+        assert_eq!(go(&[A::Take(Kind::Clip), A::Drop]).0, "2[A ] ", "мимо алгоритма");
+        assert_eq!(go(&[A::Take(Kind::Clip), A::Over(Some(0)), A::Drop]).0, "Буфер 2[A ] ");
+        // Повтор несут вместе с содержимым.
+        assert_eq!(go(&[A::Lift(1)]).0, "Буфер ");
+        assert_eq!(go(&[A::Over(Some(0)), A::Drop]).0, "2[A ] Буфер ");
+        assert_eq!(go(&[A::Lift(3), A::Over(Some(1)), A::Drop]).0, "2[Буфер A ] ");
+        // Прерванный жест и «Назад» возвращают блок.
+        assert_eq!(go(&[A::Lift(0), A::Over(None), A::Return]).0, "2[Буфер A ] ");
+        assert_eq!(go(&[A::Lift(0), A::Over(None), A::Mod("CTRL")]).0, "2[Буфер A ] ");
+        assert_eq!(go(&[A::Lift(1), A::Over(None), A::Drop]).0, "2[A ] ");
+        assert_eq!(e.button().steps, fold(&e.rows));
+    }
+
+    #[test]
+    fn leaving_asks_only_about_real_changes() {
+        let mut book = Book::default();
+        book.items[0].repeat = 4;
+        let id = book.items[0].id.clone();
+        book.items[1].steps = vec![json!({"t":"repeat","n":2,"steps":[{"t":"macro","s":id}]})];
+        let mut e = Editor::new(book.clone(), false);
+        e.update(A::Open(0)).unwrap();
+        assert_eq!(plan(&e), "4[Ctrl+C ] ");
+        assert_eq!(e.update(A::Back), Ok(Effect::Stay));
+        assert!(e.page == Page::List && e.book == book, "просмотр ничего не меняет");
+        e.update(A::Open(0)).unwrap();
+        assert!(e.update(A::ConfirmDelete).is_err(), "макрос нужен другому");
+        e.update(A::Mode(Mode::Loop)).unwrap();
+        e.update(A::Back).unwrap();
+        assert_eq!(e.sheet, Sheet::Leave);
+        e.update(A::Discard).unwrap();
+        assert!(e.page == Page::List && e.book == book);
+        e.direct = true;
+        e.update(A::New).unwrap();
+        assert_eq!(e.update(A::Back), Ok(Effect::Close));
+        // Порядок в списке записывается сразу.
+        e.page = Page::List;
+        e.update(A::Grab(0)).unwrap();
+        e.update(A::Drag(2)).unwrap();
+        assert_eq!(e.update(A::Drop), Ok(Effect::Write));
+        assert_eq!(e.book.items[2].id, id);
     }
 }

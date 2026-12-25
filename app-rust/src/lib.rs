@@ -1,6 +1,8 @@
 //! Корень приложения: сеансы, состояние интерфейса и сборка GPUI-вида из модулей
 //! `renderer` (терминал и жесты), `ui_chrome` (шторка, тулбар, меню), `session`, `config`.
 
+#[macro_use]
+mod i18n;
 mod android;
 mod bootstrap;
 mod config;
@@ -19,6 +21,7 @@ mod packages;
 mod macros;
 mod macro_player;
 mod macro_editor;
+mod macro_ui;
 mod pages;
 mod platform_wrap;
 mod prof;
@@ -38,11 +41,15 @@ mod suggest;
 #[cfg(test)]
 mod back_test;
 #[cfg(test)]
+mod macro_test;
+#[cfg(test)]
 mod split_test;
 mod theme;
 mod ui_chrome;
 mod wayland;
+mod wifi_adb;
 
+use i18n::tr;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -657,7 +664,9 @@ struct Root {
     keyboard_shown: bool,
     blink_on: bool,
     radial: Option<RadialState>,
+    macro_view: macro_ui::View,
     viewport: (f32, f32),
+    scale: f32,
     hud: bool,
     prof_paused: bool,
     prof_open: bool,
@@ -716,7 +725,9 @@ impl Root {
             keyboard_shown: false,
             blink_on: true,
             radial: None,
+            macro_view: Default::default(),
             viewport: (1080.0, 2400.0),
+            scale: 1.0,
             hud: false,
             prof_paused: false,
             prof_open: false,
@@ -950,7 +961,7 @@ impl Root {
                 if let Some(mut r) = self.radial.take() {
                     r.move_to(x, y);
                     if let Some(i) = r.sel {
-                        macro_player::start(&self.core, i, Trigger::Once, None);
+                        macro_player::start(&self.core, i, Trigger::Once);
                     }
                 }
             }
@@ -1332,7 +1343,7 @@ impl Root {
             UiCommand::SetToolbarPage(p) => self.page = p,
             UiCommand::PressExtraKey { row, col, use_popup } => self.press_extra_key(row, col, use_popup),
             UiCommand::StopMacros => lock(&self.core).player.stop(),
-            UiCommand::Macro(i, trigger) => macro_player::start(&self.core, i, trigger, None),
+            UiCommand::Macro(i, trigger) => macro_player::start(&self.core, i, trigger),
             UiCommand::EditMacros(action) => self.edit_macros(action),
             UiCommand::SubmitTextInput => {
                 let focused = {
@@ -1562,9 +1573,14 @@ impl Root {
             return;
         }
         let focus = matches!(cmd, PageCmd::FocusField);
+        let language = matches!(cmd, PageCmd::Language(_));
+        let typing = lock(&self.core).pages.field_focused;
         match pages::handle(&self.core, cmd) {
             PageEffect::None => {}
-            PageEffect::OpenDevSettings => crate::android::open_dev_settings(),
+            PageEffect::OpenDevSettings => {
+                let (w, h) = self.viewport;
+                wifi_adb::open_settings((w * self.scale, h * self.scale));
+            }
             PageEffect::RequestStorage => jni_bridge::request_storage(),
             PageEffect::RequestBackground => crate::android::request_unrestricted(),
             PageEffect::NewSession(kind, command) => {
@@ -1580,6 +1596,11 @@ impl Root {
         self.sync_route();
         if focus {
             self.set_keyboard(true);
+        } else if typing && !lock(&self.core).pages.field_focused {
+            self.set_keyboard(false);
+        }
+        if language {
+            self.remember(cx);
         }
         cx.notify();
     }
@@ -1647,7 +1668,7 @@ impl Root {
                 .macros()
                 .items
                 .iter().enumerate()
-                .map(|(i, m)| UiMacroItem { name: m.name.clone(), active: c.player.active(i) })
+                .map(|(i, m)| UiMacroItem { name: m.name.clone(), mode: m.mode, active: c.player.active(i) })
                 .collect(),
             text_input_buffer: c.text_buf.clone(),
             text_input_focused: self.page == ToolbarPage::TextInput
@@ -1785,6 +1806,7 @@ impl Render for Root {
         }
         let vp = window.viewport_size();
         self.viewport = (vp.width.into(), vp.height.into());
+        self.scale = window.scale_factor();
         let w3 = weak.clone();
         let on_page: PageSink = Rc::new(move |cmd, _window, app| {
             let _ = w3.update(app, |this, cx| this.handle_page(cmd, cx));
@@ -1793,11 +1815,15 @@ impl Render for Root {
             let c = lock(&self.core);
             if let Some(editor) = &c.editor {
                 let ins = window.insets();
-                return editor.render(&ThemePalette::for_mode(self.dark), ins.safe_area.top,
-                    ins.effective().bottom, c.player.is_playing(), on_cmd);
+                return macro_ui::render(editor, &self.macro_view, &ThemePalette::for_mode(self.dark), ins.safe_area.top,
+                    ins.effective().bottom, on_cmd);
             }
         }
-        let mut page_data = lock(&self.core).pages.clone();
+        // Пока открыт терминал, данные страниц не копируются.
+        let mut page_data = {
+            let c = lock(&self.core);
+            if c.pages.kind.is_some() { c.pages.clone() } else { PageData::default() }
+        };
         if matches!(page_data.kind, Some(pages::PageKind::Settings | pages::PageKind::Rakit)) {
             let c = lock(&self.core);
             page_data.settings = pages::SettingsInfo {
@@ -1809,6 +1835,7 @@ impl Render for Root {
                 toolbar_nav: self.nav_visible,
                 show_pane_titles: self.show_pane_titles,
                 profiler: self.hud,
+                language: c.ui.language,
                 gpu_driver: gpu_driver::status().map(|status| (c.ui.gpu_driver == Some(true), status)),
                 ..page_data.settings
             };
@@ -1921,7 +1948,7 @@ impl Render for Root {
                     _ if page_open => None,
                     Some(_) if self.bar_hidden => {
                         let show = UiCommand::Window(wayland::WindowCommand::Bar);
-                        Some(render_show_strip("▲  Показать кнопки", show, &theme, on_cmd.clone()).into_any_element())
+                        Some(render_show_strip(tr("▲  Показать кнопки", "▲  Show buttons"), show, &theme, on_cmd.clone()).into_any_element())
                     }
                     Some(w) => {
                         let open = wayland::Open {
@@ -1933,7 +1960,7 @@ impl Render for Root {
                         Some(wayland::window_bar(w, open, &theme, &on_cmd).into_any_element())
                     }
                     None if !self.toolbar_visible => {
-                        let strip = render_show_strip("▲  Показать клавиши", UiCommand::ShowToolbar, &theme, on_cmd.clone());
+                        let strip = render_show_strip(tr("▲  Показать клавиши", "▲  Show keys"), UiCommand::ShowToolbar, &theme, on_cmd.clone());
                         Some(strip.into_any_element())
                     }
                     None => None,
@@ -2068,6 +2095,8 @@ fn android_main(app: android_activity::AndroidApp) {
     let mut started = false;
     let core = CORE.get_or_init(|| {
         started = true;
+        let ui = state::State::load().ui;
+        i18n::set(ui.language);
         Arc::new(Mutex::new(Core {
             sessions: SessionManager::new(),
             panes: None,
@@ -2086,7 +2115,7 @@ fn android_main(app: android_activity::AndroidApp) {
             wake_lock: false,
             quit: false,
             pages: PageData::default(),
-            ui: state::State::load().ui,
+            ui,
             saved: None,
             shared: true,
             reload: false,
@@ -2095,6 +2124,8 @@ fn android_main(app: android_activity::AndroidApp) {
         }))
     }).clone();
     if !started {
+        // Язык телефона мог смениться.
+        i18n::set(lock(&core).ui.language);
         lock(&core).reopen(tx.clone());
     }
     gpu_driver::start(&app, &core);

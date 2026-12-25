@@ -1,30 +1,31 @@
 //! A run owns its original PTY id. Dropping the sender interrupts delays as well as loops.
 use crate::{
     encode_key_combo, lock,
-    macros::{Book, MacroStep},
+    macros::{MacroStep, Mode},
     KeyOutput, Shared,
 };
 use std::{
     collections::HashMap,
     sync::{
         mpsc::{self, RecvTimeoutError},
-        Arc,
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Trigger {
+    /// Касание: запускает так, как выбрано у макроса, а работающий останавливает.
     Tap,
+    /// Палец задержали и отпустили.
     Hold,
     Release,
+    /// Один проход, даже если макрос идёт по кругу.
     Once,
 }
 
 #[derive(Default)]
 pub struct Player {
     runs: HashMap<usize, Run>,
-    last: Option<(usize, u64, Instant)>,
     serial: u64,
 }
 struct Run {
@@ -33,14 +34,9 @@ struct Run {
     mode: Mode,
     _cancel: mpsc::Sender<()>,
 }
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Mode {
-    Once,
-    Hold,
-    Loop,
-}
 
 impl Player {
+    #[cfg(test)]
     pub fn is_playing(&self) -> bool {
         !self.runs.is_empty()
     }
@@ -49,59 +45,46 @@ impl Player {
     }
     pub fn stop(&mut self) {
         self.runs.clear();
-        self.last = None;
     }
     pub fn stop_repeats(&mut self) {
         self.runs.retain(|_, r| r.mode == Mode::Once);
-        self.last = None;
     }
     pub fn closed(&mut self, id: u64) {
         self.runs.retain(|_, r| r.session != id);
     }
-    fn gesture(&mut self, i: usize, sid: u64, trigger: Trigger, now: Instant) -> Option<Mode> {
+    /// Что начать по этому касанию. Работающий макрос оно только останавливает.
+    fn gesture(&mut self, i: usize, trigger: Trigger, mode: Mode) -> Option<Mode> {
         if trigger == Trigger::Release {
             if self.runs.get(&i).is_some_and(|r| r.mode == Mode::Hold) {
                 self.runs.remove(&i);
             }
             return None;
         }
-        let last = self.last.take();
-        if let Some(run) = self.runs.remove(&i) {
-            if run.mode != Mode::Once {
-                return None;
-            }
+        if self.runs.remove(&i).is_some() {
+            return None;
         }
         Some(match trigger {
-            Trigger::Tap
-                if last.is_some_and(|(j, s, t)| {
-                    i == j && sid == s && now.duration_since(t) <= Duration::from_millis(320)
-                }) =>
-            {
-                Mode::Loop
-            }
-            Trigger::Tap => {
-                self.last = Some((i, sid, now));
-                Mode::Once
-            }
-            Trigger::Hold => Mode::Hold,
-            Trigger::Once => Mode::Once,
-            Trigger::Release => unreachable!(),
+            Trigger::Tap if mode == Mode::Loop => Mode::Loop,
+            Trigger::Hold => mode,
+            _ => Mode::Once,
         })
     }
 }
 
-pub fn start(core: &Shared, index: usize, trigger: Trigger, preview: Option<Arc<Book>>) {
+pub fn start(core: &Shared, index: usize, trigger: Trigger) {
     let mut c = lock(core);
-    let book = preview.unwrap_or_else(|| c.macros().clone());
+    let book = c.macros().clone();
+    let Some(button) = book.items.get(index) else { return };
     let sid = c.sessions.active().filter(|s| s.running).map(|s| s.id);
     let p = &mut c.player;
-    let Some(mode) = p.gesture(index, sid.unwrap_or_default(), trigger, Instant::now()) else {
+    let Some(mode) = p.gesture(index, trigger, button.mode) else {
         c.repaint();
         return;
     };
     let Some(sid) = sid else { return };
-    if book.validate(index).is_err() {
-        return;
+    if let Err(e) = book.validate(index) {
+        drop(c);
+        return crate::jni_bridge::toast(&e);
     }
     p.serial += 1;
     let serial = p.serial;
@@ -132,6 +115,21 @@ pub fn start(core: &Shared, index: usize, trigger: Trigger, preview: Option<Arc<
                     if let MacroStep::DelayMs(ms) = step {
                         return wait(ms);
                     }
+                    if step == MacroStep::Prompt {
+                        // Оболочка узнаёт о команде не сразу, поэтому сначала пауза.
+                        let mut pause = 250;
+                        loop {
+                            if !wait(pause) {
+                                return false;
+                            }
+                            pause = 100;
+                            let c = lock(&shared);
+                            match c.sessions.by_id(sid).filter(|s| s.running && !c.quit) {
+                                Some(s) if s.command_running() => {}
+                                s => return s.is_some(),
+                            }
+                        }
+                    }
                     // Android may need its UI thread. Never wait for it with Core locked.
                     let clip = matches!(step, MacroStep::Clipboard).then(crate::android::get_clipboard);
                     let mut c = lock(&shared);
@@ -155,7 +153,7 @@ pub fn start(core: &Shared, index: usize, trigger: Trigger, preview: Option<Arc<
                             }
                         }
                         MacroStep::Clipboard => s.paste_text(clip.as_deref().unwrap_or_default()),
-                        MacroStep::DelayMs(_) => unreachable!(),
+                        MacroStep::DelayMs(_) | MacroStep::Prompt => unreachable!(),
                     }
                     c.repaint();
                     true
@@ -197,34 +195,17 @@ pub(crate) fn terminal_key(mut combo: String) -> String {
 }
 
 #[test]
-fn double_tap_only_loops_same_button_in_same_session() {
+fn a_tap_never_loops_by_itself_and_stops_what_runs() {
     let mut p = Player::default();
-    let now = Instant::now();
-    let mut tap = |i, s, t| {
-        p.gesture(i, s, Trigger::Tap, now + Duration::from_millis(t))
-            .unwrap()
-    };
-    assert_eq!(tap(1, 1, 0), Mode::Once);
-    assert_eq!(tap(1, 2, 10), Mode::Once);
-    assert_eq!(tap(2, 2, 20), Mode::Once);
-    assert_eq!(tap(2, 2, 350), Mode::Once);
-    assert_eq!(tap(2, 2, 500), Mode::Loop);
+    // Два быстрых касания обычной кнопки — это два запуска, а не бесконечный цикл.
+    assert_eq!(p.gesture(1, Trigger::Tap, Mode::Once), Some(Mode::Once));
+    assert_eq!(p.gesture(1, Trigger::Tap, Mode::Once), Some(Mode::Once));
+    assert_eq!(p.gesture(1, Trigger::Tap, Mode::Hold), Some(Mode::Once));
+    assert_eq!(p.gesture(1, Trigger::Hold, Mode::Hold), Some(Mode::Hold));
+    assert_eq!(p.gesture(1, Trigger::Once, Mode::Loop), Some(Mode::Once));
+    assert_eq!(p.gesture(1, Trigger::Tap, Mode::Loop), Some(Mode::Loop));
     let (tx, rx) = mpsc::channel();
-    p.runs.insert(
-        2,
-        Run {
-            serial: 1,
-            session: 2,
-            mode: Mode::Loop,
-            _cancel: tx,
-        },
-    );
-    assert_eq!(
-        p.gesture(2, 2, Trigger::Tap, now + Duration::from_secs(1)),
-        None
-    );
-    assert!(matches!(
-        rx.try_recv(),
-        Err(mpsc::TryRecvError::Disconnected)
-    ));
+    p.runs.insert(2, Run { serial: 1, session: 2, mode: Mode::Loop, _cancel: tx });
+    assert_eq!(p.gesture(2, Trigger::Tap, Mode::Loop), None);
+    assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Disconnected)));
 }
