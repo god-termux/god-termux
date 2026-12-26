@@ -193,7 +193,6 @@ pub struct Session {
     pub id: u64,
     pub custom_name: Option<String>,
     pub shell_name: String,
-    pub kind: pty::SessionKind,
     /// Окно программы вместо терминала.
     pub window: Option<wayland::Pane>,
     pub parser: vt100::Parser<VtCallbacks>,
@@ -210,6 +209,26 @@ pub struct Session {
     scroll_accum: f32,
     history: History,
     commands: Commands,
+    /// Что показать под именем в списке: программа и папка. См. `describe`.
+    pub about: String,
+}
+
+/// Имя программы из `/proc/PID/cmdline`. Программы Arch запускает `ld-linux`, их имя стоит дальше.
+fn program(cmdline: &[u8]) -> Option<String> {
+    let mut args = cmdline.split(|&b| b == 0).filter_map(|a| std::str::from_utf8(a).ok());
+    let base = |path: &str| path.rsplit('/').next().unwrap_or(path).trim_start_matches('-').to_string();
+    let mut name = base(args.next()?);
+    if name.starts_with("ld-linux") {
+        name = loop {
+            match args.next()? {
+                "--argv0" => break base(args.next()?),
+                "--library-path" | "--preload" | "--inhibit-rpath" | "--audit" => _ = args.next(),
+                arg if arg.starts_with("--") => {}
+                path => break base(path),
+            }
+        };
+    }
+    (!name.is_empty()).then_some(name)
 }
 
 impl Session {
@@ -225,7 +244,6 @@ impl Session {
             id,
             custom_name: None,
             shell_name: "bash".to_string(),
-            kind: Default::default(),
             window: None,
             parser,
             scrollback_limit,
@@ -240,6 +258,7 @@ impl Session {
             scroll_accum: 0.0,
             history: Default::default(),
             commands: Default::default(),
+            about: String::new(),
         }
     }
 
@@ -463,6 +482,33 @@ impl Session {
         // SAFETY: `tcgetpgrp` только спрашивает ядро о PTY этого сеанса и отвечает -1, если его нет.
         let front = unsafe { libc::tcgetpgrp(self.fd) };
         front > 0 && front != self.pid
+    }
+
+    /// Обновляет `about`. Читает /proc, поэтому зовётся, только пока список на экране.
+    pub(crate) fn describe(&mut self, home: &std::path::Path) {
+        self.about.clear();
+        if self.window.is_some() || !self.running {
+            return;
+        }
+        // SAFETY: `tcgetpgrp` только спрашивает ядро о PTY этого сеанса и отвечает -1, если его нет.
+        let front = unsafe { libc::tcgetpgrp(self.fd) };
+        let busy = self.command_running() && front > 0;
+        let dir = busy.then(|| crate::state::cwd(front)).flatten().or_else(|| crate::state::cwd(self.pid));
+        let dir = dir.map(|dir| match dir.file_name() {
+            Some(name) if dir != home => name.to_string_lossy().into_owned(),
+            Some(_) => "~".into(),
+            None => "/".into(),
+        });
+        let title = busy.then(|| {
+            Some(self.osc_title().to_string()).filter(|t| !t.is_empty())
+                .or_else(|| program(&std::fs::read(format!("/proc/{front}/cmdline")).ok()?))
+        });
+        self.about = title.flatten().into_iter().chain(dir).collect::<Vec<_>>().join(" · ");
+    }
+
+    /// Оболочка вышла сама и без ошибки. Такую вкладку, как в Termux, закрываем сразу.
+    pub(crate) fn finished_cleanly(&self) -> bool {
+        !self.running && matches!(self.exit_code, Some(0 | 130))
     }
 
     /// Вставляет текст с учётом режима `bracketed paste` (`\x1b[200~..\x1b[201~`).
@@ -862,9 +908,23 @@ impl SessionManager {
         self.sessions.is_empty()
     }
 
-    /// Достигнут ли лимит `MAX_SESSIONS`.
+    /// Достигнут ли лимит `MAX_SESSIONS`. Окна программ терминалам не мешают.
     pub fn is_full(&self) -> bool {
-        self.sessions.len() >= MAX_SESSIONS
+        self.sessions.iter().filter(|s| s.window.is_none()).count() >= MAX_SESSIONS
+    }
+
+    /// Вкладка для окна программы. У окон свой предел, такой же, как у терминалов.
+    pub fn add_window(&mut self, window: wayland::Pane) -> Option<u64> {
+        if self.sessions.iter().filter(|s| s.window.is_some()).count() >= MAX_SESSIONS {
+            return None;
+        }
+        let id = self.next_id;
+        self.next_id += 1;
+        let mut session = Session::new(id, 24, 80, 0);
+        (session.running, session.window) = (true, Some(window));
+        self.sessions.push(session);
+        self.active = self.sessions.len() - 1;
+        Some(id)
     }
 
     /// Индекс активного сеанса.
@@ -890,6 +950,11 @@ impl SessionManager {
     /// Изменяемая ссылка на сеанс по индексу в списке.
     pub fn get_mut(&mut self, index: usize) -> Option<&mut Session> {
         self.sessions.get_mut(index)
+    }
+
+    /// Место сеанса в списке.
+    pub fn index_of(&self, id: u64) -> Option<usize> {
+        self.sessions.iter().position(|s| s.id == id)
     }
 
     /// Ссылка на сеанс по уникальному `id`.
@@ -1015,7 +1080,8 @@ impl SessionManager {
                 index,
                 id: s.id,
                 name: s.display_name().to_string(),
-                osc_title: s.osc_title().to_string(),
+                about: s.about.clone(),
+                window: s.window.is_some(),
                 active: index == self.active,
                 running: s.running,
                 exit_code: s.exit_code,
@@ -1387,5 +1453,26 @@ mod tests {
         mgr.close_at(1);
         assert_eq!(mgr.active_index(), 1);
         assert_eq!(mgr.len(), MAX_SESSIONS - 1);
+    }
+
+    #[test]
+    fn only_a_clean_exit_closes_the_tab() {
+        let mut s = Session::new(1, 24, 80, 100);
+        assert!(!s.finished_cleanly());
+        for (code, clean) in [(0, true), (130, true), (1, false), (127, false), (137, false)] {
+            s.mark_exited(Some(code));
+            assert_eq!(s.finished_cleanly(), clean, "код {code}");
+        }
+    }
+
+    #[test]
+    fn program_name_is_found_behind_the_arch_loader() {
+        let name = |args: &[&str]| program(args.join("\0").as_bytes());
+        assert_eq!(name(&["-bash"]).as_deref(), Some("bash"));
+        assert_eq!(name(&["/usr/bin/vim", "a.txt"]).as_deref(), Some("vim"));
+        let ld = "/usr/lib/ld-linux-aarch64.so.1";
+        assert_eq!(name(&[ld, "--library-path", "/a:/b", "/usr/bin/htop", "-d"]).as_deref(), Some("htop"));
+        assert_eq!(name(&[ld, "--argv0", "/bin/yay", "--library-path", "/a", "/usr/bin/x"]).as_deref(), Some("yay"));
+        assert_eq!(name(&[""]), None);
     }
 }

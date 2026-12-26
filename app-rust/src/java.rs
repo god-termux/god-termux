@@ -184,12 +184,18 @@ android! {
             fn set_ime_options(options: jint),
             fn set_text(text: JCharSequence),
             fn length() -> jint,
+            fn get_selection_start() -> jint,
+            fn get_selection_end() -> jint,
+            fn begin_batch_edit(),
+            fn end_batch_edit(),
+            fn on_text_context_menu_item(id: jint) -> bool,
         },
     }
     EditText => "android.widget.EditText" {
         methods {
             fn get_text() -> Editable,
             fn set_selection(index: jint),
+            fn set_selection_range { sig = (start: jint, stop: jint), name = "setSelection" },
         },
     }
     Editable => "android.text.Editable" {

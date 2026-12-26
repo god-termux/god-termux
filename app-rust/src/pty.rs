@@ -101,7 +101,7 @@ pub(crate) fn configure_preload(command: &mut Command) {
     };
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SessionKind {
     #[default]
     Default,
@@ -125,7 +125,6 @@ pub fn spawn_session(
     fallback_home: &Path,
     extra_env: &[(String, String)],
     kind: SessionKind,
-    cwd: Option<&Path>,
     mut callbacks: PtyCallbacks,
 ) -> io::Result<PtySpawned> {
     let _ = fs::create_dir_all(fallback_home);
@@ -221,9 +220,6 @@ pub fn spawn_session(
         (c, "sh".to_string())
     };
 
-    if let Some(dir) = cwd.filter(|dir| dir.is_dir()) {
-        cmd.current_dir(dir);
-    }
     cmd.stdin(Stdio::from(slave.try_clone()?))
         .stdout(Stdio::from(slave.try_clone()?))
         .stderr(Stdio::from(slave));

@@ -13,8 +13,8 @@ use std::{
 };
 
 use gpui::{
-    div, prelude::*, px, AnyElement, App, ClickEvent, FontWeight, Hsla, Pixels, SharedString,
-    Window,
+    div, prelude::*, px, AnyElement, App, ClickEvent, FontWeight, Hsla, Pixels, ScrollHandle,
+    SharedString, Window,
 };
 
 use crate::{
@@ -109,6 +109,8 @@ pub enum PageCmd {
     Close,
     Refresh,
     FocusField,
+    /// Из середины настроек: перелистнуть вверх и открыть поиск.
+    ToSearch,
     ClearField,
     Language(Lang),
     ToggleMod { name: String, builtin: bool, on: bool },
@@ -638,6 +640,8 @@ pub fn handle(core: &Shared, cmd: PageCmd) -> PageEffect {
         }
         PageCmd::Close => close(core),
         PageCmd::Refresh => refresh(core),
+        // Прокрутку ведёт корневой вид, сюда доходит уже `FocusField`.
+        PageCmd::ToSearch => {}
         PageCmd::FocusField => {
             lock(core).pages.field_focused = true;
         }
@@ -881,8 +885,37 @@ fn mono(p: &Pal, text: &str) -> gpui::Div {
         .child(text.to_string())
 }
 
+/// Круглая кнопка над списком настроек, когда поиск уехал вверх.
+fn to_search(p: &Pal, safe_bottom: Pixels, on: PageSink) -> impl IntoElement {
+    let button = div()
+        .id("page-find")
+        .absolute()
+        .right(px(18.0))
+        .bottom(safe_bottom + px(18.0))
+        .size(px(54.0))
+        .rounded_full()
+        .bg(p.accent)
+        .flex()
+        .items_center()
+        .justify_center()
+        .occlude()
+        .active(|s| s.opacity(0.75))
+        .on_click(move |_: &ClickEvent, w, cx| {
+            cx.stop_propagation();
+            on(PageCmd::ToSearch, w, cx);
+        })
+        .child(crate::icons::icon_control(crate::icons::Control::Lens, 26.0, p.bg));
+    #[cfg(test)]
+    let button = button.child(crate::macro_ui::spot("page-find".into()));
+    button
+}
+
 fn field(p: &Pal, d: &PageData, hint: &str, on: PageSink) -> gpui::Stateful<gpui::Div> {
-    let shown = if d.field.is_empty() && !d.field_focused { hint.to_string() } else if d.field_focused { format!("{}▏", d.field) } else { d.field.clone() };
+    let shown = if d.field_focused {
+        crate::caret::line(&d.field, "").into_any_element()
+    } else {
+        if d.field.is_empty() { hint.to_string() } else { d.field.clone() }.into_any_element()
+    };
     div()
         .id("page-field")
         .w_full()
@@ -1107,7 +1140,10 @@ impl Entry {
 /// Поле поиска над настройками.
 fn search(p: &Pal, d: &PageData, on: PageSink) -> gpui::Div {
     let clear = on.clone();
-    div().relative().px(px(16.0)).pb(px(4.0)).child(field(p, d, tr("Поиск: шрифт, theme, adb…", "Search: font, тема, adb…"), on)).when(!d.field.is_empty(), |el| {
+    let row = div().relative().px(px(16.0)).pb(px(4.0));
+    #[cfg(test)]
+    let row = row.child(crate::macro_ui::spot("page-search".into()));
+    row.child(field(p, d, tr("Поиск: шрифт, theme, adb…", "Search: font, тема, adb…"), on)).when(!d.field.is_empty(), |el| {
         el.child(
             div()
                 .id("page-field-clear")
@@ -1221,6 +1257,7 @@ fn close_group(p: &Pal, col: gpui::Div, group: Option<(Both, gpui::Div)>) -> gpu
 pub fn render_page(
     d: &PageData,
     dark: bool,
+    scroll: &ScrollHandle,
     safe_top: Pixels,
     safe_bottom: Pixels,
     on: PageSink,
@@ -1242,7 +1279,9 @@ pub fn render_page(
         PageKind::Glibc => (tr("Совместимость Linux", "Linux compatibility"), tr("glibc Arch Linux ARM и пути FHS", "Arch Linux ARM glibc and FHS paths")),
         PageKind::Rakit => (tr("Своя страница", "Custom page"), ""),
     };
-    let mut col = div().flex().flex_col().px(px(16.0)).pb(safe_bottom + px(32.0));
+    // В настройках внизу место для кнопки поиска, иначе она накрыла бы последнюю строку.
+    let end = if kind == PageKind::Settings { 88.0 } else { 32.0 };
+    let mut col = div().flex().flex_col().px(px(16.0)).pb(safe_bottom + px(end));
     match kind {
         PageKind::Rakit => {}
         PageKind::Settings => {
@@ -1419,8 +1458,18 @@ pub fn render_page(
                     .child(label(title, 26.0, p.text, true))
                     .child(label(subtitle, 13.0, p.sub, false).pb(px(6.0))),
             )
-            .children((kind == PageKind::Settings).then(|| search(&p, d, on.clone())))
-            .child(div().id("page-scroll").flex_1().min_h_0().overflow_y_scroll().child(col))
+            .child(
+                // Поиск лежит внутри прокрутки и уходит вверх вместе со списком.
+                div()
+                    .id(("page-scroll", kind as usize))
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .when(kind == PageKind::Settings, |el| el.track_scroll(scroll))
+                    .children((kind == PageKind::Settings).then(|| search(&p, d, on.clone())))
+                    .child(col),
+            )
+            .children((kind == PageKind::Settings && scroll.offset().y < px(-72.0)).then(|| to_search(&p, safe_bottom, on)))
             .into_any_element(),
     )
 }

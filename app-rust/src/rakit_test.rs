@@ -97,6 +97,9 @@ type After = Box<dyn FnOnce()>;
 thread_local! {
     static AFTER: RefCell<Option<After>> = const { RefCell::new(None) };
 }
+pub(crate) fn later(f: impl FnOnce() + 'static) {
+    AFTER.with(|a| *a.borrow_mut() = Some(Box::new(f)));
+}
 /// Приложение запущено и свободно: здесь работают задачи и таймеры GPUI.
 pub fn after_launch() {
     if let Some(f) = AFTER.with(|a| a.borrow_mut().take()) {
@@ -133,7 +136,7 @@ fn page_then(
             })
             .unwrap();
         let (later, timers) = (cx.to_async(), cx.background_executor().clone());
-        AFTER.with(|a| *a.borrow_mut() = Some(Box::new(move || after(window, later, timers))));
+        self::later(move || after(window, later, timers));
     });
 }
 

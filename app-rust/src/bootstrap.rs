@@ -304,7 +304,7 @@ pub struct Setup {
     error: Option<String>,
 }
 
-use crate::{lock, restore_sessions, Root};
+use crate::{lock, start_session, Root};
 use gpui::{div, prelude::*, px, rgb, AnyElement, Context};
 
 impl Root {
@@ -327,7 +327,7 @@ impl Root {
                 match result {
                     Ok(()) => {
                         root.setup = None;
-                        restore_sessions(&root.core);
+                        start_session(&root.core, 24, 80);
                         root.started();
                     }
                     Err(e) => {

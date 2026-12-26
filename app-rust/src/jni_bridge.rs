@@ -34,7 +34,8 @@ static INSET_IME_BOTTOM_PX: AtomicI32 = AtomicI32::new(0);
 pub enum ImeEvent {
     Direct(String),
     Macro(i32, String),
-    Draft(String),
+    /// Текст и выделение в единицах UTF-16.
+    Draft(String, [usize; 2]),
     SendDraft(String),
 }
 
@@ -264,6 +265,16 @@ fn insets(env: &mut Env, insets: &JObject) -> Result<()> {
         gpui_mobile::mark_text_input_dirty();
     }
     Ok(())
+}
+
+/// Ставит курсор или выделяет, единицы UTF-16.
+pub fn select_draft(start: usize, end: usize) {
+    on_window(move |env, _| editor::select(env, start, end));
+}
+
+/// Пункт меню правки: `android.R.id`.
+pub fn draft_menu(item: i32) {
+    on_window(move |env, _| editor::menu(env, item));
 }
 
 /// `None` возвращает ввод терминалу.

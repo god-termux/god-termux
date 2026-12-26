@@ -2,6 +2,16 @@
 #![allow(dead_code)]
 #[path = "../../../src/editor.rs"]
 mod editor;
+/// Язык телефона здесь не важен: тексты всегда русские.
+#[macro_use]
+mod i18n {
+    pub fn tr(ru: &'static str, _: &'static str) -> &'static str {
+        ru
+    }
+    macro_rules! trf {
+        ($ru:literal, $en:literal $($args:tt)*) => { format!($ru $($args)*) };
+    }
+}
 #[path = "../../../src/intake.rs"]
 mod intake;
 #[path = "../../../src/java.rs"]
@@ -19,7 +29,7 @@ use std::sync::Mutex;
 pub enum ImeEvent {
     Direct(String),
     Macro(i32, String),
-    Draft(String),
+    Draft(String, [usize; 2]),
     SendDraft(String),
 }
 
@@ -30,7 +40,7 @@ fn commit(event: ImeEvent) {
     note(match event {
         ImeEvent::Direct(text) => format!("direct {text:?}"),
         ImeEvent::Macro(token, text) => format!("macro{token} {text:?}"),
-        ImeEvent::Draft(text) => format!("draft {text:?}"),
+        ImeEvent::Draft(text, [start, end]) => format!("draft {text:?} {start} {end}"),
         ImeEvent::SendDraft(text) => format!("send {text:?}"),
     });
 }
@@ -82,6 +92,8 @@ jni::bind_java_type! {
         static extern fn missing { sig = () -> JString, fn = missing },
         static extern fn events { sig = () -> JString, fn = events },
         static extern fn use_draft { sig = (editor: JObject, token: jint, multiline: jboolean), fn = use_draft },
+        static extern fn select { sig = (start: jint, end: jint), fn = select },
+        static extern fn menu { sig = (item: jint), fn = menu },
         static extern fn use_terminal { sig = (editor: JObject), fn = use_terminal },
     },
 }
@@ -107,4 +119,12 @@ fn use_terminal<'l>(env: &mut Env<'l>, _: JClass<'l>, view: JObject<'l>) -> Resu
     editor::forget();
     let view = env.cast_local::<java::Editor>(view)?;
     editor::adopt(env, &view, None).map(drop)
+}
+
+fn select<'l>(env: &mut Env<'l>, _: JClass<'l>, start: i32, end: i32) -> Result<()> {
+    editor::select(env, start as usize, end as usize)
+}
+
+fn menu<'l>(env: &mut Env<'l>, _: JClass<'l>, item: i32) -> Result<()> {
+    editor::menu(env, item)
 }

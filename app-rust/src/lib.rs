@@ -20,6 +20,9 @@ mod line_cache;
 mod packages;
 mod macros;
 mod macro_player;
+mod caret;
+mod draft_field;
+use draft_field::DraftCommand;
 mod macro_editor;
 mod macro_ui;
 mod pages;
@@ -106,8 +109,11 @@ struct Core {
     home: PathBuf,
     route: Route,
     text_buf: String,
+    /// Выделение в черновике, байты. Одинаковые концы — курсор.
+    text_sel: (usize, usize),
+    text_menu: bool,
     rename_buf: String,
-    rename_index: usize,
+    rename_id: u64,
     wake_lock: bool,
     quit: bool,
     pages: PageData,
@@ -171,33 +177,12 @@ impl Core {
             .is_some_and(|s| s.parser.screen().application_cursor())
     }
 
-    /// Записывает вид и сеансы, если они изменились.
+    /// Записывает вид приложения, если он изменился. Сеансы не сохраняются: каждый запуск
+    /// начинается с одного нового, как в Termux.
     fn save_state(&mut self) {
-        // При выходе сеансы закрываются по одному, эту раскладку сохранять нельзя.
         // Тесты не должны менять настройки телефона, на котором запущены.
-        if cfg!(test) || self.quit || self.sessions.is_empty() {
-            return;
-        }
-        // Окна не сохраняются: их программы закрываются вместе с приложением.
-        let mut ids = self.sessions.session_ids();
-        ids.retain(|&id| self.sessions.by_id(id).is_some_and(|s| s.window.is_none()));
-        if ids.is_empty() {
-            return;
-        }
-        let index = |sid: u64| ids.iter().position(|&id| id == sid);
-        let tabs = ids
-            .iter()
-            .filter_map(|&id| self.sessions.by_id(id))
-            .map(|s| state::Tab { name: s.custom_name.clone(), kind: s.kind, cwd: state::cwd(s.pid) })
-            .collect();
-        let panes = self.panes.as_ref().filter(|p| p.is_multi());
-        let state = state::State {
-            ui: self.ui,
-            tabs,
-            active: self.sessions.active().and_then(|s| index(s.id)).unwrap_or(0),
-            panes: panes.and_then(|p| p.tree.map_leaves(&|pane| Some(index(p.session_of(pane)?)? as u32))),
-        };
-        if self.saved.as_ref() == Some(&state) {
+        let state = state::State { ui: self.ui };
+        if cfg!(test) || self.saved.as_ref() == Some(&state) {
             return;
         }
         match state.save() {
@@ -230,9 +215,9 @@ impl Core {
 
     fn after_close(&mut self, closed_session_id: Option<u64>) {
         if let Some(id) = closed_session_id { self.player.closed(id); }
-        if let (Some(cid), Some(panes)) = (closed_session_id, self.panes.as_mut()) {
-            let remaining = self.sessions.session_ids();
-            if let Some(focused_sid) = panes.on_session_closed(cid, &remaining) {
+        let next = self.sessions.active().map(|s| s.id);
+        if let (Some(cid), Some(next), Some(panes)) = (closed_session_id, next, self.panes.as_mut()) {
+            if let Some(focused_sid) = panes.on_session_closed(cid, next) {
                 self.sessions.switch_to_id(focused_sid);
             }
         }
@@ -241,7 +226,6 @@ impl Core {
             self.quit = true;
             jni_bridge::request_shutdown();
         }
-        self.save_state();
         self.repaint();
     }
 
@@ -263,6 +247,7 @@ impl Core {
     fn submit_draft(&mut self) {
         // Как в Termux: текст уходит как есть, а пустое поле отправляет Enter.
         let mut out = std::mem::take(&mut self.text_buf).into_bytes();
+        (self.text_sel, self.text_menu) = ((0, 0), false);
         if out.is_empty() {
             out.push(b'\r');
         }
@@ -278,7 +263,9 @@ impl Core {
                 self.repaint();
             }
             ImeEvent::Direct(text) if self.route != Route::TextInput => self.commit_text(&text),
-            ImeEvent::Draft(text) if self.route == Route::TextInput => {
+            ImeEvent::Draft(text, [start, end]) if self.route == Route::TextInput => {
+                self.text_menu &= self.text_buf == text;
+                self.text_sel = (draft_field::to_bytes(&text, start), draft_field::to_bytes(&text, end));
                 self.text_buf = text;
                 self.repaint();
             }
@@ -307,6 +294,7 @@ impl Core {
                         c => self.text_buf.push(c),
                     }
                 }
+                self.text_sel = (self.text_buf.len(), self.text_buf.len());
                 self.repaint();
             }
             Route::Rename => {
@@ -365,7 +353,7 @@ impl Core {
 
     fn apply_rename(&mut self) {
         let name = self.rename_buf.trim().to_string();
-        if let Some(s) = self.sessions.get_mut(self.rename_index) {
+        if let Some(s) = self.sessions.by_id_mut(self.rename_id) {
             s.custom_name = if name.is_empty() { None } else { Some(name) };
         }
         self.route = Route::Terminal;
@@ -511,33 +499,7 @@ impl Core {
 
 /// Создаёт сеанс и запускает для него PTY.
 fn start_session(core: &Shared, rows: u16, cols: u16) -> bool {
-    spawn_session_inner(core, rows, cols, true, pty::SessionKind::Default, None).is_some()
-}
-
-/// Открывает сеансы прошлого запуска в их папках или один новый.
-fn restore_sessions(core: &Shared) {
-    let state = state::State::load();
-    let ids: Vec<_> = state
-        .tabs
-        .iter()
-        .map(|tab| {
-            let id = spawn_session_inner(core, 24, 80, false, tab.kind, tab.cwd.as_deref())?;
-            if let Some(s) = lock(core).sessions.by_id_mut(id) {
-                s.custom_name = tab.name.clone();
-            }
-            Some(id)
-        })
-        .collect();
-    let Some(panes) = state.restore_panes(&ids) else {
-        start_session(core, 24, 80);
-        return;
-    };
-    let mut c = lock(core);
-    if let Some(sid) = panes.focused_session_id() {
-        c.sessions.switch_to_id(sid);
-    }
-    c.panes = Some(panes);
-    c.repaint();
+    spawn_session_inner(core, rows, cols, true, pty::SessionKind::Default).is_some()
 }
 
 fn spawn_session_inner(
@@ -546,7 +508,6 @@ fn spawn_session_inner(
     cols: u16,
     activate: bool,
     kind: pty::SessionKind,
-    cwd: Option<&Path>,
 ) -> Option<u64> {
     let _p = prof::scope("pty.spawn");
     let (id, home) = {
@@ -557,9 +518,6 @@ fn spawn_session_inner(
         } else {
             c.sessions.add_session_inactive(rows, cols, scroll)?
         };
-        if let Some(s) = c.sessions.by_id_mut(id) {
-            s.kind = kind;
-        }
         if activate {
             if let Some(panes) = c.panes.as_mut() {
                 let focused = panes.focused_id();
@@ -597,13 +555,16 @@ fn spawn_session_inner(
         on_exit: Box::new(move |code| {
             let mut c = lock(&exit_core);
             c.player.closed(id);
-            if let Some(s) = c.sessions.by_id_mut(id) {
-                s.mark_exited(code);
+            let Some(s) = c.sessions.by_id_mut(id) else { return };
+            s.mark_exited(code);
+            if s.finished_cleanly() && !c.quit {
+                c.close_session(id);
+            } else {
+                c.repaint();
             }
-            c.repaint();
         }),
     };
-    match pty::spawn_session(rows, cols, id, &home, &env, kind, cwd, callbacks) {
+    match pty::spawn_session(rows, cols, id, &home, &env, kind, callbacks) {
         Ok(spawned) => {
             let mut c = lock(core);
             if let Some(s) = c.sessions.by_id_mut(id) {
@@ -647,6 +608,12 @@ struct Root {
     show_pane_titles: bool,
     drawer_open: bool,
     drawer_drag: Option<f32>,
+    /// Место в списке настроек: возврат с вложенной страницы его сохраняет.
+    page_scroll: gpui::ScrollHandle,
+    /// Настройки листаются к поиску: начало и место, откуда.
+    to_top: Option<(Instant, gpui::Pixels)>,
+    /// Когда обновлялись подписи списка сеансов.
+    described: Option<Instant>,
     /// Клавиши терминала. У окон своя панель.
     toolbar_visible: bool,
     nav_visible: bool,
@@ -711,6 +678,9 @@ impl Root {
             show_pane_titles: ui.pane_titles,
             drawer_open: false,
             drawer_drag: None,
+            page_scroll: Default::default(),
+            to_top: None,
+            described: None,
             toolbar_visible: true,
             nav_visible: ui.toolbar_nav,
             page: ToolbarPage::ExtraKeys,
@@ -840,6 +810,7 @@ impl Root {
         let draft = c.route == Route::TextInput;
         if draft != was_draft {
             let text = draft.then(|| c.text_buf.clone());
+            (c.text_sel, c.text_menu) = ((c.text_buf.len(), c.text_buf.len()), false);
             drop(c);
             jni_bridge::set_draft(text.as_deref());
             // Rebind an already visible keyboard without closing it between tabs.
@@ -1093,7 +1064,7 @@ impl Root {
             Some(sid) => sid,
             None => {
                 let (rows, cols) = self.grid_size();
-                let Some(sid) = spawn_session_inner(&self.core, rows, cols, false, pty::SessionKind::Default, None) else { return };
+                let Some(sid) = spawn_session_inner(&self.core, rows, cols, false, pty::SessionKind::Default) else { return };
                 sid
             }
         };
@@ -1237,6 +1208,7 @@ impl Root {
             self.handle_page(PageCmd::Close, cx);
         } else if self.drawer_open {
             self.handle(UiCommand::CloseDrawer, cx);
+        } else if std::mem::take(&mut lock(&self.core).text_menu) {
         } else if selection {
             self.handle(UiCommand::ClearSelection, cx);
         } else if window && self.window_panel != wayland::Panel::None {
@@ -1249,6 +1221,38 @@ impl Root {
         }
         cx.notify();
         true
+    }
+
+    fn draft_command(&mut self, command: DraftCommand) {
+        use draft_field::{to_units, COPY, SELECT_ALL};
+        self.draft_blurred = false;
+        self.sync_route();
+        let mut c = lock(&self.core);
+        let mut menu = None;
+        let (start, end) = match command {
+            DraftCommand::Tap(at) => (at, at),
+            DraftCommand::Select(start, end) => (start, end),
+            DraftCommand::Menu(item) => {
+                menu = Some(item);
+                // После «Копировать» выделение снимается, остальное решит поле Android.
+                if item == COPY { (c.text_sel.1, c.text_sel.1) } else { c.text_sel }
+            }
+        };
+        let fit = |at: usize| c.text_buf.floor_char_boundary(at);
+        let sel = (fit(start), fit(end));
+        let units = (to_units(&c.text_buf, sel.0), to_units(&c.text_buf, sel.1));
+        c.text_sel = sel;
+        c.text_menu = matches!(command, DraftCommand::Select(..)) || menu == Some(SELECT_ALL);
+        drop(c);
+        if let Some(item) = menu {
+            jni_bridge::draft_menu(item);
+        }
+        if menu.is_none_or(|item| item == COPY) {
+            jni_bridge::select_draft(units.0, units.1);
+        }
+        if matches!(command, DraftCommand::Tap(_)) {
+            self.set_keyboard(true);
+        }
     }
 
     fn handle(&mut self, cmd: UiCommand, cx: &mut Context<Self>) {
@@ -1299,27 +1303,44 @@ impl Root {
             UiCommand::StartSession { kind, named } => {
                 self.modal = ModalState::None;
                 let (rows, cols) = self.grid_size();
-                if spawn_session_inner(&self.core, rows, cols, true, kind, None).is_some() && named {
-                    let index = lock(&self.core).sessions.active_index();
-                    self.handle(UiCommand::StartRenameSession(index), cx);
+                if spawn_session_inner(&self.core, rows, cols, true, kind).is_some() && named {
+                    let id = lock(&self.core).sessions.active().map(|s| s.id);
+                    if let Some(id) = id {
+                        self.handle(UiCommand::StartRenameSession(id), cx);
+                    }
                 }
             }
-            UiCommand::CloseSession(i) => {
-                lock(&self.core).close_session(i);
+            UiCommand::CloseSession(id) => {
+                lock(&self.core).close_session(id);
                 self.modal = ModalState::None;
             }
-            UiCommand::OpenSessionMenu(i) => self.modal = ModalState::SessionMenu { session_index: i },
-            UiCommand::StartRenameSession(i) => {
+            UiCommand::AskClose(id) => {
                 let mut c = lock(&self.core);
-                let name = c.sessions.get(i).map(|s| s.display_name().to_string()).unwrap_or_default();
+                let home = c.home.clone();
+                let busy = c.sessions.by_id_mut(id).filter(|s| s.command_running()).map(|s| s.describe(&home)).is_some();
+                self.modal = if busy { ModalState::ConfirmClose(id) } else { ModalState::None };
+                if !busy {
+                    c.close_session(id);
+                }
+            }
+            UiCommand::AskClosePane(pane) => {
+                let id = lock(&self.core).panes.as_ref().and_then(|p| p.session_of(pane));
+                if let Some(id) = id {
+                    self.handle(UiCommand::AskClose(id), cx);
+                }
+            }
+            UiCommand::OpenSessionMenu(id) => self.modal = ModalState::SessionMenu(id),
+            UiCommand::StartRenameSession(id) => {
+                let mut c = lock(&self.core);
+                let name = c.sessions.by_id(id).map(|s| s.display_name().to_string()).unwrap_or_default();
                 c.rename_buf = name.clone();
-                c.rename_index = i;
-                self.modal = ModalState::RenameSession { session_index: i, buffer: name };
+                c.rename_id = id;
+                self.modal = ModalState::RenameSession { session_id: id, buffer: name };
                 drop(c);
                 self.sync_route();
                 self.set_keyboard(true);
             }
-            UiCommand::ConfirmRenameSession(_) => {
+            UiCommand::ConfirmRenameSession => {
                 lock(&self.core).apply_rename();
                 self.modal = ModalState::None;
             }
@@ -1327,11 +1348,7 @@ impl Root {
             UiCommand::OpenDrawer => self.drawer_open = true,
             UiCommand::CloseDrawer => self.drawer_open = false,
             UiCommand::ToggleDrawer => self.drawer_open = !self.drawer_open,
-            UiCommand::FocusTextInput => {
-                self.draft_blurred = false;
-                self.sync_route();
-                self.set_keyboard(true);
-            }
+            UiCommand::Draft(command) => self.draft_command(command),
             UiCommand::ToggleKeyboard => {
                 self.drawer_open = false;
                 let show = !self.keyboard_shown;
@@ -1345,31 +1362,12 @@ impl Root {
             UiCommand::StopMacros => lock(&self.core).player.stop(),
             UiCommand::Macro(i, trigger) => macro_player::start(&self.core, i, trigger),
             UiCommand::EditMacros(action) => self.edit_macros(action),
-            UiCommand::SubmitTextInput => {
-                let focused = {
-                    let mut c = lock(&self.core);
-                    c.submit_draft();
-                    c.route == Route::TextInput
-                };
-                // Без фокуса редактор получит черновик, когда поле выберут снова.
-                if focused {
-                    jni_bridge::set_draft(Some(""));
-                }
-            }
             UiCommand::ClearTextInput | UiCommand::BackspaceTextInput => {
                 let mut c = lock(&self.core);
-                let rename = c.route == Route::Rename;
-                let focused = c.route == Route::TextInput;
-                let buf = if rename { &mut c.rename_buf } else { &mut c.text_buf };
                 if matches!(cmd, UiCommand::ClearTextInput) {
-                    buf.clear();
+                    c.rename_buf.clear();
                 } else {
-                    buf.pop();
-                }
-                if focused {
-                    let text = buf.clone();
-                    drop(c);
-                    jni_bridge::set_draft(Some(&text));
+                    c.rename_buf.pop();
                 }
             }
             UiCommand::CopySelection => lock(&self.core).copy_selection(),
@@ -1572,6 +1570,12 @@ impl Root {
             self.handle(ui, cx);
             return;
         }
+        let cmd = if matches!(cmd, PageCmd::ToSearch) {
+            self.to_top = Some((Instant::now(), self.page_scroll.offset().y));
+            PageCmd::FocusField
+        } else {
+            cmd
+        };
         let focus = matches!(cmd, PageCmd::FocusField);
         let language = matches!(cmd, PageCmd::Language(_));
         let typing = lock(&self.core).pages.field_focused;
@@ -1586,7 +1590,7 @@ impl Root {
             PageEffect::NewSession(kind, command) => {
                 pages::close(&self.core);
                 let (rows, cols) = self.grid_size();
-                if spawn_session_inner(&self.core, rows, cols, true, kind, None).is_some() {
+                if spawn_session_inner(&self.core, rows, cols, true, kind).is_some() {
                     if let Some(command) = command {
                         lock(&self.core).send_input(format!("{command}\r").as_bytes());
                     }
@@ -1603,6 +1607,42 @@ impl Root {
             self.remember(cx);
         }
         cx.notify();
+    }
+
+    /// Плавно ведёт настройки к началу. Закрытые настройки в следующий раз откроются сверху.
+    fn scroll_page(&mut self, open: bool, window: &mut Window) {
+        const TIME: f32 = 0.22;
+        if !open {
+            self.to_top = None;
+            self.page_scroll.set_offset(Default::default());
+        } else if let Some((start, from)) = self.to_top {
+            let left = (1.0 - start.elapsed().as_secs_f32() / TIME).max(0.0);
+            self.page_scroll.set_offset(gpui::point(px(0.0), from * left.powi(3)));
+            if left > 0.0 {
+                window.request_animation_frame();
+            } else {
+                self.to_top = None;
+            }
+        }
+    }
+
+    /// Меню закрывшегося сеанса убирает, а подписи списка обновляет не чаще раза в секунду.
+    fn refresh_sessions(&mut self) {
+        if let ModalState::SessionMenu(id) | ModalState::ConfirmClose(id) | ModalState::RenameSession { session_id: id, .. } = self.modal {
+            if lock(&self.core).sessions.by_id(id).is_none() {
+                self.modal = ModalState::None;
+                self.sync_route();
+            }
+        }
+        let mut c = lock(&self.core);
+        let shown = self.drawer_open || self.drawer_drag.is_some() || matches!(self.modal, ModalState::ChooseSplit { .. });
+        if !shown {
+            self.described = None;
+        } else if self.described.is_none_or(|at| at.elapsed() >= Duration::from_secs(1)) {
+            self.described = Some(Instant::now());
+            let home = c.home.clone();
+            c.sessions.iter_mut().for_each(|s| s.describe(&home));
+        }
     }
 
     fn props(&self) -> ChromeProps {
@@ -1637,8 +1677,8 @@ impl Root {
             })
             .collect();
         let modal = match &self.modal {
-            ModalState::RenameSession { session_index, .. } => ModalState::RenameSession {
-                session_index: *session_index,
+            ModalState::RenameSession { session_id, .. } => ModalState::RenameSession {
+                session_id: *session_id,
                 buffer: c.rename_buf.clone(),
             },
             other => other.clone(),
@@ -1671,9 +1711,9 @@ impl Root {
                 .map(|(i, m)| UiMacroItem { name: m.name.clone(), mode: m.mode, active: c.player.active(i) })
                 .collect(),
             text_input_buffer: c.text_buf.clone(),
-            text_input_focused: self.page == ToolbarPage::TextInput
-                && !self.draft_blurred
-                && jni_bridge::insets_px().2 > 0,
+            text_input_focused: c.route == Route::TextInput,
+            text_input_sel: c.text_sel,
+            text_input_menu: c.text_menu && c.route == Route::TextInput,
             has_selection: c.sessions.active().is_some_and(|s| s.selection.is_some()),
             current_pid: c.sessions.active().filter(|s| s.running && s.pid > 0).map(|s| s.pid),
             font_size: self.font_size,
@@ -1843,11 +1883,13 @@ impl Render for Root {
                 c.repaint();
             }
         }
+        self.refresh_sessions();
         let props = self.props();
         let theme = ThemePalette::for_mode(self.dark);
         let ins = window.insets();
         let eff = ins.effective();
         let page_open = page_data.kind.is_some();
+        self.scroll_page(page_open, window);
         if page_data.kind != Some(pages::PageKind::Rakit) {
             rakit_page::free(window, cx);
         }
@@ -2044,6 +2086,7 @@ impl Render for Root {
             .children(pages::render_page(
                 &page_data,
                 self.dark,
+                &self.page_scroll,
                 ins.safe_area.top,
                 eff.bottom,
                 on_page,
@@ -2110,8 +2153,10 @@ fn android_main(app: android_activity::AndroidApp) {
             home,
             route: Route::Terminal,
             text_buf: String::new(),
+            text_sel: (0, 0),
+            text_menu: false,
             rename_buf: String::new(),
-            rename_index: 0,
+            rename_id: 0,
             wake_lock: false,
             quit: false,
             pages: PageData::default(),
@@ -2164,8 +2209,8 @@ fn android_main(app: android_activity::AndroidApp) {
                 } else if kind == 0 {
                     let mut c = lock(&c_service);
                     c.save_state();
-                    c.sessions.kill_all();
                     c.quit = true;
+                    c.sessions.kill_all();
                     c.repaint();
                 }
             },
@@ -2182,7 +2227,7 @@ fn android_main(app: android_activity::AndroidApp) {
             lock(&sink).commit_text(s);
         })));
         if !standalone && !alive {
-            restore_sessions(&run_core);
+            start_session(&run_core, 24, 80);
         }
         let window_core = run_core.clone();
         cx.open_window(WindowOptions::default(), move |_, cx| {

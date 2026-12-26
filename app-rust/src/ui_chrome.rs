@@ -11,9 +11,9 @@ use gpui::{
 };
 
 use crate::icons::{
-    icon_backspace, icon_chevron_left, icon_chevron_right, icon_control, Control, icon_pane_split_down,
-    icon_pane_split_right, icon_settings, icon_split,
+    icon_backspace, icon_chevron_left, icon_chevron_right, icon_control, Control, icon_pane_close, icon_settings, icon_split,
 };
+use crate::draft_field::{self, DraftCommand};
 use crate::pages::PageKind;
 use crate::{macro_editor::Action as Edit, macro_player::Trigger, macros::Mode};
 use crate::session::MAX_SESSIONS;
@@ -50,7 +50,10 @@ pub struct SessionEntryView {
     pub index: usize,
     pub id: u64,
     pub name: String,
-    pub osc_title: String,
+    /// Программа и папка, см. `Session::describe`.
+    pub about: String,
+    /// Вкладка с окном программы, а не терминал.
+    pub window: bool,
     pub active: bool,
     pub running: bool,
     pub exit_code: Option<i32>,
@@ -72,9 +75,9 @@ pub enum ToolbarPage {
 pub enum ModalState {
     None,
     ContextMenu,
-    SessionMenu {
-        session_index: usize,
-    },
+    SessionMenu(u64),
+    /// В сеансе идёт программа, закрытие её остановит.
+    ConfirmClose(u64),
     SelectUrlList {
         urls: Vec<String>,
     },
@@ -85,7 +88,7 @@ pub enum ModalState {
         text: String,
     },
     RenameSession {
-        session_index: usize,
+        session_id: u64,
         buffer: String,
     },
     NewSession,
@@ -111,10 +114,14 @@ pub enum UiCommand {
         kind: crate::pty::SessionKind,
         named: bool,
     },
-    CloseSession(usize),
-    OpenSessionMenu(usize),
-    StartRenameSession(usize),
-    ConfirmRenameSession(usize),
+    /// Закрывает сеанс сразу.
+    CloseSession(u64),
+    /// Закрывает сеанс, но спрашивает, если в нём идёт программа.
+    AskClose(u64),
+    AskClosePane(u32),
+    OpenSessionMenu(u64),
+    StartRenameSession(u64),
+    ConfirmRenameSession,
     CancelModal,
     OpenDrawer,
     CloseDrawer,
@@ -132,8 +139,7 @@ pub enum UiCommand {
     Macro(usize, Trigger),
     StopMacros,
     EditMacros(Edit),
-    FocusTextInput,
-    SubmitTextInput,
+    Draft(DraftCommand),
     ClearTextInput,
     BackspaceTextInput,
     CopySelection,
@@ -193,6 +199,9 @@ pub struct ChromeProps {
     pub text_input_buffer: String,
     /// Черновик принимает ввод: открыта его страница и клавиатура на экране.
     pub text_input_focused: bool,
+    /// Выделение в байтах; одинаковые концы — курсор.
+    pub text_input_sel: (usize, usize),
+    pub text_input_menu: bool,
     pub has_selection: bool,
     pub current_pid: Option<i32>,
     pub font_size: f32,
@@ -305,7 +314,7 @@ pub fn render_drawer(
     let cmd_kb = on_cmd.clone();
     let cmd_new = on_cmd.clone();
     let cmd_new_menu = on_cmd.clone();
-    let full = props.sessions.len() >= MAX_SESSIONS;
+    let full = terminals_full(props);
     let active_pane = props
         .sessions
         .iter()
@@ -387,25 +396,6 @@ pub fn render_drawer(
                 .child(icon_settings(24.0, theme.text)),
         );
 
-    let mut visible: Vec<_> = props
-        .sessions
-        .iter()
-        .filter(|s| s.pane_id.is_some())
-        .collect();
-    visible.sort_by_key(|s| s.pane_badge.map(|(index, _)| index));
-    let hidden = props.sessions.iter().filter(|s| s.pane_id.is_none());
-    let can_add = !props.split_disabled && props.pane_count < MAX_PANES;
-    let section = |label: String| {
-        div()
-            .px(px(20.))
-            .pt(px(8.))
-            .pb(px(4.))
-            .flex_shrink_0()
-            .text_size(px(12.))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(theme.text2)
-            .child(label)
-    };
     let sessions_list = div()
         .id("drawer-sessions-list")
         .flex_1()
@@ -416,55 +406,7 @@ pub fn render_drawer(
         .restrict_scroll_to_axis()
         .flex()
         .flex_col()
-        .when(!props.split_disabled, |el| {
-            el.child(section(trf!(
-                "На экране  {} / {}", "On screen  {} / {}",
-                visible.len(),
-                MAX_PANES
-            )))
-        })
-        .children(
-            visible
-                .into_iter()
-                .map(|entry| render_session_row(entry, theme, on_cmd.clone())),
-        )
-        .when(props.sessions.len() > props.pane_count, |el| {
-            el.child(section(trf!(
-                "В фоне  ·  {}", "In background  ·  {}",
-                props.sessions.len() - props.pane_count
-            )))
-        })
-        .children(hidden.map(|entry| {
-            div()
-                .w_full()
-                .flex_shrink_0()
-                .flex()
-                .flex_col()
-                .child(render_session_row(entry, theme, on_cmd.clone()))
-                .when(can_add, |row| {
-                    row.child(
-                        div()
-                            .flex()
-                            .mx(px(16.))
-                            .gap(px(8.))
-                            .pb(px(8.))
-                            .child(place_button(
-                                entry.id,
-                                props.focused_pane_id,
-                                SplitOrientation::Horizontal,
-                                theme,
-                                on_cmd.clone(),
-                            ))
-                            .child(place_button(
-                                entry.id,
-                                props.focused_pane_id,
-                                SplitOrientation::Vertical,
-                                theme,
-                                on_cmd.clone(),
-                            )),
-                    )
-                })
-        }));
+        .children(props.sessions.iter().map(|entry| render_session_row(entry, props.sessions.len() > 1, theme, on_cmd.clone())));
 
     let footer = div()
         .w_full()
@@ -593,6 +535,11 @@ pub fn render_drawer(
         .into_any_element()
 }
 
+/// Терминалов уже столько, сколько можно. Окна программ считаются отдельно.
+fn terminals_full(props: &ChromeProps) -> bool {
+    props.sessions.iter().filter(|s| !s.window).count() >= MAX_SESSIONS
+}
+
 fn drawer_shift_x(drawer_open: bool, drag_offset: Option<f32>) -> f32 {
     match drag_offset {
         Some(raw) if raw <= 0.0 => raw.clamp(-DRAWER_SPAN_DP, 0.0),
@@ -603,60 +550,9 @@ fn drawer_shift_x(drawer_open: bool, drag_offset: Option<f32>) -> f32 {
     }
 }
 
-fn place_button(
-    session_id: u64,
-    pane_id: u32,
-    orientation: SplitOrientation,
-    theme: &ThemePalette,
-    on_cmd: CommandSink,
-) -> impl IntoElement {
-    let right = orientation == SplitOrientation::Horizontal;
-    let (id, label, icon) = if right {
-        (
-            "place-right",
-            tr("Справа", "Right"),
-            icon_pane_split_right(20., theme.accent).into_any_element(),
-        )
-    } else {
-        (
-            "place-below",
-            tr("Снизу", "Below"),
-            icon_pane_split_down(20., theme.accent).into_any_element(),
-        )
-    };
-    div()
-        .id((id, session_id))
-        .flex_1()
-        .h(px(42.))
-        .rounded(px(12.))
-        .bg(theme.accent_soft)
-        .flex()
-        .items_center()
-        .justify_center()
-        .gap(px(5.))
-        .text_size(px(13.))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(theme.accent)
-        .occlude()
-        .active(|s| s.opacity(0.72))
-        .on_click(move |_, window, cx| {
-            cx.stop_propagation();
-            on_cmd(
-                UiCommand::PlaceSession {
-                    pane_id,
-                    orientation,
-                    session: Some(session_id),
-                },
-                window,
-                cx,
-            );
-        })
-        .child(icon)
-        .child(label)
-}
-
 fn render_session_row(
     entry: &SessionEntryView,
+    can_close: bool,
     theme: &ThemePalette,
     on_cmd: CommandSink,
 ) -> impl IntoElement {
@@ -676,30 +572,14 @@ fn render_session_row(
 
     let primary_label = format!("{}  {}", idx + 1, entry.name);
     let status = if !entry.running {
-        trf!("Завершён ({})", "Finished ({})", entry.exit_code.unwrap_or(0))
-    } else if let Some((pane, _)) = entry.pane_badge {
-        trf!(
-            "Панель {}{}", "Pane {}{}",
-            pane + 1,
-            if entry.active {
-                tr(" · активна", " · active")
-            } else {
-                ""
-            }
-        )
-    } else if entry.active {
-        tr("Активный", "Active").to_owned()
+        Some(trf!("Завершён ({})", "Finished ({})", entry.exit_code.unwrap_or(0)))
     } else {
-        tr("Вместо активного", "Replaces the active one").to_owned()
+        entry.pane_badge.map(|(pane, _)| trf!("Панель {}", "Pane {}", pane + 1))
     };
-    let secondary_label = if entry.osc_title.is_empty() || entry.osc_title == entry.name {
-        status
-    } else if entry.pane_id.is_none() && entry.running {
-        entry.osc_title.clone()
-    } else {
-        format!("{status} · {}", entry.osc_title)
-    };
+    let about = Some(entry.about.clone()).filter(|a| !a.is_empty());
+    let secondary_label = status.into_iter().chain(about).collect::<Vec<_>>().join(" · ");
 
+    let cmd_close = on_cmd.clone();
     let cmd_select = on_cmd.clone();
     let cmd_long = on_cmd.clone();
     let cmd_menu = on_cmd;
@@ -716,7 +596,7 @@ fn render_session_row(
                 {
                     window.prevent_default();
                     cx.stop_propagation();
-                    cmd_cb(UiCommand::OpenSessionMenu(idx), window, cx);
+                    cmd_cb(UiCommand::OpenSessionMenu(session_id), window, cx);
                 }
             });
         },
@@ -743,7 +623,6 @@ fn render_session_row(
             el.child(
                 div()
                     .text_size(px(13.0))
-                    .italic()
                     .text_color(subtitle_color)
                     .truncate()
                     .when(!entry.running, |sub| sub.line_through())
@@ -768,10 +647,27 @@ fn render_session_row(
         .active(|s| s.opacity(0.65))
         .on_click(move |_, window, cx| {
             cx.stop_propagation();
-            cmd_menu(UiCommand::OpenSessionMenu(idx), window, cx);
+            cmd_menu(UiCommand::OpenSessionMenu(session_id), window, cx);
         })
         .gap(px(3.))
         .children((0..3).map(|_| div().size(px(3.)).rounded_full().bg(theme.text2)));
+    let close_btn = div()
+        .id(("session-close-btn", entry.id))
+        .size(px(40.0))
+        .rounded(px(10.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .occlude()
+        .active(|s| s.opacity(0.65))
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            cmd_close(UiCommand::AskClose(session_id), window, cx);
+        })
+        .child(icon_pane_close(15.0, theme.text2));
+    #[cfg(test)]
+    let close_btn = close_btn.relative().child(crate::macro_ui::spot(format!("session-close-{session_id}")));
 
     div()
         .id(("session-row", entry.id))
@@ -782,21 +678,15 @@ fn render_session_row(
         .flex_row()
         .items_center()
         .gap(px(6.0))
-        .when_else(
-            entry.active,
-            |el| {
-                el.mx(px(10.0))
-                    .my(px(3.0))
-                    .pl(px(22.0))
-                    .pr(px(12.0))
-                    .py(px(12.0))
-                    .bg(theme.accent_soft)
-                    .border_1()
-                    .border_color(theme.accent)
-                    .rounded(px(16.0))
-            },
-            |el| el.pl(px(26.0)).pr(px(14.0)).py(px(10.0)),
-        )
+        .mx(px(10.0))
+        .my(px(1.0))
+        .pl(px(22.0))
+        .pr(px(4.0))
+        .py(px(8.0))
+        .rounded(px(16.0))
+        .border_1()
+        .border_color(if entry.active { theme.accent } else { gpui::transparent_black() })
+        .when(entry.active, |el| el.bg(theme.accent_soft))
         .active(|s| s.opacity(0.78))
         .on_click(move |_, window, cx| {
             cx.stop_propagation();
@@ -817,6 +707,7 @@ fn render_session_row(
         .child(long_press_sensor)
         .child(text_col)
         .child(menu_btn)
+        .when(can_close, |el| el.child(close_btn))
 }
 
 /// Плавающая панель действий при активном выделении текста в терминале.
@@ -872,6 +763,28 @@ pub fn render_selection_bar(theme: &ThemePalette, lift: Pixels, on_cmd: CommandS
         on_cmd,
     );
 
+    let actions = [copy_btn.into_any_element(), paste_btn.into_any_element(), all_btn.into_any_element(), url_btn.into_any_element(), menu_btn.into_any_element()];
+    floating_bar(theme, lift, actions, Some(close_btn.into_any_element()))
+}
+
+/// Меню правки над полем ввода, как у текстовых полей Android.
+fn render_draft_menu(props: &ChromeProps, theme: &ThemePalette, on_cmd: CommandSink) -> impl IntoElement {
+    let chip = |id, label, item| {
+        action_chip(id, label, theme.surface2, theme.text, UiCommand::Draft(DraftCommand::Menu(item)), on_cmd.clone()).into_any_element()
+    };
+    let mut actions = vec![];
+    if props.text_input_sel.0 != props.text_input_sel.1 {
+        actions.push(chip("draft-cut", tr("Вырезать", "Cut"), draft_field::CUT));
+        actions.push(chip("draft-copy", tr("Копировать", "Copy"), draft_field::COPY));
+    }
+    actions.push(chip("draft-paste", tr("Вставить", "Paste"), draft_field::PASTE));
+    if !props.text_input_buffer.is_empty() {
+        actions.push(chip("draft-all", tr("Всё", "All"), draft_field::SELECT_ALL));
+    }
+    floating_bar(theme, px(40.0), actions, None)
+}
+
+fn floating_bar(theme: &ThemePalette, lift: Pixels, actions: impl IntoIterator<Item = AnyElement>, close: Option<AnyElement>) -> impl IntoElement {
     let bar = div()
         .id("selection-bar")
         .max_w_full()
@@ -894,13 +807,9 @@ pub fn render_selection_bar(theme: &ThemePalette, lift: Pixels, on_cmd: CommandS
                 .restrict_scroll_to_axis()
                 .flex()
                 .gap(px(2.))
-                .child(copy_btn)
-                .child(paste_btn)
-                .child(all_btn)
-                .child(url_btn)
-                .child(menu_btn),
+                .children(actions),
         )
-        .child(close_btn);
+        .children(close);
 
     div()
         .absolute()
@@ -956,7 +865,8 @@ pub fn render_toolbar(
             render_extra_keys_page(props, theme, pager_height, on_cmd.clone())
         }
         ToolbarPage::TextInput => {
-            render_text_input_page(props, theme, pager_height, on_cmd.clone())
+            let (text, sel) = (&props.text_input_buffer, props.text_input_sel);
+            crate::draft_field::render(text, sel, props.text_input_focused, pager_height, theme, on_cmd.clone())
         }
     };
 
@@ -977,7 +887,8 @@ pub fn render_toolbar(
             ))
         })
         .child(page_view)
-        .when(props.has_selection, |el| {
+        .when(props.text_input_menu, |el| el.child(render_draft_menu(props, theme, on_cmd.clone())))
+        .when(props.has_selection && !props.text_input_menu, |el| {
             // Полоса высотой ~34dp: поднята целиком над строкой переключения страниц.
             el.child(render_selection_bar(theme, px(40.0), on_cmd))
         })
@@ -1272,104 +1183,6 @@ fn render_extra_key_button(
     btn
 }
 
-fn render_text_input_page(
-    props: &ChromeProps,
-    theme: &ThemePalette,
-    pager_height: f32,
-    on_cmd: CommandSink,
-) -> AnyElement {
-    let cmd_focus = on_cmd.clone();
-    let cmd_bs = on_cmd.clone();
-    let cmd_clear = on_cmd.clone();
-    let cmd_submit = on_cmd;
-
-    let has_text = !props.text_input_buffer.is_empty();
-    let field_content = if has_text {
-        props.text_input_buffer.clone()
-    } else {
-        tr("Введите текст", "Enter text").to_owned()
-    };
-
-    // Курсор всегда в конце: позиция внутри черновика из Android-редактора не передаётся.
-    let focused = props.text_input_focused;
-    let caret = move |color| div().flex_shrink_0().w(px(2.0)).h(px(17.0)).bg(color);
-    let accent = theme.accent;
-
-    div()
-        .w_full()
-        .h(px(pager_height))
-        .px(px(6.0))
-        .py(px(6.0))
-        .bg(theme.toolbar_bg)
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(4.0))
-        .child(
-            div()
-                .id("toolbar-text-input-field")
-                .flex_1()
-                .min_w(px(0.0))
-                .h(px(34.0))
-                .px(px(10.0))
-                .bg(theme.surface2)
-                .border_1()
-                .border_color(if focused { theme.accent } else { theme.outline })
-                .rounded(px(12.0))
-                .flex()
-                .items_center()
-                .overflow_hidden()
-                .justify_end()
-                .active(|s| s.opacity(0.8))
-                .on_click(move |_, window, cx| {
-                    cx.stop_propagation();
-                    cmd_focus(UiCommand::FocusTextInput, window, cx);
-                })
-                .child(
-                    div()
-                        .min_w(gpui::relative(1.))
-                        .flex_shrink_0()
-                        .whitespace_nowrap()
-                        .flex()
-                        .items_center()
-                        .text_size(px(13.0))
-                        .text_color(if has_text {
-                            theme.text
-                        } else {
-                            theme.text2.opacity(0.75)
-                        })
-                        .when(focused && !has_text, |d| d.child(caret(accent)))
-                        .child(field_content)
-                        .when(focused && has_text, |d| d.child(caret(accent))),
-                ),
-        )
-        .child(action_chip(
-            "toolbar-input-bs",
-            icon_backspace(theme.text),
-            theme.surface2,
-            theme.text,
-            UiCommand::BackspaceTextInput,
-            cmd_bs,
-        ))
-        .child(action_chip(
-            "toolbar-input-clear",
-            tr("Очистить", "Clear"),
-            theme.surface2,
-            theme.text2,
-            UiCommand::ClearTextInput,
-            cmd_clear,
-        ))
-        .child(action_chip(
-            "toolbar-input-send",
-            tr("Отправить", "Send"),
-            theme.accent,
-            theme.on_accent,
-            UiCommand::SubmitTextInput,
-            cmd_submit,
-        ))
-        .into_any_element()
-}
-
 fn render_macros_page(
     props: &ChromeProps,
     theme: &ThemePalette,
@@ -1572,16 +1385,12 @@ pub fn render_modal(
     match &props.modal {
         ModalState::None => empty_overlay(),
         ModalState::ContextMenu => render_context_menu_modal(props, theme, on_cmd),
-        ModalState::SessionMenu { session_index } => {
-            render_session_menu_modal(*session_index, props, theme, on_cmd)
-        }
+        ModalState::SessionMenu(id) => render_session_menu_modal(*id, props, theme, on_cmd),
+        ModalState::ConfirmClose(id) => render_confirm_close_modal(*id, props, theme, on_cmd),
         ModalState::SelectUrlList { urls } => render_url_list_modal(urls, theme, on_cmd),
         ModalState::SelectUrlAction { url } => render_url_action_modal(url, theme, on_cmd),
         ModalState::ConfirmPaste { text } => render_confirm_paste_modal(text, theme, on_cmd),
-        ModalState::RenameSession {
-            session_index,
-            buffer,
-        } => render_rename_session_modal(*session_index, buffer, theme, on_cmd),
+        ModalState::RenameSession { buffer, .. } => render_rename_session_modal(buffer, theme, on_cmd),
         ModalState::NewSession => render_new_session_modal(theme, on_cmd),
         ModalState::StyleDialog => render_style_modal(props, theme, on_cmd),
         ModalState::HelpDialog => render_help_modal(theme, on_cmd),
@@ -1638,11 +1447,7 @@ fn render_split_chooser(
                 .iter()
                 .filter(|s| s.pane_id.is_none())
                 .map(|s| {
-                    let title = if s.osc_title.is_empty() || s.osc_title == s.name {
-                        s.name.clone()
-                    } else {
-                        format!("{} · {}", s.name, s.osc_title)
-                    };
+                    let title = if s.about.is_empty() { s.name.clone() } else { format!("{} · {}", s.name, s.about) };
                     modal_menu_item(
                         ("pick-session", s.id),
                         format!("{}  {}", s.index + 1, title),
@@ -1659,7 +1464,7 @@ fn render_split_chooser(
                     )
                 }),
         )
-        .when(props.sessions.len() < MAX_SESSIONS, |el| {
+        .when(!terminals_full(props), |el| {
             el.child(modal_menu_item(
                 "split-new",
                 tr("+ Новый сеанс", "+ New session"),
@@ -1973,15 +1778,15 @@ fn render_context_menu_modal(
 }
 
 fn render_session_menu_modal(
-    session_index: usize,
+    session_id: u64,
     props: &ChromeProps,
     theme: &ThemePalette,
     on_cmd: CommandSink,
 ) -> AnyElement {
-    let Some(entry) = props.sessions.iter().find(|s| s.index == session_index) else {
+    let Some(entry) = props.sessions.iter().find(|s| s.id == session_id) else {
         return empty_overlay();
     };
-    let title = format!("{}  {}", session_index + 1, entry.name);
+    let title = format!("{}  {}", entry.index + 1, entry.name);
     let hidden = !entry.active && entry.pane_id.is_none();
     let can_split = hidden && props.pane_count < MAX_PANES && !props.split_disabled;
     let body = div()
@@ -2062,7 +1867,7 @@ fn render_session_menu_modal(
             theme.text,
             false,
             theme,
-            Some(UiCommand::StartRenameSession(session_index)),
+            Some(UiCommand::StartRenameSession(session_id)),
             on_cmd.clone(),
         ))
         .child(modal_menu_item(
@@ -2076,7 +1881,7 @@ fn render_session_menu_modal(
             theme.danger,
             false,
             theme,
-            Some(UiCommand::CloseSession(session_index)),
+            Some(UiCommand::AskClose(session_id)),
             on_cmd.clone(),
         ));
 
@@ -2096,6 +1901,24 @@ fn render_session_menu_modal(
             on_cmd,
         )],
     )
+}
+
+/// Вопрос перед закрытием сеанса, в котором идёт программа.
+fn render_confirm_close_modal(session_id: u64, props: &ChromeProps, theme: &ThemePalette, on_cmd: CommandSink) -> AnyElement {
+    let Some(entry) = props.sessions.iter().find(|s| s.id == session_id) else {
+        return empty_overlay();
+    };
+    let running = Some(entry.about.as_str()).filter(|a| !a.is_empty()).unwrap_or(&entry.name);
+    let body = div().text_size(px(14.0)).text_color(theme.text2).child(trf!(
+        "Сейчас работает: {}. Если закрыть сеанс, программа остановится.", "Running now: {}. Closing the session stops it.", running
+    ));
+    let button = |id, label, bg, fg, cmd| modal_button(id, label, bg, fg, cmd, on_cmd.clone());
+    let mut buttons = vec![button("close-cancel", tr("Отмена", "Cancel"), theme.surface2, theme.text, UiCommand::CancelModal)];
+    if let Some(pane) = entry.pane_id.filter(|_| props.pane_count > 1) {
+        buttons.push(button("close-hide", tr("В фон", "Hide"), theme.surface2, theme.text, UiCommand::ClosePane(pane)));
+    }
+    buttons.push(button("close-now", tr("Закрыть", "Close"), theme.danger, theme.on_accent, UiCommand::CloseSession(session_id)));
+    modal_shell("modal-confirm-close", format!("{}  {}", entry.index + 1, entry.name), 320.0, theme, on_cmd.clone(), body, buttons)
 }
 
 fn render_url_list_modal(urls: &[String], theme: &ThemePalette, on_cmd: CommandSink) -> AnyElement {
@@ -2277,7 +2100,6 @@ fn render_confirm_paste_modal(text: &str, theme: &ThemePalette, on_cmd: CommandS
 }
 
 fn render_rename_session_modal(
-    session_index: usize,
     buffer: &str,
     theme: &ThemePalette,
     on_cmd: CommandSink,
@@ -2373,7 +2195,7 @@ fn render_rename_session_modal(
                 tr("Сохранить", "Save"),
                 theme.accent,
                 theme.on_accent,
-                UiCommand::ConfirmRenameSession(session_index),
+                UiCommand::ConfirmRenameSession,
                 on_cmd,
             ),
         ],
@@ -2717,7 +2539,10 @@ fn modal_button(
     cmd: UiCommand,
     on_cmd: CommandSink,
 ) -> AnyElement {
-    div()
+    let id: ElementId = id.into();
+    #[cfg(test)]
+    let spot = crate::macro_ui::spot(id.to_string());
+    let button = div()
         .id(id)
         .h(px(38.0))
         .px(px(16.0))
@@ -2734,8 +2559,10 @@ fn modal_button(
             cx.stop_propagation();
             on_cmd(cmd.clone(), window, cx);
         })
-        .child(label.into())
-        .into_any_element()
+        .child(label.into());
+    #[cfg(test)]
+    let button = button.relative().child(spot);
+    button.into_any_element()
 }
 
 fn action_chip(
@@ -2754,6 +2581,7 @@ fn action_chip(
             | UiCommand::OpenUrlPicker
             | UiCommand::OpenContextMenu
             | UiCommand::ClearSelection
+            | UiCommand::Draft(_)
     );
     div()
         .id(id)

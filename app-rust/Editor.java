@@ -13,6 +13,10 @@ final class Editor extends EditText {
     Editor(Context context) { super(context, null, 0); }
 
     @Override public void onEndBatchEdit() { super.onEndBatchEdit(); Rust.on("edited", this, null, 0); }
+    @Override protected void onSelectionChanged(int start, int end) {
+        super.onSelectionChanged(start, end);
+        Rust.on("selected", this, null, 0);
+    }
     @Override public boolean dispatchKeyEvent(KeyEvent e) { return Rust.on("editor key", this, e, 0) || super.dispatchKeyEvent(e); }
 
     @Override public InputConnection onCreateInputConnection(EditorInfo info) {

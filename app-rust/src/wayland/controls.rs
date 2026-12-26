@@ -180,9 +180,9 @@ impl Root {
             }
             WindowCommand::Close => {
                 let mut c = lock(&self.core);
-                let index = c.sessions.active_index();
-                if c.active_window().is_some() {
-                    c.close_session(index);
+                let id = c.sessions.active().filter(|s| s.window.is_some()).map(|s| s.id);
+                if let Some(id) = id {
+                    c.close_session(id);
                 }
             }
         }

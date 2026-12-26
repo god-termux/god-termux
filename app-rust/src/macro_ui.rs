@@ -534,6 +534,11 @@ thread_local! {
     pub static PLACES: std::cell::RefCell<std::collections::HashMap<String, Bounds<Pixels>>> = Default::default();
 }
 
+#[cfg(test)]
+pub fn spot(id: String) -> impl IntoElement {
+    canvas(|_, _, _| (), move |b, _, _, _| PLACES.with(|p| drop(p.borrow_mut().insert(id, b)))).absolute().inset_0()
+}
+
 struct Ui<'a> {
     t: &'a ThemePalette,
     sink: CommandSink,
@@ -547,9 +552,7 @@ impl Ui<'_> {
             send(UiCommand::EditMacros(cmd), w, cx);
         });
         #[cfg(test)]
-        let el = el.child(
-            canvas(|_, _, _| (), move |b, _, _, _| PLACES.with(|p| drop(p.borrow_mut().insert(id.to_string(), b)))).absolute().inset_0(),
-        );
+        let el = el.child(spot(id.to_string()));
         el
     }
     fn button(&self, id: impl Into<SharedString>, label: impl Into<SharedString>, cmd: A, bg: Hsla, fg: Hsla) -> Stateful<Div> {
@@ -643,10 +646,9 @@ impl Ui<'_> {
         let b = e.button();
         let typing = e.focused(Field::Name);
         let name = match (b.name.is_empty(), typing) {
-            (false, true) => format!("{}│", b.name),
-            (true, true) => "│".into(),
-            (false, false) => b.name.clone(),
-            (true, false) => e.auto_name(),
+            (_, true) => crate::caret::line(&b.name, "").into_any_element(),
+            (false, false) => b.name.clone().into_any_element(),
+            (true, false) => e.auto_name().into_any_element(),
         };
         let mut modes = div().flex().gap(px(4.));
         for (id, label, m) in [("mode-once", tr("один раз", "once"), Mode::Once), ("mode-hold", tr("пока держу", "while held"), Mode::Hold), ("mode-loop", tr("по кругу", "in a loop"), Mode::Loop)] {
@@ -715,7 +717,7 @@ impl Ui<'_> {
             Row::Step(s) => {
                 let value = match kind(s) {
                     Some(Kind::Clip | Kind::Prompt | Kind::Repeat) | None => None,
-                    Some(Kind::Text) if e.cur == Some(i) => Some(format!("{}│{}", e.text().0.replace('\n', "↵"), if e.text().1 { "↵" } else { "" })),
+                    Some(Kind::Text) if e.cur == Some(i) => Some(format!("{}{}", e.text().0.replace('\n', "↵"), if e.text().1 { "↵" } else { "" })),
                     _ => Some(value(&e.book, s)),
                 };
                 let content = div().flex().flex_1().min_w_0().items_center().gap(px(8.)).child(div().flex_shrink_0().child(verb(s))).children(value.map(pill));
@@ -903,7 +905,7 @@ impl Ui<'_> {
                             .border_color(t.accent)
                             .text_size(px(16.))
                             .when(empty, |el| el.text_color(t.text2))
-                            .child(if empty { tr("│ например, git pull", "│ for example, git pull").into() } else { format!("{text}│") }),
+                            .child(crate::caret::line(text, if empty { tr(" например, git pull", " for example, git pull") } else { "" })),
                     )
                     .child(ready)
                     .child(

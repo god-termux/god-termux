@@ -11,7 +11,7 @@ pub use keys::{decode, Key, Mods, Stroke};
 pub use server::{Button, Command, WindowId};
 pub use view::{render, window_bar, Open, Panel};
 
-use crate::{lock, paths::paths, split::PaneManager, Core, Shared};
+use crate::{i18n::tr, lock, paths::paths, split::PaneManager, Core, Shared};
 use gpui::RenderImage;
 use gpui_wgpu::external::{self, ExternalFrame};
 use image::{Frame, RgbaImage};
@@ -233,23 +233,22 @@ impl Core {
 
     fn open_window(&mut self, id: WindowId) {
         let from = self.sessions.active().map(|s| s.id);
-        let Some(session) = self.sessions.add_session(24, 80, 0) else {
-            log::warn!("Wayland: слишком много сеансов");
+        let window = Pane {
+            id,
+            size: (0.0, 0.0),
+            layers: Vec::new(),
+            area: Default::default(),
+            hand: Arc::new(Mutex::new(hand::Hand::new(id))),
+            settings: self.ui.windows,
+            closing: false,
+            from,
+        };
+        let Some(session) = self.sessions.add_window(window) else {
+            log::warn!("Wayland: слишком много окон");
             return send(Command::Close(id));
         };
         if let Some(s) = self.sessions.by_id_mut(session) {
-            s.shell_name = "Окно".into();
-            s.running = true;
-            s.window = Some(Pane {
-                id,
-                size: (0.0, 0.0),
-                layers: Vec::new(),
-                area: Default::default(),
-                hand: Arc::new(Mutex::new(hand::Hand::new(id))),
-                settings: self.ui.windows,
-                closing: false,
-                from,
-            });
+            s.shell_name = tr("Окно", "Window").into();
         }
         match self.panes.as_mut() {
             Some(panes) => {
@@ -303,16 +302,17 @@ impl Core {
 
     /// Закрывает сеанс. Окну сначала даётся время спросить о сохранении,
     /// повторное закрытие обрывает связь с программой.
-    pub fn close_session(&mut self, index: usize) {
-        let Some(session) = self.sessions.get_mut(index) else { return };
+    pub fn close_session(&mut self, id: u64) {
+        let Some(session) = self.sessions.by_id_mut(id) else { return };
         if let Some(window) = &mut session.window {
             send(if window.closing { Command::Kill(window.id) } else { Command::Close(window.id) });
             window.closing = true;
             return;
         }
-        let id = session.id;
-        self.sessions.close_at(index);
-        self.after_close(Some(id));
+        if let Some(index) = self.sessions.index_of(id) {
+            self.sessions.close_at(index);
+            self.after_close(Some(id));
+        }
     }
 }
 
@@ -489,8 +489,9 @@ mod tests {
                     assert!(!Arc::ptr_eq(c.macros(), &c.config.macros));
 
                     // Сначала просьба, потом обрыв. Вкладка уходит вместе с окном.
-                    c.close_session(1);
-                    c.close_session(1);
+                    let tab = c.sessions.active().unwrap().id;
+                    c.close_session(tab);
+                    c.close_session(tab);
                     assert!(matches!(next()[..], [Command::Close(7), Command::Kill(7)]));
                     assert_eq!(c.sessions.len(), 2);
                     c.wayland_event(Event::Closed(7));

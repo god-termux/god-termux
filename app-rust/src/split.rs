@@ -181,32 +181,8 @@ impl SplitNode {
         Self::Leaf(pane_id)
     }
 
-    pub fn branch(orientation: SplitOrientation, a: SplitNode, b: SplitNode) -> Self {
-        let mut node = Self::Branch {
-            orientation,
-            ratio: 0.5,
-            a: Box::new(a),
-            b: Box::new(b),
-        };
-        node.clamp_ratios();
-        node
-    }
-
     pub fn is_leaf(&self) -> bool {
         matches!(self, Self::Leaf(_))
-    }
-
-    /// То же дерево с другими номерами в листьях.
-    pub fn map_leaves(&self, f: &dyn Fn(u32) -> Option<u32>) -> Option<Self> {
-        Some(match self {
-            Self::Leaf(id) => Self::Leaf(f(*id)?),
-            Self::Branch { orientation, ratio, a, b } => Self::Branch {
-                orientation: *orientation,
-                ratio: *ratio,
-                a: a.map_leaves(f)?.into(),
-                b: b.map_leaves(f)?.into(),
-            },
-        })
     }
 
     pub fn leaf_count(&self) -> usize {
@@ -376,14 +352,6 @@ impl SplitNode {
             b,
         };
         true
-    }
-
-    pub fn clamp_ratios(&mut self) {
-        if let Self::Branch { ratio, a, b, .. } = self {
-            *ratio = ratio.clamp(MIN_RATIO, MAX_RATIO);
-            a.clamp_ratios();
-            b.clamp_ratios();
-        }
     }
 
     /// Устанавливает `ratio` для ветви по пути `path` (`false` = `a`, `true` = `b`).
@@ -594,15 +562,6 @@ impl PaneManager {
         }
     }
 
-    /// Собирает сохранённую раскладку: `sessions` задаёт сеанс каждого листа `tree`.
-    pub fn restore(tree: SplitNode, sessions: Vec<(u32, u64)>, focused: u32) -> Self {
-        let panes: Vec<_> =
-            sessions.into_iter().map(|(pane_id, session_id)| PaneEntry { pane_id, session_id }).collect();
-        let focused_id = panes.iter().find(|p| p.pane_id == focused).or(panes.first()).map_or(0, |p| p.pane_id);
-        let next_id = panes.iter().map(|p| p.pane_id + 1).max().unwrap_or(1);
-        Self { tree, panes, focused_id, next_id }
-    }
-
     pub fn count(&self) -> usize {
         self.panes.len()
     }
@@ -745,30 +704,14 @@ impl PaneManager {
         self.focus(src_id)
     }
 
-    /// Обрабатывает закрытие сеанса: подставляет свободный сеанс или закрывает панель.
+    /// Обрабатывает закрытие сеанса: его панель закрывается, а единственная показывает сеанс `next`.
     /// Возвращает актуальный `focused_session_id`.
-    pub fn on_session_closed(
-        &mut self,
-        closed_session_id: u64,
-        remaining_session_ids: &[u64],
-    ) -> Option<u64> {
-        if remaining_session_ids.is_empty() {
-            return None;
-        }
+    pub fn on_session_closed(&mut self, closed_session_id: u64, next: u64) -> Option<u64> {
         if let Some(pane_id) = self.pane_for_session(closed_session_id) {
-            let free = remaining_session_ids
-                .iter()
-                .copied()
-                .find(|&sid| self.pane_for_session(sid).is_none());
-            if let Some(free_sid) = free {
-                self.assign(pane_id, free_sid);
-            } else if self.count() > 1 {
+            if self.count() > 1 {
                 self.close(pane_id);
             } else {
-                // Единственная панель — привязываем к первому оставшемуся сеансу.
-                if let Some(p) = self.panes.first_mut() {
-                    p.session_id = remaining_session_ids[0];
-                }
+                self.assign(pane_id, next);
             }
         }
         self.focused_session_id()
@@ -928,15 +871,13 @@ mod tests {
         assert_eq!(mgr.session_of(0), Some(2));
         assert_eq!(mgr.session_of(p1), Some(1));
 
-        // Close session 2 while session 3 is free -> pane 0 gets session 3
-        mgr.on_session_closed(2, &[1, 3]);
-        assert_eq!(mgr.count(), 2);
-        assert_eq!(mgr.session_of(0), Some(3));
-
-        // Close session 3 with no free session -> pane 0 closes, p1 remains
-        let foc = mgr.on_session_closed(3, &[1]);
+        // Сеанс 3 в фоне: панель закрывается, а не показывает его вместо закрытого.
+        assert_eq!(mgr.on_session_closed(2, 3), Some(1));
         assert_eq!(mgr.count(), 1);
-        assert_eq!(foc, Some(1));
+
+        // Единственная панель показывает соседний сеанс, закрытие фонового её не меняет.
+        assert_eq!(mgr.on_session_closed(1, 3), Some(3));
+        assert_eq!(mgr.on_session_closed(4, 5), Some(3));
     }
 
     #[test]

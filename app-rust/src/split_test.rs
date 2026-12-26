@@ -4,6 +4,11 @@ use gpui::{
     point, AnyWindowHandle, NoopTextSystem, PlatformInput, TouchEvent, TouchId, TouchPhase::*,
 };
 
+/// Черновик с курсором в конце, как после обычного набора.
+pub(crate) fn draft(text: &str) -> ImeEvent {
+    ImeEvent::Draft(text.into(), [text.encode_utf16().count(); 2])
+}
+
 pub(crate) fn test_core(
     sessions: SessionManager,
     panes: PaneManager,
@@ -22,8 +27,10 @@ pub(crate) fn test_core(
         home: PathBuf::new(),
         route: Route::Terminal,
         text_buf: String::new(),
+        text_sel: (0, 0),
+        text_menu: false,
         rename_buf: String::new(),
-        rename_index: 0,
+        rename_id: 0,
         wake_lock: false,
         quit: false,
         pages: PageData::default(),
@@ -58,7 +65,7 @@ fn keyboard_suggestions_replace_the_draft_and_submit_once() {
         "привет м",
         "привет мир",
     ] {
-        lock(&shared).ime_event(ImeEvent::Draft(word.into()));
+        lock(&shared).ime_event(draft(word));
         assert_eq!(root.props().text_input_buffer, word);
     }
     lock(&shared).ime_event(ImeEvent::Direct("stale".into()));
@@ -79,7 +86,7 @@ fn keyboard_suggestions_replace_the_draft_and_submit_once() {
     lock(&shared).ime_event(ImeEvent::SendDraft(String::new()));
     assert_eq!(rx.try_recv().unwrap(), b"\r");
     // Касание терминала забирает ввод у поля, черновик остаётся.
-    lock(&shared).ime_event(ImeEvent::Draft("черновик".into()));
+    lock(&shared).ime_event(draft("черновик"));
     root.draft_blurred = true;
     root.sync_route();
     lock(&shared).ime_event(ImeEvent::Direct("\r".into()));
@@ -96,8 +103,8 @@ fn keyboard_suggestions_replace_the_draft_and_submit_once() {
     assert!(!root.draft_blurred);
     root.page = ToolbarPage::TextInput;
     root.sync_route();
-    lock(&shared).ime_event(ImeEvent::Draft("новое".into()));
-    lock(&shared).ime_event(ImeEvent::Draft(String::new()));
+    lock(&shared).ime_event(draft("новое"));
+    lock(&shared).ime_event(draft(""));
     assert!(root.props().text_input_buffer.is_empty());
     assert!(rx.try_recv().is_err());
 }
@@ -334,25 +341,26 @@ fn split_touch_survives_redraw_and_cancel() {
                 assert_eq!(grid(), initial);
                 root.update(cx, |r, cx| {
                     r.handle(UiCommand::SetToolbarPage(ToolbarPage::TextInput), cx);
-                    lock(&core).ime_event(ImeEvent::Draft("при🙂".into()));
-                    r.handle(UiCommand::BackspaceTextInput, cx);
-                    assert_eq!(r.props().text_input_buffer, "при");
+                    lock(&core).ime_event(draft("при🙂"));
+                    assert_eq!(r.props().text_input_sel, ("при🙂".len(), "при🙂".len()));
+                    r.handle(UiCommand::Draft(DraftCommand::Select(2, 6)), cx);
+                    assert_eq!(r.props().text_input_sel, (2, 6));
+                    assert!(r.props().text_input_menu);
                 });
                 w.draw(cx).clear(cx);
                 root.update(cx, |r, cx| {
-                    r.handle(UiCommand::ClearTextInput, cx);
-                    assert!(r.props().text_input_buffer.is_empty());
-                    lock(&core).ime_event(ImeEvent::Draft("привет".into()));
-                    r.handle(UiCommand::SubmitTextInput, cx);
+                    lock(&core).ime_event(draft("привет"));
+                    assert!(!r.props().text_input_menu, "правка закрывает меню");
+                    lock(&core).ime_event(ImeEvent::SendDraft("привет".into()));
                     assert!(r.props().text_input_buffer.is_empty());
                     assert_eq!(left_rx.try_recv().unwrap(), "привет".as_bytes());
                     assert!(left_rx.try_recv().is_err());
                     assert!(right_rx.try_recv().is_err());
                     r.canvas_action(CanvasAction::ShowIme, cx);
                     assert!(lock(&core).route == Route::Terminal);
-                    r.handle(UiCommand::FocusTextInput, cx);
+                    r.handle(UiCommand::Draft(DraftCommand::Tap(0)), cx);
                     assert!(lock(&core).route == Route::TextInput);
-                    lock(&core).ime_event(ImeEvent::Draft("черновик".into()));
+                    lock(&core).ime_event(draft("черновик"));
                 });
                 w.draw(cx).clear(cx);
                 let tap = |x: f32, y: f32, w: &mut Window, cx: &mut App| {
@@ -376,17 +384,16 @@ fn split_touch_survives_redraw_and_cancel() {
                     let mut c = lock(&core);
                     assert_eq!(c.sessions.active().unwrap().id, right);
                     assert!(c.route == Route::Terminal);
-                    c.ime_event(ImeEvent::Draft("late".into()));
+                    c.ime_event(draft("late"));
                     c.ime_event(ImeEvent::Direct("r".into()));
                     assert_eq!(c.text_buf, "черновик");
                     assert_eq!(right_rx.try_recv().unwrap(), b"r");
                     assert!(left_rx.try_recv().is_err());
                 }
                 root.update(cx, |r, cx| {
-                    r.handle(UiCommand::FocusTextInput, cx);
+                    r.handle(UiCommand::Draft(DraftCommand::Tap(0)), cx);
                     assert!(lock(&core).route == Route::TextInput);
                     assert_eq!(r.props().text_input_buffer, "черновик");
-                    r.handle(UiCommand::ClearTextInput, cx);
                 });
                 w.draw(cx).clear(cx);
                 tap(b.x + 45., y, w, cx);
@@ -473,7 +480,16 @@ fn split_touch_survives_redraw_and_cancel() {
                 // Tap the close button inside the expanded divider hit zone.
                 let close_x = panels[0].rect.right() - 5.;
                 touch(Started, close_x, header.1);
+                // В сеансе идёт программа, поэтому крестик спрашивает. «В фон» только прячет панель.
+                lock(&core).sessions.by_id_mut(right).unwrap().shell_name = "Arch".into();
                 touch(Ended, close_x, header.1);
+                let pane = lock(&core).panes.as_ref().unwrap().pane_for_session(right).unwrap();
+                root.update(cx, |root, cx| {
+                    assert_eq!(root.modal, ModalState::ConfirmClose(right));
+                    root.handle(UiCommand::ClosePane(pane), cx);
+                    assert_eq!(root.modal, ModalState::None);
+                });
+                w.draw(cx).clear(cx);
                 assert_eq!(lock(&core).panes.as_ref().unwrap().count(), 1);
                 assert_eq!(lock(&core).sessions.len(), 2);
                 assert_eq!(lock(&core).sessions.active().unwrap().id, left);
@@ -485,30 +501,21 @@ fn split_touch_survives_redraw_and_cancel() {
                     .by_id_mut(right)
                     .unwrap()
                     .feed(b"saved output");
-                // Open the original edge handle and tap the actual bottom placement
-                // button. Find the button in the rendered drawer, including safe insets.
+                // Язычок у края открывает список, оттуда меню сеанса ставит его под активный.
                 let mid = w.viewport_size().height.as_f32() * 0.5;
                 tap(9., mid, w, cx);
                 assert!(root.read(cx).drawer_open);
+                root.update(cx, |root, cx| {
+                    root.handle(UiCommand::OpenSessionMenu(right), cx);
+                    let place = UiCommand::PlaceSession {
+                        pane_id: root.props().focused_pane_id,
+                        orientation: SplitOrientation::Vertical,
+                        session: Some(right),
+                    };
+                    root.handle(place, cx);
+                });
+                w.draw(cx).clear(cx);
                 let scale = w.scale_factor();
-                let mut buttons = w
-                    .rendered_scene()
-                    .quads
-                    .iter()
-                    .filter(|q| {
-                        q.background.as_solid() == Some(ThemePalette::dark().accent_soft)
-                            && (q.bounds.size.height.0 / scale - 42.).abs() < 1.
-                    })
-                    .map(|q| {
-                        (
-                            (q.bounds.origin.x.0 + q.bounds.size.width.0 / 2.) / scale,
-                            (q.bounds.origin.y.0 + q.bounds.size.height.0 / 2.) / scale,
-                        )
-                    })
-                    .collect::<Vec<_>>();
-                buttons.sort_by(|a, b| a.0.total_cmp(&b.0));
-                assert_eq!(buttons.len(), 2, "{buttons:?}");
-                tap(buttons[1].0, buttons[1].1, w, cx);
                 assert!(!root.read(cx).drawer_open);
                 let (rows, _) = lock(&core).panes.as_ref().unwrap().layout(b);
                 assert_eq!(rows.len(), 2);

@@ -42,8 +42,9 @@ struct State {
     multiline: bool,
     /// Текст меняем мы сами, сообщать о нём не нужно.
     replacing: bool,
-    /// Последнее, что известно приложению о черновике.
+    /// Последнее, что известно приложению о черновике: текст и выделение.
     known: String,
+    selection: [usize; 2],
 }
 
 /// Только главный поток. На время вызовов Android не держится: они сами присылают события.
@@ -55,6 +56,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     multiline: false,
     replacing: false,
     known: String::new(),
+    selection: [0; 2],
 });
 
 pub enum Keyboard {
@@ -146,6 +148,7 @@ fn replace(env: &mut Env, act: &Activity, editor: &Editor, value: &str, view: Op
     let mut state = lock(&STATE);
     state.replacing = false;
     state.known = value.to_string();
+    state.selection = [value.encode_utf16().count(); 2];
     done
 }
 
@@ -179,6 +182,57 @@ pub fn set(env: &mut Env, act: &Activity, value: Option<&str>, token: i32, multi
     replace(env, act, &field, value, view)?;
     field.as_view().request_focus(env)?;
     Ok(())
+}
+
+/// Пара `\r\n` в поле занимает два места, а в черновике это один пробел (`one_line`).
+fn shown_place(raw: &str, at: usize) -> usize {
+    let units: Vec<u16> = raw.encode_utf16().take(at).collect();
+    units.len() - units.windows(2).filter(|w| *w == [13, 10]).count()
+}
+
+fn raw_place(raw: &str, at: usize) -> usize {
+    let mut left = at;
+    let mut units = raw.encode_utf16().peekable();
+    let mut place = 0;
+    while left > 0 {
+        let Some(unit) = units.next() else { break };
+        place += 1;
+        left -= 1;
+        if unit == 13 && units.next_if_eq(&10).is_some() {
+            place += 1;
+        }
+    }
+    place
+}
+
+/// Начало и конец выделения по порядку: тянуть его можно и влево.
+fn selection(env: &mut Env, editor: &Editor) -> Result<[usize; 2]> {
+    let field = editor.as_text();
+    let (a, b) = (field.get_selection_start(env)?.max(0), field.get_selection_end(env)?.max(0));
+    Ok([a.min(b) as usize, a.max(b) as usize])
+}
+
+/// Ставит курсор или выделяет часть черновика.
+pub fn select(env: &mut Env, start: usize, end: usize) -> Result<()> {
+    let Some(field) = focused_draft(env)? else { return Ok(()) };
+    let text = field.as_text();
+    let (start, end) = {
+        let raw = contents(env, &field)?;
+        (raw_place(&raw, start) as i32, raw_place(&raw, end) as i32)
+    };
+    // Клавиатура узнаёт о новом месте курсора в конце пачки правок.
+    text.begin_batch_edit(env)?;
+    let done = env
+        .as_cast::<EditText>(&**field)
+        .and_then(|edit| edit.set_selection_range(env, start, end));
+    text.end_batch_edit(env)?;
+    done
+}
+
+/// Вырезать, копировать, вставить, выделить всё: это поле Android умеет само.
+pub fn menu(env: &mut Env, item: i32) -> Result<()> {
+    let Some(field) = focused_draft(env)? else { return Ok(()) };
+    field.as_text().on_text_context_menu_item(env, item).map(drop)
 }
 
 /// Показывает и прячет экранную клавиатуру.
@@ -262,11 +316,31 @@ pub fn event(env: &mut Env, act: Option<&Activity>, name: &str, this: &JObject, 
     };
     if is_draft {
         return match name {
-            "edited" if editing && !replacing => {
-                let text = contents(env, &editor)?;
-                let text = if multiline { text } else { one_line(text) };
-                if std::mem::replace(&mut lock(&STATE).known, text.clone()) != text {
-                    crate::commit(if token == DRAFT { ImeEvent::Draft(text) } else { ImeEvent::Macro(token, text) });
+            "edited" | "selected" if editing && !replacing => {
+                let mut text = contents(env, &editor)?;
+                let mut place = selection(env, &editor)?;
+                if !multiline {
+                    if text.contains('\r') {
+                        place = place.map(|at| shown_place(&text, at));
+                    }
+                    text = one_line(text);
+                }
+                let (changed, moved) = {
+                    let mut state = lock(&STATE);
+                    let changed = state.known != text;
+                    // Посреди правки: о ней сообщит «edited».
+                    if changed && name == "selected" {
+                        return Ok(false);
+                    }
+                    if changed {
+                        state.known.clone_from(&text);
+                    }
+                    (changed, std::mem::replace(&mut state.selection, place) != place)
+                };
+                if token == DRAFT && (changed || moved) {
+                    crate::commit(ImeEvent::Draft(text, place));
+                } else if changed {
+                    crate::commit(ImeEvent::Macro(token, text));
                 }
                 Ok(false)
             }

@@ -17,6 +17,8 @@ public final class EditorTest {
     /** Everything the app has received since the last call, a line per event. */
     static native String events();
     static native void useDraft(Object editor, int token, boolean multiline);
+    static native void select(int start, int end);
+    static native void menu(int item);
     static native void useTerminal(Object editor);
 
     static void same(String what, String actual, String expected) {
@@ -97,7 +99,10 @@ public final class EditorTest {
     private static void check(Editor editor, String expected, String[] last) {
         for (String line : events().split("\n")) if (!line.isEmpty()) last[0] = line;
         same("Draft text", editor.getText().toString().replaceAll("\r\n|[\r\n]", " "), expected);
-        same("Draft seen by the app", last[0], "draft \"" + expected + "\"");
+        String[] seen = last[0].split("\" (?=[0-9]+ [0-9]+$)");
+        same("Draft seen by the app", seen[0], "draft \"" + expected);
+        int breaks = editor.getText().toString().substring(0, editor.getSelectionEnd()).split("\r\n", -1).length - 1;
+        same("Caret seen by the app", seen[1].split(" ")[1], "" + (editor.getSelectionEnd() - breaks));
     }
 
     private static void draft(Context context) {
@@ -153,7 +158,34 @@ public final class EditorTest {
         ime.commitText(" один\r\nдва\nтри\r", 1);
         check(editor, "при один два три ", last);
         ime.setSelection(3, 3);
-        same("Moving the cursor is not an edit", events(), "");
+        same("Moving the cursor", events(), "draft \"при один два три \" 3 3\n");
+
+        // Taps on the drawn field come back as a caret or a selection.
+        if (!editor.requestFocus()) throw new AssertionError("Draft did not take focus");
+        events();
+        select(4, 8);
+        same("Selecting a word", events(), "draft \"при один два три \" 4 8\n");
+        ime.commitText("раз", 1);
+        check(editor, "при раз два три ", last);
+        select(8, 8);
+        same("After a Windows line break", events(), "draft \"при раз два три \" 8 8\n");
+        ime.commitText("_", 1);
+        same("Typing there", events(), "draft \"при раз _два три \" 9 9\n");
+        key(ime, DEL);
+        events();
+        select(0, 0);
+        ime.commitText("э", 1);
+        check(editor, "эпри раз два три ", last);
+        menu(android.R.id.selectAll);
+        same("Select all", events(), "draft \"эпри раз два три \" 0 17\n");
+        select(99, 99);
+        same("Past the end", events(), "draft \"эпри раз два три \" 17 17\n");
+        ime.setSelection(0, 1);
+        ime.commitText("", 1);
+        check(editor, "при раз два три ", last);
+        select(4, 7);
+        ime.commitText("один", 1);
+        check(editor, "при один два три ", last);
 
         ime.performEditorAction(EditorInfo.IME_ACTION_SEND);
         same("Send", events(), "send \"при один два три \"\n");

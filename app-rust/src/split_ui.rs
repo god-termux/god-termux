@@ -414,7 +414,7 @@ fn render_pane(
                 .active(|s| s.opacity(0.6))
                 .on_click(move |_, window, cx| {
                     cx.stop_propagation();
-                    cmd_close(UiCommand::ClosePane(pane_id), window, cx);
+                    cmd_close(UiCommand::AskClosePane(pane_id), window, cx);
                 })
                 .child(icon_pane_close(13.0, icon_color)),
         );
