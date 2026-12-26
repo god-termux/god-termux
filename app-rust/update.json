@@ -1,7 +1,13 @@
 {
   "build": 51,
-  "date": "2026-12-27",
+  "date": "2026-12-26",
   "ru": "• Обновления прямо из настроек\n• Виджеты над терминалом: память, процессор, сеть, часы и свои из Linux\n• nvim и другие программы больше не падают на старых Android с «Bad system call»",
   "en": "• Updates right from the settings\n• Widgets above the terminal: memory, processor, network, clock and your own from Linux\n• nvim and other programs no longer crash on older Android with “Bad system call”",
-  "apk": {}
+  "apk": {
+    "aarch64": {
+      "url": "https://github.com/god-termux/god-termux/releases/download/arch-linux-arm-51/God-Terminal-51-aarch64.apk",
+      "size": 60687505,
+      "sha256": "093519c0107a1e445a7d8961ff04ed84b8f9fefbc991f12879940a5319cc3a18"
+    }
+  }
 }
