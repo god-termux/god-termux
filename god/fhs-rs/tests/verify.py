@@ -7,6 +7,7 @@ import os
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -192,6 +193,10 @@ def test_sigsys():
         out2 = run(lib, "crash")
         assert "APP-обработчик" not in out2 and "errno=38" in out2 and "завершился сам, код 0" in out2, out2
         print("  PASS: application sigaction(SIGSYS) suppressed cleanly")
+
+        out = run(lib, "blocked")
+        assert "errno=38" in out and "завершился сам, код 0" in out, out
+        print("  PASS: SIGSYS stays unblocked when the program blocks all signals")
 
         out3 = run(lib, "raw", FHS_SIGSYS=0)
         exp = "убит сигналом 31" if trapped else "SIGSYS default"
@@ -531,6 +536,63 @@ def test_fast():
             print(f"  PASS: dpkg + libfhs-nolink.so + libfhs-bionic.so unpacked {files} files identically")
 
 
+def test_old_android():
+    """Android with a 5.4 kernel kills clone3, which glibc calls with all signals blocked."""
+    print("=== Testing threads and child processes under an older Android filter ===")
+    libs = os.environ.get("GODTTY_TEST_ARCH_LIB")
+    if not libs or not GCC.exists():
+        print("  SKIP: set GODTTY_TEST_ARCH_LIB to usr/lib of an unpacked Arch glibc")
+        return
+    with tempfile.TemporaryDirectory(prefix="rs-old-", dir=CACHE_DIR) as tmp:
+        root = Path(tmp)
+        shim = root / "libexec/god-fhs"
+        build_rust_shim(shim, root)
+        (root / "arch/usr/lib").mkdir(parents=True)
+        (root / "var/lib/garch").mkdir(parents=True)
+        for name in ("ld-linux-aarch64.so.1", "libc.so.6"):
+            shutil.copy(Path(libs) / name, root / "arch/usr/lib" / name)
+        clean = {k: v for k, v in os.environ.items() if not k.startswith(("LD_", "FHS_"))}
+        subprocess.run([str(shim / "fhs-run"), "--prepare-arch-loader"], check=True, env=clean)
+        (root / "filter.c").write_text('''
+#include <linux/filter.h>
+#include <linux/seccomp.h>
+#include <sys/prctl.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+int main(int c, char** v) {
+  struct sock_filter f[] = {BPF_STMT(BPF_LD | BPF_W | BPF_ABS, 0), BPF_JUMP(BPF_JMP | BPF_JGE | BPF_K, 425, 0, 1),
+                            BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_TRAP), BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW)};
+  struct sock_fprog p = {4, f};
+  prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+  if (syscall(__NR_seccomp, SECCOMP_SET_MODE_FILTER, 0, &p)) return 9;
+  execv(v[1], v + 1);
+  return 9;
+}
+''')
+        (root / "spawn.c").write_text('''
+#include <pthread.h>
+#include <spawn.h>
+#include <stdio.h>
+#include <sys/wait.h>
+extern char** environ;
+static void* thread(void* p) { return p; }
+int main(int c, char** v) {
+  if (c > 1) return 7;
+  pthread_t t; pid_t p; int st = 0; char* a[] = {v[0], "child", 0};
+  if (pthread_create(&t, 0, thread, 0) || pthread_join(t, 0)) return 1;
+  if (posix_spawn(&p, v[0], 0, 0, a, environ) || waitpid(p, &st, 0) != p) return 2;
+  printf("child %d\\n", WEXITSTATUS(st)); return 0;
+}
+''')
+        subprocess.run(["clang", "-O2", str(root / "filter.c"), "-o", str(root / "filter")], check=True)
+        subprocess.run([str(GCC), "-O1", "-fuse-ld=bfd", "-Wl,--dynamic-linker=/usr/lib/ld-linux-aarch64.so.1", str(root / "spawn.c"), "-o", str(root / "spawn")],
+                       check=True, env=clean | {"PATH": f"{GCC.parent}:{os.environ['PATH']}"})
+        run = subprocess.run(["/system/bin/env", "-i", "FHS_ARCH=1", f"LD_PRELOAD={shim}/libfhs-bionic.so", str(root / "filter"), str(root / "spawn")],
+                             capture_output=True, text=True, timeout=15)
+        assert run.returncode == 0 and run.stdout == "child 7\n", run
+        print("  PASS: pthread_create and posix_spawn fall back from clone3 to clone")
+
+
 def test_malformed_elf():
     print("=== Testing that a malformed ELF never kills the program that starts it ===")
     with tempfile.TemporaryDirectory(prefix="rs-badelf-", dir=CACHE_DIR) as tmp:
@@ -652,13 +714,8 @@ def test_proc():
 
 
 if __name__ == "__main__":
-    test_paths()
-    test_supops()
-    test_sigsys()
-    test_exec()
-    test_fast()
-    test_malformed_elf()
-    test_nolink()
-    test_files()
-    test_proc()
+    # verify.py sigsys exec: only these parts, so that they can run side by side.
+    every = ["paths", "supops", "sigsys", "exec", "fast", "old_android", "malformed_elf", "nolink", "files", "proc"]
+    for name in sys.argv[1:] or every:
+        globals()[f"test_{name}"]()
     print("\nALL RUST SHIM EMPIRICAL TESTS PASSED!")

@@ -21,13 +21,13 @@
 - `src/arch_loader.rs` — патчер копий `ld-linux-aarch64.so.1` и `libc.so.6` (`set_robust_list` и `rseq` -> `mov x0, #-ENOSYS`).
 - `src/exec.rs` — перехват семейства `exec*` / `posix_spawn*` / `system`, управление `LD_PRELOAD`, `FHS_EXE`, `FHS_ARCH=1`, `FHS_TERMUX_EXEC=1`.
 - `src/bionic_io.rs` — адаптеры файловых вызовов Bionic для трамплина ABI 2 и `chdir` в режиме Arch.
-- `src/glibc_io.rs` — файловые хуки glibc, `isatty`/`tcgetattr`/`tcsetattr`, `popen`/`pclose`, обработчик `SIGSYS -> ENOSYS`.
+- `src/glibc_io.rs` — файловые хуки glibc, `isatty`/`tcgetattr`/`tcsetattr`, `popen`/`pclose`, обработчик `SIGSYS -> ENOSYS`. Заблокировать `SIGSYS` программа не может: иначе Android убивает её, не вызвав обработчик.
 - `src/glibc_fs.rs` — остальные функции glibc с путями: `rename*`, `symlink*`, `chmod*`, `mkstemp*`, `realpath`, `eaccess`, `glob`, `statfs`, `shm_open`, сокеты UNIX и другие.
 - `src/bin/fhs_run.rs` — бинарник супервизора `fhs-run`.
 - `src/bin/launch.rs` — статический запускатель `arch-launch`.
 - `src/nolink.rs` — библиотека `libfhs-nolink.so`.
 - `build.sh` — сборка всех артефактов и генерация `SHA256SUMS` (настраиваемый префикс через `FHS_PFX`).
-- `tests/verify.py` — полный набор эмпирических тестов (паритет с `paths.py`, `sup.py`, `sigsys.py`, `exec.py`, `fast.py`).
+- `tests/verify.py` — полный набор эмпирических тестов (паритет с `paths.py`, `sup.py`, `sigsys.py`, `exec.py`, `fast.py`). Можно назвать отдельные части: `verify.py sigsys exec`. Части `old_android` нужна папка `usr/lib` распакованной glibc из Arch в `GODTTY_TEST_ARCH_LIB`: она проверяет потоки и `posix_spawn` там, где Android запрещает `clone3`.
 
 ## Сборка и проверка
 

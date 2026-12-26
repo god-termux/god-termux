@@ -49,6 +49,8 @@ static int child(const char* mode) {
     struct sigaction sa; memset(&sa, 0, sizeof sa); sa.sa_sigaction = on_sigsys; sa.sa_flags = SA_SIGINFO;
     sigemptyset(&sa.sa_mask); if (sigaction(SIGSYS, &sa, 0)) { perror("sigaction"); return 2; }
   }
+  // libuv и Python блокируют все сигналы на время запуска дочернего процесса.
+  if (!strcmp(mode, "blocked")) { sigset_t all; sigfillset(&all); pthread_sigmask(SIG_BLOCK, &all, 0); sigprocmask(SIG_SETMASK, &all, 0); }
   struct how h = {O_RDONLY, 0, 0};
   long r;
   if (getenv("FHS_TEST_REPLAY")) {

@@ -1061,3 +1061,29 @@ pub unsafe extern "C" fn signal(sig: c_int, h: usize) -> usize {
     }
     unsafe { f(sig, h) }
 }
+
+/// Пока SIGSYS заблокирован, ядро не зовёт обработчик, а убивает программу. libuv и Python блокируют
+/// все сигналы на время запуска дочернего процесса, поэтому SIGSYS из маски убирается.
+unsafe fn mask_without_sigsys(real: *mut c_void, how: c_int, set: *const u64, old: *mut u64) -> c_int {
+    const SIG_UNBLOCK: c_int = 1;
+    let f: unsafe extern "C" fn(c_int, *const u64, *mut u64) -> c_int = unsafe { core::mem::transmute(real) };
+    if set.is_null() || how == SIG_UNBLOCK || FHS_SIGSYS_ON.load(Ordering::Acquire) == 0 {
+        return unsafe { f(how, set, old) };
+    }
+    // sigset_t занимает 128 байт, сигналы лежат в первых восьми.
+    let mut mine = [0u64; 16];
+    mine[0] = unsafe { *set } & !(1 << (SIGSYS - 1));
+    unsafe { f(how, mine.as_ptr(), old) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sigprocmask(how: c_int, set: *const u64, old: *mut u64) -> c_int {
+    static R: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+    unsafe { mask_without_sigsys(load_sym(&R, c"sigprocmask".as_ptr()), how, set, old) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pthread_sigmask(how: c_int, set: *const u64, old: *mut u64) -> c_int {
+    static R: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+    unsafe { mask_without_sigsys(load_sym(&R, c"pthread_sigmask".as_ptr()), how, set, old) }
+}

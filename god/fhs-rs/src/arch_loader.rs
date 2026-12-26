@@ -1,7 +1,7 @@
 //! Arch Linux ARM `ld.so` and `libc.so.6` binary adapter for Android app seccomp filters.
 //!
 //! Android sends `SIGSYS` before any `LD_PRELOAD` constructor can run, or while signals are blocked
-//! during `_Fork` and `pthread` startup. Replaces optional `set_robust_list` and `rseq` `svc #0`
+//! during `_Fork`, `posix_spawn` and `pthread` startup. Replaces optional `set_robust_list`, `rseq` and `clone3` `svc #0`
 //! instructions with `mov x0, #-ENOSYS` (`0x928004a0`) in private copies under `$PFX/var/lib/garch/runtime`.
 
 #![allow(dead_code)]
@@ -73,7 +73,7 @@ struct Site {
     insn: [u32; 7],
 }
 
-const SITES: [Site; 5] = [
+const SITES: [Site; 6] = [
     Site {
         libc: false,
         count: 7,
@@ -101,7 +101,15 @@ const SITES: [Site; 5] = [
         count: 4,
         insn: [0xf2ba8503, 0xd28024a8, 0xb9000480, 0xaa0403e0, 0, 0, 0],
     }, // pthread: rseq
+    // Старый Android убивает за clone3, а glibc зовёт его при заблокированных сигналах. С ENOSYS она берёт clone.
+    Site {
+        libc: true,
+        count: 2,
+        insn: [0xaa0a03e0, 0xd2803668, 0, 0, 0, 0, 0],
+    }, // clone3
 ];
+/// В старых glibc для arm64 этого вызова нет, его отсутствие не ошибка.
+const CLONE3: usize = 5;
 
 pub unsafe fn adapt_arch_elf(data: *mut u8, size: usize, is_libc: bool) -> i32 {
     if size < core::mem::size_of::<Elf64Ehdr>() {
@@ -173,6 +181,9 @@ pub unsafe fn adapt_arch_elf(data: *mut u8, size: usize, is_libc: bool) -> i32 {
             continue;
         }
         if found[k].is_null() {
+            if k == CLONE3 {
+                continue;
+            }
             return -1;
         }
         unsafe {
