@@ -487,6 +487,8 @@ mod tests {
             "libexec/garch-pacman",
             "bin/dsu",
             "bin/gsh",
+            "bin/widget",
+            "libexec/god-arch-bin/widget",
             "lib/apt/methods/https",
             "libexec/god-fhs/fhs-run",
         ] {
@@ -549,6 +551,7 @@ mod tests {
         assert!(root.join("libexec/god-fhs/.ok").is_file());
         assert!(root.join("share/garch/archlinuxarm.gpg").is_file());
         assert!(root.join("share/garch/bashrc").is_file());
+        assert!(root.join("share/god-terminal/ru/AGENTS.md").is_file());
         let profile = fs::read_to_string(root.join("etc/profile.d/glibc-fhs.sh")).unwrap();
         assert!(profile.contains(SHIM));
         assert!(!profile.contains("/debian/"));

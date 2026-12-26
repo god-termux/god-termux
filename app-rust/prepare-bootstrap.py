@@ -94,8 +94,10 @@ def runtime(temp, package=PACKAGE, linux=True):
     private = f"/data/data/{package}/files/usr"
     scripts = GOD / "runtime"
     files = linux_files(temp, package, private) if linux else {}
-    for name in ("gsh", "dsu", "dsu-tx-server.py", "wlrun", "wlbench"):
+    for name in ("gsh", "dsu", "dsu-tx-server.py", "wlrun", "wlbench", "widget"):
         files["bin/" + name] = (scripts / name).read_bytes().replace(ORIGINAL.encode(), package.encode())
+    for path in sorted((GOD / "docs").glob("??/*.md")):
+        files[f"share/god-terminal/{path.parent.name}/{path.name}"] = path.read_bytes()
     files["libexec/god-dpkg"] = Path(__file__).with_name("god-dpkg").read_bytes().replace(
         PACKAGE.encode(), package.encode())
     files["etc/apt/apt.conf.d/99godtty"] = f'Dir::Bin::dpkg "{private}/libexec/god-dpkg";\n'.encode()
@@ -123,7 +125,7 @@ def linux_files(temp, package, private):
         files["libexec/god-yay/" + name] = (arch / name).read_bytes()
     for dest, src in [("god-arch-bin/yay", "yay"), ("god-yay/pacman", "yay-pacman"), ("god-hook-bin/pacman", "hook-pacman"),
                       ("god-yay/makepkg", "yay-guest"), ("god-yay/git", "yay-guest"), ("god-arch-bin/fakeroot", "fakeroot"),
-                      ("god-arch-bin/pacman", "pacman"),
+                      ("god-arch-bin/pacman", "pacman"), ("god-arch-bin/widget", "../runtime/widget"),
                       ("god-arch-bin/termux-open", "termux-open"), ("god-arch-bin/xdg-open", "termux-open"),
                       ("god-arch-bin/termux-setup-storage", "termux-open")]:
         files["libexec/" + dest] = (GOD / "arch" / src).read_bytes().replace(ORIGINAL.encode(), package.encode())

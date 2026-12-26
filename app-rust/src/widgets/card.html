@@ -1,0 +1,10 @@
+<div class="head"><span class="title">{{heading}}</span><span class="value">{{value}}</span></div>
+<div class="line big" data-if="has_progress && !has_parts"><div class="fill" style="width: {{progress}}%; background-color: {{color}}"></div></div>
+<div class="chart" data-if="has_history"><div class="column" data-for="h in history" style="height: {{h}}%; background-color: {{color}}"></div></div>
+<div class="cores" data-if="has_cores"><div class="core" data-for="c in cores"><div class="level"><div class="fill" style="height: {{c.load}}%; background-color: {{color}}"></div></div><span class="label">{{c.name}}</span></div></div>
+<div data-if="has_parts"><div class="stack"><div class="piece" data-for="p in parts" style="flex-grow: {{p.size}}; background-color: {{p.color}}"></div></div>
+<div class="part" data-for="p in parts"><div class="dot" style="background-color: {{p.color}}"></div><div class="what"><div>{{p.name}}</div><div class="hint" data-if="p.hint">{{p.hint}}</div></div><span class="number">{{p.value}}</span></div></div>
+<p class="body" data-if="body">{{body}}</p>
+<div class="days" data-if="has_days"><span class="day" data-for="d in days" data-class-now="d.now" data-class-sub="d.sub">{{d.text}}</span></div>
+<div class="rows" data-if="has_rows"><div class="row" data-for="r in rows" data-class-group="r.group" data-class-heading="r.head"><span class="name">{{r.name}}</span><span class="number">{{r.value}}</span></div></div>
+<div class="buttons" data-if="has_buttons"><button data-for="b in buttons" data-on-click="sh(b.run)">{{b.name}}</button></div>

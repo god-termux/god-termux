@@ -1,6 +1,6 @@
 {
   "module": "app-rust-java",
-  "paths": ["app-rust/*.java", "app-rust/src/java.rs", "app-rust/src/editor.rs", "app-rust/src/intake.rs", "app-rust/tests/", "app-rust/compile-java.sh",
+  "paths": ["app-rust/*.java", "app-rust/src/java.rs", "app-rust/src/editor.rs", "app-rust/src/intake.rs", "app-rust/src/web.rs", "app-rust/tests/", "app-rust/compile-java.sh",
             "app-rust/package.sh", "app-rust/res/", "app-rust/AndroidManifest.xml"],
   "depends_on": [],
   "tests": [

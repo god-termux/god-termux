@@ -96,7 +96,7 @@ pub fn watch(on: bool) {
     }
 }
 
-fn parse_rollup(text: &str) -> Option<[u64; 2]> {
+pub(crate) fn parse_rollup(text: &str) -> Option<[u64; 2]> {
     let kb = |key: &str| text.lines().find_map(|l| l.strip_prefix(key)?.split_whitespace().next()?.parse().ok());
     Some([kb("Pss:")?, kb("SwapPss:").unwrap_or(0)])
 }

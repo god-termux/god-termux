@@ -294,6 +294,30 @@ fn a_macro_is_built_from_blocks_by_touch() {
 }
 
 #[test]
+fn update_page_shows_every_step() {
+    use crate::update::{pretend, Step};
+    screen(|s| {
+        pretend(Step::Found, true);
+        pages::open(&s.core, pages::PageKind::Settings);
+        s.draw();
+        s.shot("u0-settings");
+        pages::open(&s.core, pages::PageKind::Update);
+        for (name, step, news) in [
+            ("u1-latest", Step::Latest, false),
+            ("u2-found", Step::Found, true),
+            ("u3-loading", Step::Loading(25 << 20), true),
+            ("u4-ready", Step::Ready, true),
+            ("u5-failed", Step::Failed("Нет связи с GitHub. Проверьте интернет".into()), false),
+        ] {
+            pretend(step, news);
+            s.draw();
+            s.shot(name);
+        }
+        pretend(Step::Idle, false);
+    });
+}
+
+#[test]
 fn settings_speak_two_languages_and_are_searched_in_both() {
     screen(|s| {
         pages::open(&s.core, pages::PageKind::Settings);
@@ -484,4 +508,153 @@ fn closing_a_pane_ends_its_session() {
         assert_eq!((c.panes.as_ref().unwrap().count(), c.sessions.active().unwrap().id), (1, second));
         assert_ne!(first, second);
     });
+}
+
+/// Полоска виджетов: касание раскрывает карточку, закрыть её можно касанием мимо, повторно и «Назад».
+#[test]
+fn widget_cards_open_and_close() {
+    screen(|s| {
+        let at = |id: &str| {
+            widget_view::probe(|ui, d, at| {
+                let r = ui.find(d, id).and_then(|e| ui.bounds(e)).unwrap_or_else(|| panic!("нет {id}"));
+                (at.x.as_f32() + r.x + r.w / 2., at.y.as_f32() + r.y + r.h / 2.)
+            })
+        };
+        let shown = |id: &str| widget_view::probe(|ui, d, _| ui.find(d, id).is_some());
+        let tap = |s: &mut Screen, (x, y): (f32, f32)| {
+            s.touch(Started, x, y);
+            s.touch(Ended, x, y);
+            s.draw();
+            s.draw();
+        };
+        s.draw();
+        assert!(!widget_view::is_open() && widget_view::with(|_| ()).is_none(), "без мода документа нет");
+        s.shot("w0-off");
+
+        let mut data = widgets::test::Filled::new();
+        widgets::set_enabled(true);
+        data.refresh();
+        let memory = || prof::parse_rollup(&std::fs::read_to_string("/proc/self/smaps_rollup").unwrap_or_default()).map_or(0, |kb| kb[0]);
+        let (before, start) = (memory(), Instant::now());
+        s.draw();
+        println!("первый кадр полоски {:?}", start.elapsed());
+        s.draw();
+        println!("полоска занимает {} КБ", memory().saturating_sub(before));
+        let mut time = Duration::ZERO;
+        for i in 0..20 {
+            data.write("tick", &[("text", &i.to_string())]);
+            data.refresh_files();
+            let start = Instant::now();
+            s.draw();
+            time += start.elapsed();
+        }
+        let start = Instant::now();
+        (0..20).for_each(|_| s.draw());
+        println!("кадр с новым числом {:?}, без изменений {:?}", time / 20, start.elapsed() / 20);
+        data.remove("tick");
+        data.refresh();
+        s.draw();
+        s.shot("w1-strip");
+        assert!(shown("chip-mem") && shown("chip-clock") && !shown("card-mem"));
+        assert!(at("chip-mem").0 < at("chip-cpu").0 && at("chip-cpu").0 < at("chip-net").0 && at("chip-net").0 < at("chip-clock").0);
+        let still = widget_view::with(|s| s.view.ui.stats().laid);
+        (0..5).for_each(|_| s.draw());
+        assert_eq!(widget_view::with(|s| s.view.ui.stats().laid), still, "без новых чисел полоска не раскладывается");
+
+        for (i, name) in ["mem", "cpu", "net", "clock"].iter().enumerate() {
+            tap(s, at(&format!("chip-{name}")));
+            data.refresh();
+            s.draw();
+            s.shot(&format!("w{}-{name}", i + 2));
+            assert!(shown(&format!("card-{name}")), "{name}");
+            match i {
+                0 => tap(s, at("chip-mem")),
+                1 => tap(s, (180., 700.)),
+                2 => assert!(s.root(|r, cx| r.back(cx))),
+                _ => assert!(widget_view::close()),
+            }
+            s.draw();
+            s.draw();
+            assert!(!shown(&format!("card-{name}")) && !widget_view::is_open(), "{name} закрыт");
+        }
+
+        // Свой виджет: карточка с кнопкой и таблицей, открывает её команда из терминала.
+        data.write("build", &[("text", "73 %"), ("progress", "73"), ("color", "#30a46c"), ("title", "Сборка ядра"), ("body", "Осталось 4 минуты\nфайл 812 из 1104"),
+            ("rows", "Ошибок=0\nПредупреждений=12"), ("history", "3 5 8 4 9 6 7 12 10 8"), ("buttons", "Остановить=true\nЖурнал=true")]);
+        data.write("mail", &[("label", ""), ("text", "3 письма")]);
+        data.ask("build");
+        data.refresh();
+        (0..3).for_each(|_| s.draw());
+        s.shot("w6-own");
+        assert!(shown("card-build"));
+        widget_view::close();
+        s.draw();
+        // Не поместились: полоска листается, часы остаются на месте.
+        let (x, clock) = (at("chip-build").0, at("chip-clock"));
+        let y = clock.1;
+        s.touch(Started, 200., y);
+        for i in 1..10 {
+            s.touch(Moved, 200. - 20. * i as f32, y);
+        }
+        std::thread::sleep(Duration::from_millis(150));
+        s.touch(Moved, 20., y);
+        s.touch(Ended, 20., y);
+        s.draw();
+        s.shot("w7-scrolled");
+        assert!(at("chip-build").0 < x - 30. && at("chip-clock") == clock && !widget_view::is_open());
+
+        s.root(|r, _| r.dark = false);
+        data.ask("cpu");
+        data.refresh();
+        (0..3).for_each(|_| s.draw());
+        s.shot("w8-light");
+        // Настройки закрывают полоску и отпускают плитки.
+        pages::open(&s.core, pages::PageKind::Widgets);
+        s.draw();
+        s.shot("w9-settings");
+        {
+            let mut c = s.core.lock().unwrap();
+            c.pages.folder = Some(format!("{}/my project", crate::paths::paths().home));
+            c.pages.output = "$ widget docs ~\n~/AGENTS.md\n~/docs/god-terminal\n".into();
+        }
+        for (down, name) in [(560., "w10-settings-docs"), (5000., "w11-settings-end")] {
+            let e = gpui::ScrollEvent { position: point(px(180.), px(500.)), delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-down))), ..Default::default() };
+            s.w.dispatch_event(PlatformInput::Scroll(e), s.cx);
+            s.draw();
+            s.shot(name);
+        }
+        assert!(!widget_view::is_open() && widget_view::with(|s| s.view.tiles.is_empty()).unwrap());
+        lock(&s.core).pages.kind = None;
+        widgets::set_enabled(false);
+        s.draw();
+        assert!(widget_view::with(|_| ()).is_none());
+    });
+}
+
+/// Раскрывать нечего: касание выполняет команду виджета в новой вкладке.
+#[test]
+fn widget_tap_runs_its_command() {
+    screen_then(
+        |s| {
+            let mut data = widgets::test::Filled::new();
+            widgets::set_enabled(true);
+            data.write("mail", &[("text", "3"), ("tap", "echo письма")]);
+            for name in ["mem", "cpu", "net"] {
+                data.hide(name);
+            }
+            data.refresh();
+            s.draw();
+            s.draw();
+            let (x, y) = widget_view::probe(|ui, d, at| {
+                assert!(ui.find(d, "chip-cpu").is_none());
+                let r = ui.bounds(ui.find(d, "chip-mail").unwrap()).unwrap();
+                (at.x.as_f32() + r.x + 10., at.y.as_f32() + r.y + 10.)
+            });
+            s.touch(Started, x, y);
+            s.touch(Ended, x, y);
+            assert!(!widget_view::is_open());
+            widgets::set_enabled(false);
+        },
+        |_, _, core| assert_eq!(lock(&core).sessions.len(), 2),
+    );
 }

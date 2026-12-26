@@ -7,6 +7,8 @@ on:
 
 jobs:
   attach-apks:
+    # Релизы God Terminal (arch-linux-arm-51) собирает app-rust/release.sh. Эта сборка удалила бы их из-за имени.
+    if: startsWith(github.event.release.tag_name, 'v')
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false

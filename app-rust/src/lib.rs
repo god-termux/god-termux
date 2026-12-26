@@ -32,6 +32,7 @@ mod paths;
 mod pty;
 mod radial;
 mod rakit_page;
+mod rakit_view;
 #[cfg(test)]
 mod rakit_test;
 mod renderer;
@@ -49,7 +50,11 @@ mod macro_test;
 mod split_test;
 mod theme;
 mod ui_chrome;
+mod update;
 mod wayland;
+mod web;
+mod widget_view;
+mod widgets;
 mod wifi_adb;
 
 use i18n::tr;
@@ -1208,6 +1213,7 @@ impl Root {
             self.handle_page(PageCmd::Close, cx);
         } else if self.drawer_open {
             self.handle(UiCommand::CloseDrawer, cx);
+        } else if widget_view::close() {
         } else if std::mem::take(&mut lock(&self.core).text_menu) {
         } else if selection {
             self.handle(UiCommand::ClearSelection, cx);
@@ -1864,7 +1870,7 @@ impl Render for Root {
             let c = lock(&self.core);
             if c.pages.kind.is_some() { c.pages.clone() } else { PageData::default() }
         };
-        if matches!(page_data.kind, Some(pages::PageKind::Settings | pages::PageKind::Rakit)) {
+        if matches!(page_data.kind, Some(pages::PageKind::Settings | pages::PageKind::Update | pages::PageKind::Rakit)) {
             let c = lock(&self.core);
             page_data.settings = pages::SettingsInfo {
                 sessions: c.sessions.len(),
@@ -1876,6 +1882,7 @@ impl Render for Root {
                 show_pane_titles: self.show_pane_titles,
                 profiler: self.hud,
                 language: c.ui.language,
+                updates: c.ui.updates,
                 gpu_driver: gpu_driver::status().map(|status| (c.ui.gpu_driver == Some(true), status)),
                 ..page_data.settings
             };
@@ -1892,6 +1899,10 @@ impl Render for Root {
         self.scroll_page(page_open, window);
         if page_data.kind != Some(pages::PageKind::Rakit) {
             rakit_page::free(window, cx);
+        }
+        let widgets = widgets::enabled() && !page_open && !full;
+        if !widgets {
+            widget_view::hide(window, cx);
         }
         // All pages cover the viewport with an opaque background and occlude input.
         // Keep the modal, radial menu and profiler above them.
@@ -2052,13 +2063,14 @@ impl Render for Root {
 
                 let hidden_window = lock(&self.core).hidden_window();
                 let margin = if full { 0.0 } else { 3.0 };
+                let strip = if widgets { widget_view::HEIGHT } else { px(0.) };
                 root.bg(rgb(bg))
                     .child(
                         div()
                             .size_full()
                             .flex()
                             .flex_col()
-                            .pt(ins.safe_area.top)
+                            .pt(ins.safe_area.top + strip)
                             .pb(eff.bottom)
                             .pl(eff.left.max(px(margin)))
                             .pr(eff.right.max(px(margin)))
@@ -2075,6 +2087,7 @@ impl Render for Root {
                     .when(!props.drawer_open && !props.has_selection && hidden_window, |d| {
                         d.child(render_window_handle(&theme, ins.safe_area.top, eff.bottom, on_cmd.clone()))
                     })
+                    .when(widgets, |d| d.child(widget_view::render(&self.core, self.dark, ins.safe_area.top, eff.bottom, on_page.clone())))
                     .child(render_drawer(
                         &props,
                         &theme,
@@ -2172,6 +2185,7 @@ fn android_main(app: android_activity::AndroidApp) {
         // Язык телефона мог смениться.
         i18n::set(lock(&core).ui.language);
         lock(&core).reopen(tx.clone());
+        update::auto(&core);
     }
     gpu_driver::start(&app, &core);
     let (blink_ms, alive) = {

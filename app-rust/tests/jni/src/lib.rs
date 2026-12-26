@@ -18,6 +18,8 @@ mod intake;
 mod java;
 #[path = "../../../src/keys.rs"]
 mod keys;
+#[path = "../../../src/web.rs"]
+mod web;
 
 use jni::{
     errors::Result,
@@ -53,13 +55,19 @@ fn note(line: String) {
 
 /// Вместо окна приложения: то, о чём его просят, попадает в журнал.
 mod jni_bridge {
-    use super::{java::Context, note, Env, Result};
+    use super::{java::{Activity, Context}, note, Env, Result};
 
     pub const CLASS: &str = "dev.gpui.mobile.TerminalActivity";
     pub const RELOAD: i32 = 3;
 
     pub fn show_toast(_: &mut Env, _: &Context, text: &str, _: bool) -> Result<()> {
         Ok(note(format!("toast {text:?}")))
+    }
+    pub fn toast(text: &str) {
+        note(format!("toast {text:?}"));
+    }
+    pub fn with_activity<R>(_: &str, _: impl FnOnce(&mut Env, &Activity) -> Result<R>) -> Option<R> {
+        None
     }
     pub fn share(text: &str) {
         note(format!("share {text:?}"));
@@ -72,6 +80,26 @@ mod jni_bridge {
     }
 }
 
+/// Загружает адрес с байта `from` и пишет в журнал, что пришло.
+fn fetch(url: &str, from: u64) {
+    let (mut start, mut size, mut sum) = (None, 0u64, 0u64);
+    let result = web::fetch(url, from, None, &mut |part| {
+        match part {
+            web::Part::From(at) => start = Some(at),
+            web::Part::Bytes(bytes) => {
+                size += bytes.len() as u64;
+                sum = bytes.iter().fold(sum, |all, &b| all.wrapping_mul(31).wrapping_add(b as u64));
+            }
+        }
+        // Приёмник отказался: так приложение останавливает слишком длинный ответ.
+        if size > 1_000_000 { Err(std::io::ErrorKind::FileTooLarge.into()) } else { Ok(()) }
+    });
+    note(match result {
+        Ok(()) => format!("from {start:?} size {size} sum {sum}"),
+        Err(e) => format!("error {e}"),
+    });
+}
+
 fn on_event(env: &mut Env, name: &str, this: &JObject, arg: &JObject, number: i32) -> Result<bool> {
     if name == "test task" {
         // Потоки приложения созданы не в Java: классы они находят иначе, чем главный.
@@ -80,6 +108,11 @@ fn on_event(env: &mut Env, name: &str, this: &JObject, arg: &JObject, number: i3
         return Ok(true);
     }
     match name {
+        "fetch" => {
+            let url = env.as_cast::<JString>(arg)?.try_to_string(env)?;
+            assert!(std::thread::spawn(move || fetch(&url, number as u64)).join().is_ok());
+            Ok(true)
+        }
         "share" => intake::share(env, this, arg, number != 0).map(|()| true),
         "receive" => intake::receive(env, this, arg).map(|()| true),
         _ => editor::event(env, None, name, this, arg, number),

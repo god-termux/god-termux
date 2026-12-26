@@ -966,3 +966,24 @@ fn deep_nesting_fits_the_stack() {
     };
     std::thread::Builder::new().stack_size(1 << 20).spawn(run).unwrap().join().unwrap();
 }
+
+/// Стрелки есть не в каждом шрифте, а в наборе знаков может не быть пробела:
+/// вместо него рисовался пустой квадратик.
+#[test]
+fn space_after_a_symbol_is_not_a_box() {
+    let mut ui = Ui::new(Box::new(rakit::fonts::FileFonts::new().with_system()));
+    ui.set_loader(Box::new(|_| Ok("<!DOCTYPE html><html><head></head><body><p id=\"t\">\u{2193} 1 \u{2191} 2</p></body></html>".into())));
+    ui.set_default_font("sans-serif");
+    ui.set_viewport(300.0, 100.0, 1.0);
+    ui.load("/a.html").unwrap();
+    ui.update(0.0);
+    let mut boxes = 0;
+    let mut glyphs = 0;
+    for item in ui.paint() {
+        if let Draw::Text { glyphs: g, .. } = &item.draw {
+            glyphs += g.len();
+            boxes += g.iter().filter(|g| g.id == 0).count();
+        }
+    }
+    assert!(glyphs == 0 || boxes == 0, "квадратиков {boxes} из {glyphs}");
+}

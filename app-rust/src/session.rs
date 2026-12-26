@@ -214,7 +214,7 @@ pub struct Session {
 }
 
 /// Имя программы из `/proc/PID/cmdline`. Программы Arch запускает `ld-linux`, их имя стоит дальше.
-fn program(cmdline: &[u8]) -> Option<String> {
+pub(crate) fn program(cmdline: &[u8]) -> Option<String> {
     let mut args = cmdline.split(|&b| b == 0).filter_map(|a| std::str::from_utf8(a).ok());
     let base = |path: &str| path.rsplit('/').next().unwrap_or(path).trim_start_matches('-').to_string();
     let mut name = base(args.next()?);

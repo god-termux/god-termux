@@ -1,0 +1,415 @@
+//! Обновление приложения с GitHub.
+//!
+//! В ветке лежит `app-rust/update.json`: номер последней сборки, что в ней нового, ссылка на APK в релизах и его сумма.
+//! Приложение читает его при каждом запуске, а сам APK скачивает только по кнопке. Подпись сверяет Android при установке:
+//! чужой файл поверх приложения не встанет.
+use crate::{
+    i18n::{english, tr},
+    lock,
+    paths::paths,
+    web::{fetch, Part, Sink},
+    Shared,
+};
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::HashMap,
+    fs,
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex, MutexGuard, OnceLock,
+    },
+};
+
+pub const BRANCH: &str = "arch-linux-arm";
+const LIST: &str = "https://raw.githubusercontent.com/god-termux/god-termux/arch-linux-arm/app-rust/update.json";
+/// Отсюда и только отсюда берётся APK.
+const FILES: &str = "https://github.com/god-termux/god-termux/releases/download/";
+const LIST_LIMIT: u64 = 64 * 1024;
+const APK_LIMIT: u64 = 512 * 1024 * 1024;
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct News {
+    pub build: u64,
+    #[serde(default)]
+    pub date: String,
+    #[serde(default)]
+    ru: String,
+    #[serde(default)]
+    en: String,
+    /// APK по процессорам: `aarch64`, `arm`.
+    #[serde(default)]
+    apk: HashMap<String, Apk>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+struct Apk {
+    url: String,
+    size: u64,
+    sha256: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Step {
+    #[default]
+    Idle,
+    Checking,
+    Latest,
+    Found,
+    /// Скачано байт.
+    Loading(u64),
+    /// APK скачан и проверен.
+    Ready,
+    Failed(String),
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct State {
+    pub step: Step,
+    /// Сборка новее установленной.
+    pub news: Option<News>,
+}
+
+static STATE: Mutex<Option<State>> = Mutex::new(None);
+static STOP: AtomicBool = AtomicBool::new(false);
+
+fn own() -> MutexGuard<'static, Option<State>> {
+    STATE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub fn state() -> State {
+    own().clone().unwrap_or_default()
+}
+
+/// Обновляется только свой пакет: у сборок с другим именем другая подпись.
+pub fn available() -> bool {
+    cfg!(test) || paths().package == "dev.godtty"
+}
+
+/// Номер и имя установленной сборки.
+pub fn installed() -> (u64, String) {
+    static MINE: OnceLock<(u64, String)> = OnceLock::new();
+    match MINE.get() {
+        Some(mine) => mine.clone(),
+        None => crate::android::version().map_or_else(Default::default, |v| MINE.get_or_init(|| v).clone()),
+    }
+}
+
+impl News {
+    fn mine(&self) -> Option<&Apk> {
+        self.apk.get(std::env::consts::ARCH)
+    }
+
+    pub fn size(&self) -> u64 {
+        self.mine().map_or(0, |a| a.size)
+    }
+
+    pub fn text(&self) -> &str {
+        if english() { &self.en } else { &self.ru }
+    }
+}
+
+fn parse(raw: &[u8]) -> Result<News, String> {
+    let bad = || tr("Описание обновления повреждено", "The update description is damaged").to_string();
+    let news: News = serde_json::from_slice(raw).map_err(|_| bad())?;
+    let fits = |a: &Apk| {
+        a.url.starts_with(FILES)
+            && !a.url.contains("..")
+            && (1..=APK_LIMIT).contains(&a.size)
+            && a.sha256.len() == 64
+            && a.sha256.bytes().all(|b| b.is_ascii_hexdigit())
+    };
+    if news.apk.values().all(fits) { Ok(news) } else { Err(bad()) }
+}
+
+fn folder() -> PathBuf {
+    Path::new(&paths().home).join(".cache/god-terminal")
+}
+
+fn file(build: u64) -> PathBuf {
+    folder().join(format!("God-Terminal-{build}.apk"))
+}
+
+fn set(core: &Shared, step: Step) {
+    own().get_or_insert_default().step = step;
+    lock(core).repaint();
+}
+
+/// Занимает работу за одним потоком: две загрузки писали бы в один файл.
+fn begin(step: Step) -> bool {
+    let mut state = own();
+    let state = state.get_or_insert_default();
+    if matches!(state.step, Step::Checking | Step::Loading(_)) {
+        return false;
+    }
+    state.step = step;
+    true
+}
+
+/// Проверка при запуске приложения.
+pub fn auto(core: &Shared) {
+    if !cfg!(test) && available() && lock(core).ui.updates {
+        check(core, false);
+    }
+}
+
+pub fn check(core: &Shared, by_hand: bool) {
+    if !begin(Step::Checking) {
+        return;
+    }
+    lock(core).repaint();
+    let core = core.clone();
+    std::thread::spawn(move || {
+        let mine = installed().0;
+        clean(&folder(), mine);
+        let step = match latest() {
+            Ok(news) if mine > 0 && news.build > mine && news.mine().is_some() => {
+                let ready = news.mine().is_some_and(|a| whole(&file(news.build), a));
+                // Окно открывают заново часто, об одной сборке хватит одного сообщения.
+                let told = state().news.is_some_and(|old| old.build == news.build);
+                if !by_hand && !told {
+                    crate::jni_bridge::toast(&trf!("Есть обновление God Terminal: сборка {}", "God Terminal update: build {}", news.build));
+                }
+                own().get_or_insert_default().news = Some(news);
+                if ready { Step::Ready } else { Step::Found }
+            }
+            Ok(_) => {
+                own().get_or_insert_default().news = None;
+                Step::Latest
+            }
+            // Без сети при запуске молчим: об этом спросят в настройках.
+            Err(_) if !by_hand => if state().news.is_some() { Step::Found } else { Step::Idle },
+            Err(e) => Step::Failed(e),
+        };
+        set(&core, step);
+    });
+}
+
+fn latest() -> Result<News, String> {
+    let mut raw = Vec::new();
+    fetch(LIST, 0, None, &mut |part| {
+        if let Part::Bytes(bytes) = part {
+            raw.extend_from_slice(bytes);
+        }
+        if raw.len() as u64 > LIST_LIMIT { Err(io::ErrorKind::FileTooLarge.into()) } else { Ok(()) }
+    })?;
+    parse(&raw)
+}
+
+/// Убирает APK, которые уже установлены.
+fn clean(folder: &Path, mine: u64) {
+    for e in fs::read_dir(folder).into_iter().flatten().flatten() {
+        let name = e.file_name();
+        let build = name.to_str().and_then(|n| n.strip_prefix("God-Terminal-")?.split('.').next()?.parse::<u64>().ok());
+        if build.is_some_and(|b| b <= mine) {
+            _ = fs::remove_file(e.path());
+        }
+    }
+}
+
+pub fn stop() {
+    STOP.store(true, Ordering::Relaxed);
+}
+
+/// Скачивает APK и открывает установку.
+pub fn download(core: &Shared) {
+    let Some(news) = state().news else { return };
+    if !begin(Step::Loading(0)) {
+        return;
+    }
+    STOP.store(false, Ordering::Relaxed);
+    lock(core).repaint();
+    let core = core.clone();
+    std::thread::spawn(move || {
+        let Some(apk) = news.mine() else { return set(&core, Step::Idle) };
+        let mut shown = 0;
+        let done = load(&file(news.build), apk, |url, from, sink| fetch(url, from, Some(&STOP), sink), &mut |bytes| {
+            // Кадр на каждый процент, а не на каждый кусок.
+            if bytes * 100 / apk.size != shown {
+                shown = bytes * 100 / apk.size;
+                set(&core, Step::Loading(bytes));
+            }
+        });
+        match done {
+            Ok(()) => {
+                set(&core, Step::Ready);
+                install();
+            }
+            Err(_) if STOP.load(Ordering::Relaxed) => set(&core, Step::Found),
+            Err(e) => set(&core, Step::Failed(e)),
+        }
+    });
+}
+
+/// Открывает установщик Android, решает пользователь.
+pub fn install() {
+    if let Some(news) = state().news {
+        crate::intake::install(&file(news.build));
+    }
+}
+
+/// Пишет рядом с именем `.part`, после обрыва продолжает с того же места. Готовый файл появляется только с верной суммой.
+fn load(path: &Path, apk: &Apk, get: impl Fn(&str, u64, Sink) -> Result<(), String>, progress: &mut dyn FnMut(u64)) -> Result<(), String> {
+    if whole(path, apk) {
+        return Ok(());
+    }
+    let part = path.with_extension("part");
+    let say = |e: io::Error| trf!("Не удалось записать: {e}", "Could not save: {e}");
+    path.parent().map_or(Ok(()), fs::create_dir_all).map_err(say)?;
+    let mut out = fs::OpenOptions::new().create(true).append(true).open(&part).map_err(say)?;
+    let mut have = out.metadata().map_err(say)?.len();
+    if have > apk.size {
+        out.set_len(0).map_err(say)?;
+        have = 0;
+    }
+    if have < apk.size {
+        get(&apk.url, have, &mut |piece| {
+            match piece {
+                Part::From(at) if at == have => {}
+                // Сервер начал сначала.
+                Part::From(_) => {
+                    out.set_len(0)?;
+                    have = 0;
+                }
+                Part::Bytes(bytes) => {
+                    have += bytes.len() as u64;
+                    if have > apk.size {
+                        return Err(io::ErrorKind::FileTooLarge.into());
+                    }
+                    out.write_all(bytes)?;
+                    progress(have);
+                }
+            }
+            Ok(())
+        })?;
+    }
+    out.sync_all().map_err(say)?;
+    if have < apk.size {
+        return Err(tr("Загрузка прервалась. Нажмите ещё раз, она продолжится", "The download was interrupted. Tap again to continue").into());
+    }
+    if !whole(&part, apk) {
+        _ = fs::remove_file(&part);
+        return Err(tr("Файл повреждён, скачайте ещё раз", "The file is damaged, download it again").into());
+    }
+    fs::rename(&part, path).map_err(say)
+}
+
+/// Файл скачан целиком, и сумма совпала.
+fn whole(path: &Path, apk: &Apk) -> bool {
+    let sum = || -> io::Result<String> {
+        let mut file = fs::File::open(path)?;
+        if file.metadata()?.len() != apk.size {
+            return Ok(String::new());
+        }
+        let (mut hash, mut buffer) = (Sha256::new(), vec![0; 1 << 16]);
+        loop {
+            match file.read(&mut buffer)? {
+                0 => break,
+                n => hash.update(&buffer[..n]),
+            }
+        }
+        Ok(hash.finalize().iter().map(|b| format!("{b:02x}")).collect())
+    };
+    sum().is_ok_and(|s| s.eq_ignore_ascii_case(&apk.sha256))
+}
+
+#[cfg(test)]
+pub fn pretend(step: Step, news: bool) {
+    let apk = Apk { url: format!("{FILES}x/y.apk"), size: 64 << 20, sha256: "0".repeat(64) };
+    let news = news.then(|| News {
+        build: 52,
+        date: "2026-12-27".into(),
+        ru: "• nvim и другие программы работают на старых Android\n• Виджеты над терминалом".into(),
+        en: "• nvim and other programs work on older Android\n• Widgets above the terminal".into(),
+        apk: [(std::env::consts::ARCH.to_string(), apk)].into(),
+    });
+    *own() = Some(State { step, news });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sum(data: &[u8]) -> String {
+        Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    #[test]
+    fn only_our_files_are_accepted() {
+        let list = |url: &str, size: u64, sum: &str| {
+            parse(format!(r#"{{"build": 51, "ru": "а", "apk": {{"aarch64": {{"url": "{url}", "size": {size}, "sha256": "{sum}"}}}}}}"#).as_bytes())
+        };
+        let good = "a".repeat(64);
+        assert_eq!(list(&format!("{FILES}t/a.apk"), 5, &good).unwrap().build, 51);
+        for (url, size, sum) in [
+            ("https://evil.test/a.apk".to_string(), 5, good.as_str()),
+            ("http://github.com/god-termux/god-termux/releases/download/t/a.apk".into(), 5, &good),
+            (format!("{FILES}../../../../x/a.apk"), 5, &good),
+            (format!("{FILES}t/a.apk"), 0, &good),
+            (format!("{FILES}t/a.apk"), APK_LIMIT + 1, &good),
+            (format!("{FILES}t/a.apk"), 5, "12"),
+        ] {
+            assert!(list(&url, size, sum).is_err(), "{url} {size} {sum}");
+        }
+        assert!(parse(b"<html>404").is_err());
+        // Сборки для этого процессора может не быть.
+        assert!(parse(br#"{"build": 60}"#).unwrap().mine().is_none());
+    }
+
+    /// Файл в самой ветке: приложение не примет его, если `release.sh` напишет что-то не то.
+    #[test]
+    fn our_own_list_is_valid() {
+        let raw = fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/update.json")).unwrap();
+        let news = parse(&raw).unwrap();
+        assert!(LIST.contains(BRANCH) && !news.ru.is_empty() && !news.en.is_empty());
+    }
+
+    #[test]
+    fn download_continues_and_is_verified() {
+        let dir = std::env::temp_dir().join(format!("god-update-{}", std::process::id()));
+        let path = dir.join("God-Terminal-52.apk");
+        let data: Vec<u8> = (0..200_000u32).map(|i| (i * 7 % 251) as u8).collect();
+        let apk = Apk { url: String::new(), size: data.len() as u64, sha256: sum(&data) };
+        // Связь рвётся на середине.
+        let half = |_: &str, from: u64, sink: Sink| {
+            sink(Part::From(from)).and_then(|()| sink(Part::Bytes(&data[..100_000]))).map_err(|e| e.to_string())
+        };
+        assert!(load(&path, &apk, half, &mut |_| {}).is_err() && !path.exists());
+        // Продолжается с того же места.
+        let mut last = 0;
+        let rest = |_: &str, from: u64, sink: Sink| {
+            assert_eq!(from, 100_000);
+            sink(Part::From(from)).and_then(|()| sink(Part::Bytes(&data[from as usize..]))).map_err(|e| e.to_string())
+        };
+        load(&path, &apk, rest, &mut |n| last = n).unwrap();
+        assert!(last == apk.size && fs::read(&path).unwrap() == data);
+        // Готовый файл второй раз не качается.
+        load(&path, &apk, |_, _, _| panic!("лишняя загрузка"), &mut |_| {}).unwrap();
+
+        // Сервер не умеет продолжать и отдаёт всё сначала.
+        fs::remove_file(&path).unwrap();
+        fs::write(path.with_extension("part"), b"old").unwrap();
+        let whole_file = |_: &str, _: u64, sink: Sink| sink(Part::From(0)).and_then(|()| sink(Part::Bytes(&data))).map_err(|e| e.to_string());
+        load(&path, &apk, whole_file, &mut |_| {}).unwrap();
+        assert!(fs::read(&path).unwrap() == data);
+
+        // Подменённый и слишком длинный файлы не проходят.
+        fs::remove_file(&path).unwrap();
+        let other = |_: &str, _: u64, sink: Sink| sink(Part::From(0)).and_then(|()| sink(Part::Bytes(&vec![1; 200_000]))).map_err(|e| e.to_string());
+        assert!(load(&path, &apk, other, &mut |_| {}).is_err() && !path.exists() && !path.with_extension("part").exists());
+        let long = |_: &str, _: u64, sink: Sink| sink(Part::From(0)).and_then(|()| sink(Part::Bytes(&vec![1; 200_001]))).map_err(|e| e.to_string());
+        assert!(load(&path, &apk, long, &mut |_| {}).is_err() && !path.exists());
+
+        // Установленные сборки убираются, новые остаются.
+        for name in ["God-Terminal-51.apk", "God-Terminal-52.apk", "God-Terminal-53.part", "other"] {
+            fs::write(dir.join(name), "").unwrap();
+        }
+        clean(&dir, 52);
+        let mut left: Vec<_> = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        left.sort();
+        assert_eq!(left, ["God-Terminal-53.part", "other"]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

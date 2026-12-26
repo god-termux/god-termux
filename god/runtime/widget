@@ -1,0 +1,138 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# widget: small live widgets in the strip above the terminal. Works the same in Termux and in Arch.
+# Values are plain files in $PREFIX/var/run/god-widgets/NAME/KEY, the app notices every change.
+set -eu
+P=${PREFIX:-/data/data/com.termux/files/usr}
+L=$P/var/run/god-widgets
+D=$HOME/.config/god-termux/widgets
+die() { echo "widget: $*" >&2; exit 1; }
+tool() { /system/bin/env -u LD_PRELOAD /system/bin/"$@"; }
+name() {
+    [[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$ ]] || die "bad name '$1': use up to 32 letters, digits, - and _"
+}
+usage() {
+    cat_ <<'EOF'
+widget set NAME [--KEY VALUE]...   create a widget or change some of its values
+widget remove NAME                 remove it
+widget open NAME | close           open or close its card
+widget off NAME | on NAME          hide or show it (also mem, cpu, net, clock)
+widget list                        names of your widgets
+widget new NAME                    make files for your own look in HTML and CSS
+widget docs [DIR] [--lang ru|en]   put AGENTS.md and docs/god-terminal into DIR (here by default)
+
+Keys:
+  --label TEXT      small grey text          --text TEXT       main text
+  --progress 0..100 bar                      --color #RRGGBB   colour of the bar
+  --title TEXT      heading of the card      --body TEXT       text in the card
+  --rows "A=1"      table, one row per line  --history "1 5 3" chart
+  --button "NAME=COMMAND"                    button in the card, may be repeated;
+                                             runs in the background, in the Termux shell
+  --tap COMMAND     for a widget without a card: run it in a new tab
+A value of - is read from standard input, an empty value removes the key.
+Any other key is available to your own HTML as {{key}}.
+Your widgets disappear when the app is closed, their looks stay.
+
+Example:
+  widget set build --text "73 %" --progress 73 --tap "tail ~/build.log"
+EOF
+}
+cat_() { local line; while IFS= read -r line; do printf '%s\n' "$line"; done; }
+folder() { [[ -d $1 ]] || tool mkdir -p "$1"; }
+put() {
+    if [[ -n $3 ]]; then printf '%s\n' "$3" > "$L/$1/$2"
+    elif [[ -e $L/$1/$2 ]]; then tool rm -f "$L/$1/$2"; fi
+}
+(( $# )) || { usage; exit 2; }
+command=$1; shift
+case $command in
+    help|-h|--help) usage ;;
+    set)
+        (( $# )) || die "set NAME [--KEY VALUE]..."
+        name "$1"; widget=$1; shift
+        # Проверка целиком до первой записи: виджет не остаётся наполовину изменённым.
+        (( $# % 2 == 0 )) || die "every --KEY needs a VALUE"
+        args=("$@")
+        for (( i = 0; i < $#; i += 2 )); do
+            [[ ${args[i]} == --?* ]] || die "expected --KEY, got '${args[i]}'"
+            name "${args[i]#--}"
+        done
+        folder "$L/$widget"
+        buttons=
+        while (( $# )); do
+            key=${1#--}; value=$2; shift 2
+            if [[ $value == - ]]; then IFS= read -r -d '' value || true; value=${value%$'\n'}; fi
+            if [[ $key == button ]]; then buttons+=${buttons:+$'\n'}$value; key=buttons; value=$buttons; fi
+            put "$widget" "$key" "$value"
+        done
+        off=$HOME/.termux/builtin-mods.disabled
+        if [[ -r $off && $'\n'$(<"$off")$'\n' == *$'\n'widgets$'\n'* ]]; then
+            echo "widget: the strip is turned off: Settings > Widgets" >&2
+        fi ;;
+    remove) (( $# == 1 )) || die "remove NAME"; name "$1"; tool rm -rf "$L/$1" ;;
+    open) (( $# == 1 )) || die "open NAME"; name "$1"; folder "$L"; printf '%s\n' "$1" > "$L/.open" ;;
+    close) folder "$L"; printf '\n' > "$L/.open" ;;
+    on|off)
+        (( $# == 1 )) || die "$command NAME"; name "$1"; folder "$D"
+        list=
+        if [[ -e $D/off ]]; then
+            while IFS= read -r line; do [[ -z $line || $line == "$1" ]] || list+=$line$'\n'; done < "$D/off"
+        fi
+        [[ $command == on ]] || list+=$1$'\n'
+        printf '%s' "$list" > "$D/off" ;;
+    list) for d in "$L"/*/; do [[ ! -d $d ]] || { d=${d%/}; printf '%s\n' "${d##*/}"; }; done ;;
+    new)
+        (( $# == 1 )) || die "new NAME"; name "$1"
+        [[ ! -e $D/$1 ]] || die "$D/$1 already exists"
+        folder "$D/$1"
+        cat_ > "$D/$1/style.css" <<EOF
+/* Start every rule with .w-$1, or it changes the other widgets too. */
+.w-$1 .big-number { font-size: 40px; font-weight: bold; color: var(--accent); }
+EOF
+        cat_ > "$D/$1/chip.html" <<EOF
+<span class="label">$1</span><span class="text">{{text}}</span>
+EOF
+        cat_ > "$D/$1/card.html" <<EOF
+<div class="title">$1</div>
+<div class="big-number">{{text}}</div>
+<div class="buttons">
+  <button data-on-click="run('htop')">In a new tab</button>
+  <button data-on-click="sh('widget set $1 --text \$RANDOM')">In the background</button>
+</div>
+EOF
+        echo "Edit the files in $D/$1, changes show up at once."
+        echo "Set the values: widget set $1 --text 42" ;;
+    docs)
+        dir=. lang=
+        while (( $# )); do
+            case $1 in
+                --lang) (( $# > 1 )) || die "--lang ru|en"; lang=$2; shift 2 ;;
+                -*) die "docs [DIR] [--lang ru|en]" ;;
+                *) dir=$1; shift ;;
+            esac
+        done
+        if [[ -z $lang ]]; then
+            state=
+            [[ ! -r $HOME/.termux/god-ui.json ]] || state=$(<"$HOME/.termux/god-ui.json")
+            if [[ $state =~ \"language\":\ *\"(ru|en)\" ]]; then lang=${BASH_REMATCH[1]}
+            elif [[ $(tool getprop persist.sys.locale 2>/dev/null) == ru* ]]; then lang=ru
+            else lang=en; fi
+        fi
+        from=$P/share/god-terminal/$lang
+        [[ $lang =~ ^(ru|en)$ && -r $from/AGENTS.md ]] || die "no documents for '$lang'"
+        [[ -d $dir ]] || die "no folder $dir"
+        dir=$(cd "$dir" && pwd)
+        # Свои записи пользователя в AGENTS.md остаются: меняется только часть между метками.
+        start='<!-- god-terminal:start -->' end='<!-- god-terminal:end -->'
+        block=$start$'\n'$(<"$from/AGENTS.md")$'\n'$end
+        old=
+        [[ ! -e $dir/AGENTS.md ]] || old=$(<"$dir/AGENTS.md")
+        if [[ $old == *"$start"*"$end"* ]]; then new=${old%%"$start"*}$block${old#*"$end"}
+        elif [[ -n $old ]]; then new=$old$'\n\n'$block
+        else new=$block; fi
+        folder "$dir/docs/god-terminal"
+        for f in widgets widget-design environment; do printf '%s\n' "$(<"$from/$f.md")" > "$dir/docs/god-terminal/$f.md"; done
+        printf '%s\n' "$new" > "$dir/AGENTS.md"
+        echo "$dir/AGENTS.md"
+        echo "$dir/docs/god-terminal" ;;
+    *) usage >&2; exit 2 ;;
+esac

@@ -1,0 +1,7 @@
+{
+  "build": 51,
+  "date": "2026-12-27",
+  "ru": "• Обновления прямо из настроек\n• Виджеты над терминалом: память, процессор, сеть, часы и свои из Linux\n• nvim и другие программы больше не падают на старых Android с «Bad system call»",
+  "en": "• Updates right from the settings\n• Widgets above the terminal: memory, processor, network, clock and your own from Linux\n• nvim and other programs no longer crash on older Android with “Bad system call”",
+  "apk": {}
+}

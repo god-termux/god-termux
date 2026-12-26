@@ -34,6 +34,8 @@ pub enum PageKind {
     Adb,
     Arch,
     Glibc,
+    Widgets,
+    Update,
     /// Страница пользователя на HTML и CSS.
     Rakit,
 }
@@ -84,6 +86,7 @@ pub struct SettingsInfo {
     pub storage: bool,
     pub background: bool,
     pub language: Lang,
+    pub updates: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -100,6 +103,8 @@ pub struct PageData {
     pub changed: HashSet<String>,
     pub shim_off: bool,
     pub no_adb: bool,
+    /// Папка, в которой стоит активный сеанс, если это не домашняя.
+    pub folder: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -114,6 +119,16 @@ pub enum PageCmd {
     ClearField,
     Language(Lang),
     ToggleMod { name: String, builtin: bool, on: bool },
+    /// Показать или спрятать один виджет.
+    ShowWidget { name: String, on: bool },
+    /// Положить `AGENTS.md` и `docs` в эту папку.
+    WidgetDocs(String),
+    UpdateCheck,
+    UpdateLoad,
+    UpdateStop,
+    UpdateInstall,
+    /// Проверять обновления при запуске.
+    UpdateAuto(bool),
     OpenMod(PageKind),
     CopyModsPath,
     RequestStorage,
@@ -164,9 +179,10 @@ fn home_file(rel: &str) -> PathBuf {
 
 type Builtin = (&'static str, &'static str, &'static str, &'static str, bool, Option<PageKind>, Option<&'static str>);
 
-fn builtins() -> [Builtin; 5] {
+fn builtins() -> [Builtin; 6] {
     [
     ("modsmgr", tr("М", "M"), tr("Моды", "Mods"), tr("Список модов, включение и выключение, папка с модами", "List of mods, turning them on and off, the mods folder"), false, Some(PageKind::Mods), None),
+    (crate::widgets::MOD, "▤", tr("Виджеты", "Widgets"), tr("Полоска сверху: память, процессор, сеть, часы и свои виджеты из Linux", "A strip at the top: memory, processor, network, clock and your own widgets from Linux"), true, Some(PageKind::Widgets), None),
     ("adbfind", "A", tr("Привилегированный шелл", "Privileged shell"), tr("Встроенный ADB вместо Shizuku (команда gsh)", "Built-in ADB instead of Shizuku (gsh command)"), true, Some(PageKind::Adb), None),
     ("glibcrt", "G", tr("Совместимость Linux", "Linux compatibility"), tr("Запуск Linux-программ с glibc Arch, пути FHS", "Running Linux programs with Arch glibc, FHS paths"), true, Some(PageKind::Glibc), None),
     ("gldemo", "GL", "GL demo", tr("Окно с EGL-контекстом на GPU", "A window with an EGL context on the GPU"), true, None, Some(tr("В версии на GPUI пока нет", "Not in the GPUI version yet"))),
@@ -212,7 +228,8 @@ fn load_mods() -> Vec<ModItem> {
             builtin: true,
             toggleable,
             enabled: !off.contains(name),
-            loaded: log.contains(&format!("builtin:{name}")),
+            // Виджеты включаются сразу, без перезапуска.
+            loaded: name == crate::widgets::MOD || log.contains(&format!("builtin:{name}")),
             openable: open,
             note: note.map(str::to_string),
         });
@@ -249,6 +266,10 @@ fn load_mods() -> Vec<ModItem> {
     out
 }
 
+pub fn builtin_enabled(name: &str) -> bool {
+    !disabled_builtins(&fs::read_to_string(home_file(".termux/builtin-mods.disabled")).unwrap_or_default()).contains(name)
+}
+
 fn set_builtin_enabled(name: &str, on: bool) -> std::io::Result<()> {
     let path = home_file(".termux/builtin-mods.disabled");
     let mut set = disabled_builtins(&fs::read_to_string(&path).unwrap_or_default());
@@ -276,7 +297,7 @@ fn set_external_enabled(name: &str, on: bool) -> std::io::Result<()> {
 }
 
 /// Команда из `$PREFIX/bin` с окружением Termux (как у `GlibcScreen.exec`).
-fn termux_command(argv: &[String]) -> Command {
+pub(crate) fn termux_command(argv: &[String]) -> Command {
     let prog = if argv[0].starts_with('/') {
         PathBuf::from(&argv[0])
     } else {
@@ -507,8 +528,16 @@ pub fn refresh(core: &Shared) {
         let _p = crate::prof::scope("page.load");
         match kind {
             PageKind::Prefix => {}
+            // Номер сборки узнаётся здесь, чтобы не спрашивать Android при рисовании.
+            PageKind::Update => _ = crate::update::installed(),
+            PageKind::Widgets => {
+                let pid = lock(&core).sessions.active().map(|s| s.pid);
+                let dir = pid.filter(|p| *p > 0).and_then(crate::state::cwd).and_then(|d| d.into_os_string().into_string().ok());
+                lock(&core).pages.folder = dir.filter(|d| fs::canonicalize(d).ok() != fs::canonicalize(&paths().home).ok());
+            }
             PageKind::Rakit => crate::rakit_page::watch(core.clone()),
             PageKind::Settings => {
+                crate::update::installed();
                 let (storage, background) = (crate::state::storage_ready(), crate::android::is_unrestricted());
                 let mut c = lock(&core);
                 c.pages.settings.storage = storage;
@@ -649,6 +678,7 @@ pub fn handle(core: &Shared, cmd: PageCmd) -> PageEffect {
             let r = if builtin { set_builtin_enabled(&name, on) } else { set_external_enabled(&name, on) };
             let mut c = lock(core);
             match r {
+                Ok(()) if builtin && name == crate::widgets::MOD => crate::widgets::set_enabled(on),
                 Ok(()) => {
                     c.pages.changed.insert(format!("{}{name}", if builtin { "builtin:" } else { "" }));
                 }
@@ -657,6 +687,20 @@ pub fn handle(core: &Shared, cmd: PageCmd) -> PageEffect {
             drop(c);
             refresh(core);
         }
+        PageCmd::ShowWidget { name, on } => {
+            if let Err(e) = crate::widgets::show(&name, on) {
+                crate::jni_bridge::toast(&trf!("Не удалось: {e}", "Failed: {e}"));
+            }
+        }
+        PageCmd::WidgetDocs(dir) => {
+            let lang = if crate::i18n::english() { "en" } else { "ru" };
+            run_command(core, format!("widget docs {dir}"), ["widget", "docs", &dir, "--lang", lang].map(String::from).into());
+        }
+        PageCmd::UpdateCheck => crate::update::check(core, true),
+        PageCmd::UpdateLoad => crate::update::download(core),
+        PageCmd::UpdateStop => crate::update::stop(),
+        PageCmd::UpdateInstall => crate::update::install(),
+        PageCmd::UpdateAuto(on) => lock(core).ui.updates = on,
         PageCmd::OpenMod(kind) => open(core, kind),
         PageCmd::SavePrefix | PageCmd::ResetPrefix => {
             let files = lock(core).home.clone();
@@ -1079,6 +1123,7 @@ const ACCESS: Both = ("ДОСТУП", "ACCESS");
 const LOOK: Both = ("ВНЕШНИЙ ВИД", "APPEARANCE");
 const TOOLS: Both = ("МОДЫ И ИНСТРУМЕНТЫ", "MODS AND TOOLS");
 const GPU: Both = ("ВИДЕОКАРТА", "GPU");
+const UPDATES: Both = ("ОБНОВЛЕНИЯ", "UPDATES");
 const DIAGNOSTICS: Both = ("ДИАГНОСТИКА", "DIAGNOSTICS");
 const OTHER: Both = ("ПРОЧЕЕ", "OTHER");
 
@@ -1101,12 +1146,18 @@ const ENTRIES: &[Entry] = &[
     entry("st-rakit", TOOLS, ("Своя страница", "Custom page"),
         ("Экран на HTML и CSS из ~/.config/god-termux/rakit", "An HTML and CSS screen from ~/.config/god-termux/rakit"), "свой экран виджет widget"),
     entry("st-mods", TOOLS, ("Моды", "Mods"), ("Встроенные модули и ваши плагины", "Built-in modules and your plugins"), "дополнения расширения addons extensions wayland"),
+    entry("st-widgets", TOOLS, ("Виджеты", "Widgets"), ("Полоска сверху: память, процессор, сеть, часы", "A strip at the top: memory, processor, network, clock"),
+        "панель статус мониторинг загрузка время ram cpu panel status bar monitor load time"),
     entry("st-adb", TOOLS, ("Привилегированный шелл", "Privileged shell"),
         ("Встроенный ADB вместо Shizuku (dsu)", "Built-in ADB instead of Shizuku (dsu)"), "беспроводная отладка сопряжение код gsh wireless debugging pairing code"),
     entry("st-arch", TOOLS, ("Arch Linux ARM", "Arch Linux ARM"), ("Оболочка и пакеты pacman", "Shell and pacman packages"),
         "арч линукс yay установить обновить видеокарта программы install update gpu programs"),
     entry("st-glibc", TOOLS, ("Совместимость Linux", "Linux compatibility"), ("glibc Arch и пути FHS", "Arch glibc and FHS paths"), "шим линукс shim"),
     entry("st-gpu", GPU, ("Драйвер PanVK", "PanVK driver"), ("", ""), "графика ускорение vulkan mali graphics acceleration"),
+    entry("st-update", UPDATES, ("Обновление приложения", "App update"), ("Проверить на GitHub", "Check on GitHub"),
+        "версия сборка номер скачать установить новая github version build download install new"),
+    entry("st-update-auto", UPDATES, ("Проверять при запуске", "Check at launch"),
+        ("Меньше 1 КБ. Сама сборка скачивается только по кнопке", "Under 1 KB. The build itself is downloaded only when you tap"), "автоматически самому обновления автообновление automatically auto update start"),
     entry("st-prof", DIAGNOSTICS, ("Профайлер", "Profiler"),
         ("Плавающее окошко: кадры, RAM и VRAM", "Floating window: frames, RAM and VRAM"), "память скорость fps memory performance"),
     entry("st-reload", OTHER, ("Перечитать ~/.termux конфиги", "Reload ~/.termux configs"),
@@ -1164,17 +1215,27 @@ fn search(p: &Pal, d: &PageData, on: PageSink) -> gpui::Div {
 fn settings(p: &Pal, d: &PageData, mut col: gpui::Div, on: PageSink) -> gpui::Div {
     let st = &d.settings;
     let say = |b: Both| tr(b.0, b.1);
+    let update = crate::update::state();
     let mut group: Option<(Both, gpui::Div)> = None;
     let mut found = false;
     if d.field.trim().is_empty() {
         let theme = if st.dark { tr("тёмная", "dark") } else { tr("светлая", "light") };
         let line = trf!("Сеансов: {} • Шрифт: {:.0} pt • Тема: {}", "Sessions: {} • Font: {:.0} pt • Theme: {}", st.sessions, st.font_size, theme);
         col = col.child(card(p).child(label(line, 13.0, p.sub, false)));
+        if let Some(news) = &update.news {
+            let title = trf!("Вышла сборка {}", "Build {} is out", news.build);
+            col = col.child(
+                card_toned(p.accent.opacity(0.12), p.accent.opacity(0.4))
+                    .child(label(title, 16.0, p.text, true))
+                    .child(button("st-update-now", tr("Посмотреть и обновить", "See and update"), true, p, PageCmd::OpenMod(PageKind::Update), on.clone())),
+            );
+        }
     }
     for e in ENTRIES {
         let shown = match e.id {
             "st-storage" | "st-background" | "st-prefix" | "st-arch" => paths().standalone(),
             "st-gpu" => st.gpu_driver.is_some(),
+            "st-update" | "st-update-auto" => crate::update::available(),
             _ => true,
         };
         if !shown || !e.matches(&d.field) {
@@ -1222,6 +1283,7 @@ fn settings(p: &Pal, d: &PageData, mut col: gpui::Div, on: PageSink) -> gpui::Di
             "st-prefix" => nav(paths().prefix(), PageCmd::OpenMod(PageKind::Prefix)),
             "st-rakit" => page(PageKind::Rakit),
             "st-mods" => page(PageKind::Mods),
+            "st-widgets" => page(PageKind::Widgets),
             "st-adb" => page(PageKind::Adb),
             "st-arch" => page(PageKind::Arch),
             "st-glibc" => page(PageKind::Glibc),
@@ -1229,6 +1291,11 @@ fn settings(p: &Pal, d: &PageData, mut col: gpui::Div, on: PageSink) -> gpui::Di
                 let Some((enabled, status)) = &st.gpu_driver else { continue };
                 toggle_row(p, e.id, title, status, *enabled, PageCmd::Ui(UiCommand::ToggleGpuDriver), on.clone()).into_any_element()
             }
+            "st-update" => match &update.news {
+                Some(news) => nav(&trf!("Доступна сборка {}", "Build {} is available", news.build), PageCmd::OpenMod(PageKind::Update)),
+                None => nav(&trf!("Установлена сборка {}", "Build {} is installed", crate::update::installed().0), PageCmd::OpenMod(PageKind::Update)),
+            },
+            "st-update-auto" => toggle_row(p, e.id, title, sub, st.updates, PageCmd::UpdateAuto(!st.updates), on.clone()).into_any_element(),
             "st-prof" => toggle(st.profiler, UiCommand::ToggleHud),
             "st-reload" => nav(sub, PageCmd::Ui(UiCommand::ReloadConfig)),
             "st-help" => nav(sub, PageCmd::Ui(UiCommand::OpenHelp)),
@@ -1254,6 +1321,64 @@ fn close_group(p: &Pal, col: gpui::Div, group: Option<(Both, gpui::Div)>) -> gpu
     }
 }
 
+fn update_page(p: &Pal, d: &PageData, mut col: gpui::Div, on: PageSink) -> gpui::Div {
+    use crate::update::{Step, BRANCH};
+    let (state, (build, version)) = (crate::update::state(), crate::update::installed());
+    let mib = |bytes: u64| format!("{:.0}", bytes as f64 / 1048576.0);
+    let busy = matches!(state.step, Step::Checking | Step::Loading(_));
+    let mine = if build == 0 { "—".into() } else { trf!("{} (версия {version})", "{} (version {version})", build) };
+    let (line, tone) = match (&state.step, &state.news) {
+        (Step::Checking, _) => (tr("Проверяю…", "Checking…").to_string(), Tone::Sub),
+        (Step::Failed(e), _) => (e.clone(), Tone::Err),
+        (_, Some(news)) => (trf!("Доступна сборка {}", "Build {} is available", news.build), Tone::Warn),
+        (Step::Latest, None) => (tr("Новее ничего нет", "Nothing newer").to_string(), Tone::Ok),
+        _ => (tr("Ещё не проверялось", "Not checked yet").to_string(), Tone::Sub),
+    };
+    let mut status = card(p)
+        .child(status_row(p, &row(tr("Установлена сборка", "Installed build"), mine, Tone::Ok)))
+        .child(status_row(p, &row(tr("На GitHub", "On GitHub"), line, tone)))
+        .child(status_row(p, &row(tr("Ветка", "Branch"), BRANCH, Tone::Sub)));
+    if !busy {
+        status = status.child(button("up-check", tr("Проверить сейчас", "Check now"), state.news.is_none(), p, PageCmd::UpdateCheck, on.clone()));
+    }
+    col = col.child(status);
+    if let Some(news) = &state.news {
+        let mut c = card(p)
+            .child(label(trf!("Сборка {}", "Build {}", news.build), 16.0, p.text, true))
+            .child(label(news.date.clone(), 12.0, p.sub, false));
+        for line in news.text().lines().take(40) {
+            c = c.child(label(line.to_string(), 14.0, p.text, false).pt(px(4.0)));
+        }
+        let all = news.size().max(1);
+        c = match state.step {
+            Step::Loading(bytes) => c
+                .child(
+                    div().mt(px(12.0)).h(px(8.0)).w_full().rounded_full().overflow_hidden().bg(p.accent.opacity(0.18))
+                        .child(div().h_full().rounded_full().bg(p.accent).w(gpui::relative((bytes as f32 / all as f32).min(1.0)))),
+                )
+                .child(label(trf!("Скачано {} из {} МБ", "{} of {} MB downloaded", mib(bytes), mib(all)), 13.0, p.sub, false).pt(px(6.0)))
+                .child(button("up-stop", tr("Остановить", "Stop"), false, p, PageCmd::UpdateStop, on.clone())),
+            Step::Ready => c
+                .child(label(tr("Скачано и проверено. Открытые сеансы при установке закроются.", "Downloaded and verified. Open sessions will close during the installation."), 13.0, p.sub, false).pt(px(8.0)))
+                .child(button("up-install", tr("Установить", "Install"), true, p, PageCmd::UpdateInstall, on.clone())),
+            _ => c
+                .child(label(tr("Потом откроется установщик Android. Если он попросит, разрешите God Terminal устанавливать приложения.", "The Android installer opens afterwards. If it asks, allow God Terminal to install apps."), 13.0, p.sub, false).pt(px(8.0)))
+                .child(button("up-load", &trf!("Скачать, {} МБ", "Download, {} MB", mib(all)), true, p, PageCmd::UpdateLoad, on.clone())),
+        };
+        col = col.child(c);
+    }
+    let auto = d.settings.updates;
+    col.child(card(p).child(toggle_row(
+        p,
+        "up-auto",
+        tr("Проверять при запуске", "Check at launch"),
+        tr("Меньше 1 КБ. Сама сборка скачивается только по кнопке", "Under 1 KB. The build itself is downloaded only when you tap"),
+        auto,
+        PageCmd::UpdateAuto(!auto),
+        on,
+    )))
+}
+
 pub fn render_page(
     d: &PageData,
     dark: bool,
@@ -1277,6 +1402,8 @@ pub fn render_page(
         PageKind::Adb => (tr("Привилегированный шелл", "Privileged shell"), tr("Встроенный ADB вместо Shizuku · команда gsh", "Built-in ADB instead of Shizuku · gsh command")),
         PageKind::Arch => ("Arch Linux ARM", tr("Оболочка по умолчанию и пакеты", "Default shell and packages")),
         PageKind::Glibc => (tr("Совместимость Linux", "Linux compatibility"), tr("glibc Arch Linux ARM и пути FHS", "Arch Linux ARM glibc and FHS paths")),
+        PageKind::Widgets => (tr("Виджеты", "Widgets"), tr("Полоска над терминалом", "A strip above the terminal")),
+        PageKind::Update => (tr("Обновление", "Update"), tr("Сборки God Terminal с GitHub", "God Terminal builds from GitHub")),
         PageKind::Rakit => (tr("Своя страница", "Custom page"), ""),
     };
     // В настройках внизу место для кнопки поиска, иначе она накрыла бы последнюю строку.
@@ -1339,6 +1466,70 @@ pub fn render_page(
                 );
             }
         }
+        PageKind::Widgets => {
+            let on_now = crate::widgets::enabled();
+            let mut all = card(&p).child(toggle_row(
+                &p,
+                "wg-all",
+                tr("Показывать полоску", "Show the strip"),
+                tr("Касание раскрывает карточку, «Назад» закрывает", "Tap a widget to open its card, Back closes it"),
+                on_now,
+                PageCmd::ToggleMod { name: crate::widgets::MOD.into(), builtin: true, on: !on_now },
+                on.clone(),
+            ));
+            if on_now {
+                for w in crate::widgets::known() {
+                    let cmd = PageCmd::ShowWidget { name: w.name.clone(), on: !w.on };
+                    all = all.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .py(px(8.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .flex()
+                                    .flex_col()
+                                    .child(label(w.title.clone(), 15.0, p.text, true))
+                                    .child(label(w.about, 12.0, p.sub, false)),
+                            )
+                            .child(switch(SharedString::from(format!("wg-{}", w.name)), w.on, &p, cmd, on.clone())),
+                    );
+                }
+            }
+            let home = paths().home.clone();
+            let mut docs = card(&p)
+                .child(label(tr("Описание для ИИ-агентов и для вас", "Guide for AI agents and for you"), 16.0, p.text, true))
+                .child(label(tr("Кладёт в папку AGENTS.md и docs/god-terminal: команда widget, свой дизайн на HTML и CSS, Arch и ограничения Android. Ваши записи в AGENTS.md сохранятся.", "Puts AGENTS.md and docs/god-terminal into a folder: the widget command, your own HTML and CSS look, Arch and Android limits. Your own notes in AGENTS.md are kept."), 13.0, p.sub, false).pt(px(4.0)))
+                .child(button("wg-docs-home", tr("Выгрузить в домашнюю папку ~", "Export to the home folder ~"), true, &p, PageCmd::WidgetDocs(home.clone()), on.clone()));
+            if let Some(dir) = &d.folder {
+                let short = dir.strip_prefix(&home).map_or(dir.clone(), |rest| format!("~{rest}"));
+                docs = docs.child(button("wg-docs-here", &trf!("Выгрузить в {short}", "Export to {short}"), false, &p, PageCmd::WidgetDocs(dir.clone()), on.clone()));
+            }
+            if !d.output.is_empty() {
+                docs = docs.child(mono(&p, &d.output));
+            }
+            let mut own = card(&p)
+                .child(label(tr("Свой виджет", "Your own widget"), 16.0, p.text, true))
+                .child(label(tr("Любая программа может добавить свой. Например, в терминале:", "Any program can add one. For example, in the terminal:"), 13.0, p.sub, false).pt(px(4.0)))
+                .child(mono(&p, "widget set build --text \"73 %\" --progress 73"));
+            for (key, about) in [
+                ("--label, --text", tr("подпись и главный текст", "caption and main text")),
+                ("--progress, --color", tr("полоска от 0 до 100 и её цвет", "bar from 0 to 100 and its colour")),
+                ("--title, --body", tr("заголовок и текст карточки", "heading and text of the card")),
+                ("--rows, --history", tr("таблица и график", "table and chart")),
+                ("--button", tr("кнопка с командой", "button with a command")),
+                ("--tap", tr("команда по касанию значка", "command run by a tap on the item")),
+                ("widget new", tr("свой вид на HTML и CSS", "your own look in HTML and CSS")),
+                ("widget remove", tr("убрать виджет", "remove the widget")),
+            ] {
+                own = own.child(status_row(&p, &row(key, about, Tone::Sub)));
+            }
+            own = own.child(button("wg-help", tr("Открыть справку widget", "Open widget help"), false, &p, PageCmd::RunCommand("widget help".into()), on.clone()));
+            col = col.child(all).child(docs).child(own);
+        }
+        PageKind::Update => col = update_page(&p, d, col, on.clone()),
         PageKind::Adb => {
             let mut status = card(&p).child(label(tr("Статус", "Status"), 16.0, p.text, true));
             for r in &d.status {

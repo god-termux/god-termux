@@ -274,6 +274,12 @@ android! {
             fn is_ignoring_battery_optimizations(package: JString) -> bool,
         },
     }
+    TrafficStats => "android.net.TrafficStats" {
+        methods {
+            static fn get_total_rx_bytes() -> jlong,
+            static fn get_total_tx_bytes() -> jlong,
+        },
+    }
     WakeLock => "android.os.PowerManager$WakeLock" {
         methods {
             fn set_reference_counted(on: bool),
@@ -392,6 +398,21 @@ android! {
         methods {
             fn read(buffer: [jbyte]) -> jint,
             fn close(),
+        },
+    }
+    Url => "java.net.URL" {
+        constructors { fn new(text: JString) },
+        methods { fn open_connection() -> UrlConnection },
+    }
+    UrlConnection => "java.net.URLConnection" {}
+    HttpConnection => "java.net.HttpURLConnection" {
+        methods {
+            fn set_request_property(name: JString, value: JString),
+            fn set_connect_timeout(ms: jint),
+            fn set_read_timeout(ms: jint),
+            fn get_response_code() -> jint,
+            fn get_input_stream() -> InputStream,
+            fn disconnect(),
         },
     }
     ClipData => "android.content.ClipData" {

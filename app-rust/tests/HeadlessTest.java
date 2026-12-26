@@ -82,6 +82,7 @@ public final class HeadlessTest {
             IntakeTest.run(context, resolver, (name, provider) -> {
                 try { add.invoke(resolver, name, provider); } catch (ReflectiveOperationException e) { throw new AssertionError(e); }
             });
+            WebTest.run();
             System.out.println("PASS: Android input");
             System.exit(0);
         } catch (Throwable error) {

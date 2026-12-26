@@ -7,7 +7,8 @@ import sys
 from bootstrap.source import PACKAGE
 
 
-PERMISSIONS = ("READ_EXTERNAL_STORAGE", "WRITE_EXTERNAL_STORAGE", "REQUEST_IGNORE_BATTERY_OPTIMIZATIONS")
+PERMISSIONS = ("READ_EXTERNAL_STORAGE", "WRITE_EXTERNAL_STORAGE", "REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
+               "REQUEST_INSTALL_PACKAGES")
 # Termux's own scripts address the receiver by this class name and action.
 COMPONENTS = """
         <activity

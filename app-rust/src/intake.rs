@@ -268,6 +268,19 @@ fn decode(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Открывает установщик Android для скачанного APK.
+pub fn install(apk: &Path) {
+    let data = apk.to_string_lossy().into_owned();
+    let result = jni_bridge::with_activity("установка", |env, act| {
+        let address = JString::new(env, &data)?;
+        let link = Uri::parse(env, address)?;
+        Ok(open(env, &act.as_context(), &link, &data, Some("application/vnd.android.package-archive".into()), false, false))
+    });
+    if let Some(Err(e)) = result {
+        jni_bridge::toast(&e);
+    }
+}
+
 fn open(
     env: &mut Env,
     context: &Context,

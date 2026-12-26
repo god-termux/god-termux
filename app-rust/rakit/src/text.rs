@@ -125,8 +125,8 @@ impl Shaper {
         let mut current = None;
         for (i, c) in text.char_indices() {
             let font = if c <= ' ' {
-                // Пробел остаётся в шрифте текста вокруг.
-                current.unwrap_or(main)
+                // Пробел остаётся в шрифте текста вокруг. В наборах знаков его бывает нет.
+                current.filter(|f| *f == main || self.engine.has_glyph(*f, ' ')).unwrap_or(main)
             } else if fonts.len() == 1 {
                 main
             } else {

@@ -16,6 +16,8 @@ pub(crate) struct Ui {
     pub language: crate::i18n::Lang,
     /// Разрешение работать в фоне уже спрашивали.
     pub asked_background: bool,
+    /// При запуске смотреть на GitHub, вышла ли новая сборка.
+    pub updates: bool,
 }
 
 impl Default for Ui {
@@ -30,6 +32,7 @@ impl Default for Ui {
             gpu_driver: None,
             language: Default::default(),
             asked_background: false,
+            updates: true,
         }
     }
 }

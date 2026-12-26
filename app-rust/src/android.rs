@@ -100,9 +100,27 @@ pub(crate) fn vibrate(ms: i64) {
     });
 }
 
+/// Сколько байт телефон принял и отдал с включения.
+pub fn traffic() -> Option<[u64; 2]> {
+    let all = java::with_env("счётчик сети", |env| {
+        Ok([java::TrafficStats::get_total_rx_bytes(env)?, java::TrafficStats::get_total_tx_bytes(env)?])
+    })?;
+    // -1: телефон не считает.
+    Some([u64::try_from(all[0]).ok()?, u64::try_from(all[1]).ok()?])
+}
+
 fn package<'a>(env: &mut Env<'a>, act: &Activity, name: &str) -> Result<PackageInfo<'a>> {
     let name = JString::new(env, name)?;
     act.as_context().get_package_manager(env)?.get_package_info(env, name, 0)
+}
+
+/// Номер и имя установленной сборки.
+pub fn version() -> Option<(u64, String)> {
+    with_activity("номер сборки", |env, act| {
+        let info = package(env, act, crate::paths::paths().package.as_str())?;
+        let name = info.version_name(env)?;
+        Ok((info.get_long_version_code(env)? as u64, text(env, name)?.unwrap_or_default()))
+    })
 }
 
 fn pid_of(package: &str) -> Option<String> {
