@@ -1,13 +1,13 @@
 {
-  "build": 53,
+  "build": 54,
   "date": "2026-12-27",
-  "ru": "• Видеокарты Snapdragon (Adreno): garch gpu on включает Vulkan и OpenGL для программ Arch. На настоящих Adreno ещё не проверено\n• Команда gpubench: проверяет, верно ли рисует видеокарта, и меряет её скорость\n• Неподходящий драйвер больше не включается, рисовать продолжает процессор",
-  "en": "• Snapdragon GPUs (Adreno): garch gpu on turns on Vulkan and OpenGL for Arch programs. Not yet tested on real Adreno hardware\n• The gpubench command checks that the GPU draws correctly and measures its speed\n• A driver that does not suit the GPU is no longer turned on, the CPU keeps drawing",
+  "ru": "• Chromium в Arch работает на видеокарте сразу после установки, без флагов вручную: на Mali-G57 анимация 49 кадров в секунду вместо 9\n• Вместе с chromium ставится libatomic, без которой он не запускался\n• Окно с предложением обновиться при запуске приложения. Раньше проверка срабатывала только при повторном открытии окна\n• Приветствие и сообщения Arch на английском, если в приложении выбран английский",
+  "en": "• Chromium in Arch uses the GPU right after installation, no flags needed: 49 fps instead of 9 in an animation on Mali-G57\n• chromium now brings libatomic along, it did not start without it\n• The app offers a new build in a dialog at launch. The check used to run only when the window was opened again\n• The Arch greeting and messages are in English when the app is in English",
   "apk": {
     "aarch64": {
-      "url": "https://github.com/god-termux/god-termux/releases/download/arch-linux-arm-53/God-Terminal-53-aarch64.apk",
+      "url": "https://github.com/god-termux/god-termux/releases/download/arch-linux-arm-54/God-Terminal-54-aarch64.apk",
       "size": 60707985,
-      "sha256": "820f96cebcebfb9af56dac2d2d7ca671efad17942eb3d6818ea323c7db4c4c1c"
+      "sha256": "44a0a44fd59b27e4bbb3a3450389c0f0ab3512b0b53fd5e1e44104452f14db57"
     }
   }
 }
