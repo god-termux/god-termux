@@ -1,5 +1,5 @@
 //! Документ `rakit` в окне GPUI: кадры, плитки видеокарты и касания.
-//! Им пользуются «Своя страница» и полоска виджетов.
+//! Им пользуются «Своя страница», полоска виджетов и страница обновления.
 use gpui::*;
 use rakit::{
     input::Button,
@@ -30,6 +30,7 @@ const CALM: Duration = Duration::from_millis(12);
 pub enum Slot {
     Page,
     Widgets,
+    News,
 }
 
 pub struct View {
@@ -56,6 +57,7 @@ pub fn with<T>(slot: Slot, f: impl FnOnce(&mut View) -> T) -> Option<T> {
     match slot {
         Slot::Page => crate::rakit_page::with(|s| f(s)),
         Slot::Widgets => crate::widget_view::with(|s| f(&mut s.view)),
+        Slot::News => crate::news_view::with(|s| f(&mut s.view)),
     }
 }
 

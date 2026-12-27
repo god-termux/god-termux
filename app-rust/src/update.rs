@@ -19,12 +19,17 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Mutex, MutexGuard, OnceLock,
+        Arc, Mutex, MutexGuard, OnceLock,
     },
 };
 
 pub const BRANCH: &str = "arch-linux-arm";
 const LIST: &str = "https://raw.githubusercontent.com/god-termux/god-termux/arch-linux-arm/app-rust/update.json";
+/// Что вошло в каждую сборку и кто это сделал. Качается один раз на сборку.
+const LOG: &str = "https://raw.githubusercontent.com/god-termux/god-termux/arch-linux-arm/app-rust/changelog.json";
+const LOG_LIMIT: u64 = 1024 * 1024;
+const GITHUB: &str = "https://github.com/";
+const COMMITS: &str = "https://github.com/god-termux/god-termux/commit/";
 /// Отсюда и только отсюда берётся APK.
 const FILES: &str = "https://github.com/god-termux/god-termux/releases/download/";
 const LIST_LIMIT: u64 = 64 * 1024;
@@ -49,6 +54,141 @@ struct Apk {
     url: String,
     size: u64,
     sha256: String,
+}
+
+/// Сборка в списке изменений, его пишет `changelog.py`.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct Release {
+    pub build: u64,
+    #[serde(default)]
+    pub date: String,
+    #[serde(default)]
+    ru: String,
+    #[serde(default)]
+    en: String,
+    #[serde(default)]
+    pub commits: Vec<Commit>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct Commit {
+    pub id: String,
+    #[serde(default)]
+    pub date: String,
+    pub title: String,
+    /// Автор, за ним соавторы.
+    #[serde(default)]
+    pub by: Vec<String>,
+}
+
+/// Автор на GitHub.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct Person {
+    pub login: String,
+    /// Аватарка: PNG в base64.
+    #[serde(default)]
+    face: String,
+}
+
+/// Весь `changelog.json`.
+#[derive(Debug, Default, PartialEq, Deserialize)]
+pub struct Log {
+    pub builds: Vec<Release>,
+    /// По имени из коммита.
+    #[serde(default)]
+    pub people: std::collections::BTreeMap<String, Person>,
+}
+
+impl Log {
+    /// Картинка для страницы, по логину.
+    pub fn face(&self, login: &str) -> Option<Vec<u8>> {
+        let person = self.people.values().find(|p| p.login == login)?;
+        crate::session::decode_base64(person.face.as_bytes()).filter(|raw| raw.starts_with(b"\x89PNG"))
+    }
+}
+
+/// О чём строка описания.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kind {
+    New,
+    Fix,
+    Other,
+}
+
+impl Release {
+    pub fn notes(&self, english: bool) -> Vec<(Kind, &str)> {
+        let text = if english { &self.en } else { &self.ru };
+        let lines = text.lines().map(str::trim).filter(|l| !l.is_empty()).take(40);
+        lines
+            .map(|line| match line.chars().next() {
+                Some('+') => (Kind::New, line[1..].trim()),
+                Some('!') => (Kind::Fix, line[1..].trim()),
+                _ => (Kind::Other, line.trim_start_matches('•').trim()),
+            })
+            .collect()
+    }
+}
+
+/// Адрес коммита на GitHub.
+pub fn commit_url(id: &str) -> Option<String> {
+    ((7..=40).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_hexdigit())).then(|| format!("{COMMITS}{id}"))
+}
+
+/// Страница автора на GitHub.
+pub fn person_url(login: &str) -> Option<String> {
+    ((1..=39).contains(&login.len()) && login.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')).then(|| format!("{GITHUB}{login}"))
+}
+
+static HISTORY: Mutex<Option<Arc<Log>>> = Mutex::new(None);
+
+fn read_log(raw: &[u8]) -> Log {
+    serde_json::from_slice(raw).unwrap_or_default()
+}
+
+/// Сборки от новых к старым: вшитый список и скачанный поверх него.
+fn join(own: Log, fresh: Log) -> Log {
+    let Log { builds: mut all, mut people } = fresh;
+    for release in own.builds {
+        if all.iter().all(|r| r.build != release.build) {
+            all.push(release);
+        }
+    }
+    all.sort_by_key(|r| std::cmp::Reverse(r.build));
+    all.truncate(40);
+    for (name, person) in own.people {
+        people.entry(name).or_insert(person);
+    }
+    Log { builds: all, people }
+}
+
+fn log_file() -> PathBuf {
+    folder().join("changelog.json")
+}
+
+pub fn history() -> Arc<Log> {
+    let mut own = HISTORY.lock().unwrap_or_else(|e| e.into_inner());
+    own.get_or_insert_with(|| {
+        let saved = if cfg!(test) { vec![] } else { fs::read(log_file()).unwrap_or_default() };
+        Arc::new(join(read_log(include_bytes!("../changelog.json")), read_log(&saved)))
+    })
+    .clone()
+}
+
+/// Узнаёт подробности о сборке. Без них обновление работает по-прежнему.
+fn learn(build: u64) {
+    if history().builds.iter().any(|r| r.build == build) {
+        return;
+    }
+    let Ok(raw) = download_text(LOG, LOG_LIMIT) else { return };
+    let fresh = read_log(&raw);
+    if fresh.builds.is_empty() {
+        return;
+    }
+    let all = join(read_log(include_bytes!("../changelog.json")), fresh);
+    *HISTORY.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(all));
+    if fs::create_dir_all(folder()).and_then(|()| fs::write(log_file(), raw)).is_err() {
+        log::warn!("список изменений не сохранён");
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -106,8 +246,10 @@ impl News {
         self.mine().map_or(0, |a| a.size)
     }
 
-    pub fn text(&self) -> &str {
-        if english() { &self.en } else { &self.ru }
+    /// Подробности о сборке, а без них — то, что пришло с самим обновлением.
+    pub fn release(&self) -> Release {
+        let known = history().builds.iter().find(|r| r.build == self.build).cloned();
+        known.unwrap_or_else(|| Release { build: self.build, date: self.date.clone(), ru: self.ru.clone(), en: self.en.clone(), commits: vec![] })
     }
 }
 
@@ -124,7 +266,7 @@ fn parse(raw: &[u8]) -> Result<News, String> {
     if news.apk.values().all(fits) { Ok(news) } else { Err(bad()) }
 }
 
-fn folder() -> PathBuf {
+pub fn folder() -> PathBuf {
     Path::new(&paths().home).join(".cache/god-terminal")
 }
 
@@ -166,6 +308,7 @@ pub fn check(core: &Shared, by_hand: bool) {
         clean(&folder(), mine);
         let step = match latest() {
             Ok(news) if mine > 0 && news.build > mine && news.mine().is_some() => {
+                learn(news.build);
                 let ready = news.mine().is_some_and(|a| whole(&file(news.build), a));
                 // Окно открывают заново часто, об одной сборке хватит одного вопроса.
                 let told = state().news.is_some_and(|old| old.build == news.build);
@@ -177,7 +320,11 @@ pub fn check(core: &Shared, by_hand: bool) {
                 own().get_or_insert_default().news = Some(news);
                 if ready { Step::Ready } else { Step::Found }
             }
-            Ok(_) => {
+            Ok(news) => {
+                // Во вшитом списке нет самой этой сборки: его пишут уже после неё.
+                if news.build == mine {
+                    learn(mine);
+                }
                 own().get_or_insert_default().news = None;
                 Step::Latest
             }
@@ -190,14 +337,18 @@ pub fn check(core: &Shared, by_hand: bool) {
 }
 
 fn latest() -> Result<News, String> {
+    parse(&download_text(LIST, LIST_LIMIT)?)
+}
+
+pub fn download_text(url: &str, limit: u64) -> Result<Vec<u8>, String> {
     let mut raw = Vec::new();
-    fetch(LIST, 0, None, &mut |part| {
+    fetch(url, 0, None, &mut |part| {
         if let Part::Bytes(bytes) = part {
             raw.extend_from_slice(bytes);
         }
-        if raw.len() as u64 > LIST_LIMIT { Err(io::ErrorKind::FileTooLarge.into()) } else { Ok(()) }
+        if raw.len() as u64 > limit { Err(io::ErrorKind::FileTooLarge.into()) } else { Ok(()) }
     })?;
-    parse(&raw)
+    Ok(raw)
 }
 
 /// Убирает APK, которые уже установлены.
@@ -317,11 +468,24 @@ fn whole(path: &Path, apk: &Apk) -> bool {
     sum().is_ok_and(|s| s.eq_ignore_ascii_case(&apk.sha256))
 }
 
+/// Сборка с подробностями, как после `learn`.
+#[cfg(test)]
+pub fn pretend_log() {
+    let raw = r#"{"builds": [{"build": 56, "date": "2026-12-27",
+        "ru": "+ Программы Arch находят сайты на любом телефоне\n+ Статические программы запускают программы Arch\n! Python: multiprocessing и подпроцессы на старых Android\n• Шим работает раньше библиотек программы",
+        "en": "+ Arch programs find sites on any phone\n+ Static programs start Arch programs\n! Python: multiprocessing and subprocesses on older Android\n• The shim is ready before the libraries of a program",
+        "commits": [{"id": "0a1b2c3d", "date": "2026-12-27", "title": "Шим: DNS, общая память и запуск из статических программ", "by": ["CrafterMinecrafter", "Claude Opus 5.6"]},
+                    {"id": "4e5f6a7b", "date": "2026-12-27", "title": "Страница обновления на HTML", "by": ["CrafterMinecrafter", "Claude Opus 5.6"]}]}]}"#;
+    let all = join(read_log(include_bytes!("../changelog.json")), read_log(raw.as_bytes()));
+    assert_eq!(all.builds[0].build, 56);
+    *HISTORY.lock().unwrap() = Some(Arc::new(all));
+}
+
 #[cfg(test)]
 pub fn sample() -> News {
     let apk = Apk { url: format!("{FILES}x/y.apk"), size: 64 << 20, sha256: "0".repeat(64) };
     News {
-        build: 52,
+        build: 56,
         date: "2026-12-27".into(),
         ru: "• nvim и другие программы работают на старых Android\n• Виджеты над терминалом".into(),
         en: "• nvim and other programs work on older Android\n• Widgets above the terminal".into(),
@@ -370,6 +534,30 @@ mod tests {
         let raw = fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/update.json")).unwrap();
         let news = parse(&raw).unwrap();
         assert!(LIST.contains(BRANCH) && !news.ru.is_empty() && !news.en.is_empty());
+    }
+
+    #[test]
+    fn our_own_changelog_is_valid() {
+        let log = read_log(include_bytes!("../changelog.json"));
+        for person in log.people.values() {
+            assert!(person_url(&person.login).is_some() && log.face(&person.login).is_some(), "{}", person.login);
+        }
+        assert!(log.people.len() > 1 && log.face("никто").is_none() && person_url("a/../b").is_none() && person_url("").is_none());
+        let own = log.builds;
+        assert!(!own.is_empty() && own.windows(2).all(|w| w[0].build > w[1].build));
+        for r in &own {
+            assert!(!r.notes(false).is_empty() && r.notes(true).len() == r.notes(false).len() && !r.commits.is_empty(), "{}", r.build);
+            assert!(r.en.lines().all(|l| l.len() <= 500), "переводчик не возьмёт строку: {}", r.build);
+            assert!(r.commits.iter().all(|c| commit_url(&c.id).is_some() && !c.by.is_empty() && c.by.iter().all(|n| !n.contains('@'))));
+        }
+        assert!(commit_url("../../evil").is_none() && commit_url("").is_none());
+        // Скачанное важнее вшитого, порядок от новых к старым.
+        let one = |build, ru: &str| Release { build, ru: ru.into(), ..Default::default() };
+        let log = |builds| Log { builds, ..Default::default() };
+        let all = join(log(vec![one(2, "а"), one(1, "б")]), log(vec![one(3, "+ в"), one(2, "! г")])).builds;
+        assert_eq!(all.iter().map(|r| r.build).collect::<Vec<_>>(), [3, 2, 1]);
+        assert_eq!((all[0].notes(false), all[1].notes(false)), (vec![(Kind::New, "в")], vec![(Kind::Fix, "г")]));
+        assert!(read_log(b"<html>").builds.is_empty());
     }
 
     #[test]

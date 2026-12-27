@@ -1189,7 +1189,7 @@ fn clean_url_token(raw: &str) -> Option<String> {
     }
 }
 
-fn decode_base64(input: &[u8]) -> Option<Vec<u8>> {
+pub fn decode_base64(input: &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(input.len() * 3 / 4);
     let mut acc = 0u32;
     let mut bits = 0u8;

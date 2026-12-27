@@ -1925,28 +1925,16 @@ fn render_confirm_close_modal(session_id: u64, props: &ChromeProps, theme: &Them
     modal_shell("modal-confirm-close", format!("{}  {}", entry.index + 1, entry.name), 320.0, theme, on_cmd.clone(), body, buttons)
 }
 
+/// Та же страница обновления, но листом снизу.
 fn render_update_modal(news: &crate::update::News, theme: &ThemePalette, on_cmd: CommandSink) -> AnyElement {
-    let lines = news.text().lines().take(40).map(|line| div().text_size(px(14.0)).text_color(theme.text).child(line.to_string()));
-    let about = trf!(
-        "Установлена сборка {}. Загрузка {} МБ, потом откроется установщик Android.",
-        "Build {} is installed. The download is {} MB, then the Android installer opens.",
-        crate::update::installed().0,
-        news.size() >> 20
-    );
-    let body = div()
-        .flex()
-        .flex_col()
-        .gap(px(6.0))
-        .children(lines)
-        .child(div().pt(px(6.0)).text_size(px(12.0)).text_color(theme.text2).child(about));
-    let button = |id, label, bg, fg, cmd| modal_button(id, label, bg, fg, cmd, on_cmd.clone());
-    let buttons = vec![
-        button("update-skip", tr("Пропустить", "Skip"), theme.surface2, theme.text2, UiCommand::SkipUpdate(news.build)),
-        button("update-later", tr("Позже", "Later"), theme.surface2, theme.text, UiCommand::CancelModal),
-        button("update-now", tr("Обновить", "Update"), theme.accent, theme.on_accent, UiCommand::Update),
-    ];
-    let title = trf!("Вышла сборка {}", "Build {} is out", news.build);
-    modal_shell("modal-update", title, 340.0, theme, on_cmd.clone(), body, buttons)
+    use crate::news_view::Act;
+    let build = news.build;
+    let act = Rc::new(move |act: Act, window: &mut Window, cx: &mut App| match act {
+        Act::Update | Act::Load => on_cmd(UiCommand::Update, window, cx),
+        Act::Skip => on_cmd(UiCommand::SkipUpdate(build), window, cx),
+        _ => on_cmd(UiCommand::CancelModal, window, cx),
+    });
+    crate::news_view::render(Some(news), theme.is_dark, true, act)
 }
 
 fn render_url_list_modal(urls: &[String], theme: &ThemePalette, on_cmd: CommandSink) -> AnyElement {

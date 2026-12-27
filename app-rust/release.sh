@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # release.sh APK RU.txt EN.txt: выпускает сборку для «Настройки → Обновление приложения».
-# Кладёт APK в релизы GitHub, потом записывает в ветку update.json. С --dry-run только проверяет и показывает его.
+# Кладёт APK в релизы GitHub, потом записывает в ветку update.json и changelog.json. С --dry-run только проверяет и показывает.
+# Строки описаний начинаются с «+» (новое), «!» (исправлено) или «•», см. changelog.py.
 set -euo pipefail
 cd "$(dirname "$0")"
 die() { echo "$1" >&2; exit 1; }
@@ -32,7 +33,7 @@ esac
 tag=$branch-$build name=God-Terminal-$build-$arch.apk
 sum=$(sha256sum "$apk" | cut -c1-64)
 new=$(python3 - update.json "$build" "$arch" "https://github.com/$repo/releases/download/$tag/$name" "$(stat -c %s "$apk")" "$sum" "$ru" "$en" <<'PY'
-import datetime, json, sys
+import datetime, json, re, sys
 path, build, arch, url, size, sum_, ru, en = sys.argv[1:]
 old = json.load(open(path))
 # Другие процессоры той же сборки остаются.
@@ -40,11 +41,14 @@ apk = old["apk"] if old["build"] == int(build) else {}
 apk[arch] = {"url": url, "size": int(size), "sha256": sum_}
 if old["build"] > int(build):
     sys.exit(f"В ветке уже сборка {old['build']}")
-text = lambda p: open(p).read().strip()
+# Сборки до 56 показывают текст как есть, метки понимает только changelog.json.
+text = lambda p: re.sub(r"^[+!]\s*", "• ", open(p).read().strip(), flags=re.M)
 print(json.dumps({"build": int(build), "date": datetime.date.today().isoformat(), "ru": text(ru), "en": text(en), "apk": apk}, ensure_ascii=False, indent=2))
 PY
 )
-if (( dry )); then printf '%s\n' "$new"; exit 0; fi
+today=$(date +%F)
+notes=$(./changelog.py --notes "$build" "$today" "$ru" "$en")
+if (( dry )); then printf '%s\n\n%s\n' "$new" "$notes"; exit 0; fi
 
 # В релиз идёт то, из чего собран APK, поэтому исходники уже должны быть на GitHub.
 git diff --quiet HEAD -- .. || die "Есть незакоммиченные изменения"
@@ -54,11 +58,12 @@ git fetch -q origin "$branch"
 upload=$(mktemp -d "${TMPDIR:-/tmp}/god-release.XXXXXX")
 trap 'rm -rf "$upload"' EXIT
 cp "$apk" "$upload/$name"
-printf '%s\n\n%s\n' "$(<"$ru")" "$(<"$en")" >"$upload/notes.md"
+printf '%s\n' "$notes" >"$upload/notes.md"
 gh release create "$tag" "$upload/$name" -R "$repo" --target "$branch" --title "God Terminal $build" --notes-file "$upload/notes.md"
 
 # Приложения увидят сборку только после этого, когда файл уже можно скачать.
 printf '%s\n' "$new" >update.json
-git commit -q -m "Обновление: сборка $build" -- update.json
+./changelog.py "$build" "$today" "$ru" "$en"
+git commit -q -m "Обновление: сборка $build" -- update.json changelog.json
 git push -q origin "$branch"
 echo "Сборка $build выпущена: https://github.com/$repo/releases/tag/$tag"

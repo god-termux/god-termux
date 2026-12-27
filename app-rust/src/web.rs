@@ -41,7 +41,7 @@ pub fn fetch(url: &str, from: u64, stop: Option<&AtomicBool>, sink: Sink) -> Res
             200 => 0,
             206 => from,
             _ => {
-                failed = Some(trf!("GitHub ответил кодом {code}", "GitHub replied with code {code}"));
+                failed = Some(trf!("Сервер ответил кодом {code}", "The server replied with code {code}"));
                 http.disconnect(env)?;
                 return Ok(());
             }
@@ -69,6 +69,6 @@ pub fn fetch(url: &str, from: u64, stop: Option<&AtomicBool>, sink: Sink) -> Res
     match (failed, done) {
         (Some(e), _) => Err(e),
         (None, Some(())) => Ok(()),
-        (None, None) => Err(tr("Нет связи с GitHub. Проверьте интернет", "No connection to GitHub. Check the internet").into()),
+        (None, None) => Err(tr("Нет связи с сервером. Проверьте интернет", "No connection to the server. Check the internet").into()),
     }
 }

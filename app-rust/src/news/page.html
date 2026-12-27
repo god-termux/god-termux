@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body data-model="up" data-class-dark="dark" data-class-sheet="sheet" data-on-back="back()">
+  <div class="shade" id="shade" data-if="sheet" data-on-click="back()"></div>
+  <div class="page">
+    <div class="top" data-if="!sheet"><div class="link" id="back" data-on-click="back()">{{t.back}}</div></div>
+
+    <div class="hero" data-class-calm="!has_news">
+      <div class="glow one"></div><div class="glow two"></div>
+      <div class="kicker">{{kicker}}</div>
+      <div class="big">{{title}}</div>
+      <div class="pills">
+        <span class="pill" data-if="has_news && mine">{{mine}} → {{build}}</span>
+        <span class="pill" data-if="has_news && date">{{date}}</span>
+        <span class="pill" data-if="has_news">{{size}}</span>
+        <span class="pill" data-if="!has_news && version">{{version}}</span>
+      </div>
+      <div class="error" data-if="error">{{error}}</div>
+      <div data-if="loading"><div class="track"><div class="done" style="width: {{percent}}%"></div></div><div class="small">{{progress}}</div></div>
+      <div class="acts" data-if="!sheet">
+        <button id="load" data-if="can_load" data-on-click="load()">{{t.load}}</button>
+        <button id="install" data-if="ready" data-on-click="install()">{{t.install}}</button>
+        <button id="stop" class="ghost" data-if="loading" data-on-click="stop()">{{t.stop}}</button>
+        <button id="check" class="ghost" data-if="can_check" data-on-click="check()">{{t.check}}</button>
+      </div>
+    </div>
+
+    <div class="card" data-if="has_notes">
+      <div class="headline"><h2>{{t.notes}}</h2><div class="turn" id="translate" data-on-click="translate()">{{t.translate}}</div></div>
+      <div data-if="picking">
+        <div class="langs"><span class="lang" data-for="l in langs" data-class-on="l.on" data-on-click="speak(l.code)">{{l.name}}</span></div>
+        <div class="small about">{{t.translate_hint}}</div>
+      </div>
+      <div class="small about" data-if="translating">{{t.translating}}</div>
+      <div class="trouble" data-if="trouble">{{trouble}}</div>
+      <div class="note" data-for="n in notes"><span class="tag {{n.kind}}">{{n.tag}}</span><span class="words">{{n.text}}</span></div>
+    </div>
+
+    <div class="card" data-if="has_people">
+      <h2>{{t.people}}</h2>
+      <div class="people"><div class="person" data-for="p in people" data-on-click="person(p.login)"><img class="face" data-if="p.photo" src="{{p.photo}}"><div class="face" data-if="!p.photo" style="background-color: {{p.color}}">{{p.letters}}</div><div class="who"><div class="name">{{p.name}}</div><div class="small">{{p.count}}</div></div></div></div>
+      <div class="commit" data-for="c in commits" data-on-click="commit(c.id)"><div class="dot"></div><div class="who"><div class="words">{{c.title}}</div><div class="small"><span class="id">{{c.id}}</span> {{c.meta}}</div></div></div>
+    </div>
+
+    <div class="card" data-if="has_history">
+      <h2>{{t.history}}</h2>
+      <div class="old" data-for="b in history">
+        <div class="oldhead" data-on-click="toggle(b.build)"><span class="number">{{b.build}}</span><div class="who"><div class="name">{{b.name}}</div><div class="small">{{b.meta}}</div></div><span class="arrow" data-class-open="b.open">›</span></div>
+        <div class="oldbody" data-if="b.open">
+          <div class="note" data-for="n in open_notes"><span class="tag {{n.kind}}">{{n.tag}}</span><span class="words">{{n.text}}</span></div>
+          <div class="commit" data-for="c in open_commits" data-on-click="commit(c.id)"><div class="dot"></div><div class="who"><div class="words">{{c.title}}</div><div class="small"><span class="id">{{c.id}}</span> {{c.meta}}</div></div></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card row" id="auto" data-if="!sheet" data-on-click="auto()">
+      <div class="who"><div class="name">{{t.auto}}</div><div class="small">{{t.auto_hint}}</div></div>
+      <div class="switch" data-class-on="auto"><div class="knob"></div></div>
+    </div>
+    <div class="foot" data-if="!sheet">{{t.foot}}</div>
+  </div>
+  <div class="bottom" data-if="sheet"><button id="skip" class="quiet" data-on-click="skip()">{{t.skip}}</button><button id="later" class="quiet" data-on-click="back()">{{t.later}}</button><button id="update" data-on-click="update()">{{t.update}}</button></div>
+</body>
+</html>

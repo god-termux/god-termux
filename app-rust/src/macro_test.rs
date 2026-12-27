@@ -293,34 +293,134 @@ fn a_macro_is_built_from_blocks_by_touch() {
     });
 }
 
+/// Нажимает элемент страницы обновления.
+fn tap_news(s: &mut Screen, selector: &str) {
+    let (x, y) = news_view::probe(|ui, d, at| {
+        let r = ui.bounds(ui.query(d, selector).unwrap_or_else(|| panic!("нет {selector}"))).unwrap();
+        (at.x.as_f32() + r.x + r.w / 2., at.y.as_f32() + r.y + r.h / 2.)
+    })
+    .expect("страница открыта");
+    assert!((0. ..360.).contains(&x) && (0. ..760.).contains(&y), "{selector} за экраном: {x} {y}");
+    s.touch(Started, x, y);
+    s.touch(Ended, x, y);
+    for (act, on) in news_view::ASKED.with(|a| std::mem::take(&mut *a.borrow_mut())) {
+        on(act, s.w, s.cx);
+    }
+    s.draw();
+}
+fn news_has(selector: &str) -> bool {
+    news_view::probe(|ui, d, _| ui.query(d, selector).and_then(|e| ui.bounds(e)).is_some_and(|r| r.h > 0.)).unwrap_or(false)
+}
+
+/// Список изменений и состояние обновления общие на все тесты.
+static NEWS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn update_page_shows_every_step() {
-    use crate::update::{pretend, Step};
+    use crate::update::{pretend, pretend_log, Step};
+    let _one = NEWS.lock().unwrap_or_else(|e| e.into_inner());
+    pretend_log();
     screen(|s| {
         pretend(Step::Found, true);
         pages::open(&s.core, pages::PageKind::Settings);
         s.draw();
         s.shot("u0-settings");
+        assert!(!news_has(".hero"), "документ живёт только на своей странице");
         pages::open(&s.core, pages::PageKind::Update);
-        for (name, step, news) in [
-            ("u1-latest", Step::Latest, false),
-            ("u2-found", Step::Found, true),
-            ("u3-loading", Step::Loading(25 << 20), true),
-            ("u4-ready", Step::Ready, true),
-            ("u5-failed", Step::Failed("Нет связи с GitHub. Проверьте интернет".into()), false),
+        for (name, step, news, button) in [
+            ("u1-latest", Step::Latest, false, "#check"),
+            ("u2-found", Step::Found, true, "#load"),
+            ("u3-loading", Step::Loading(25 << 20), true, "#stop"),
+            ("u4-ready", Step::Ready, true, "#install"),
+            ("u5-failed", Step::Failed("Нет связи с GitHub. Проверьте интернет".into()), false, "#check"),
         ] {
             pretend(step, news);
             s.draw();
+            s.draw();
             s.shot(name);
+            let shown: Vec<_> = ["#check", "#load", "#stop", "#install"].into_iter().filter(|b| news_has(b)).collect();
+            assert_eq!(shown, [button], "{name}");
         }
+        pretend(Step::Found, true);
+        s.draw();
+        assert!(news_has("img.face"), "аватарки вшиты");
+        assert!(news_has(".person") && news_has(".commit") && !news_has(".oldbody"));
+        // Перевод меняет описания и коммиты, а подписи страницы остаются.
+        let text = |sel: &str| news_view::probe(|ui, d, _| ui.text(ui.query(d, sel).unwrap())).flatten().unwrap();
+        let speak = |s: &mut Screen, lang: usize| {
+            tap_news(s, "#translate");
+            assert!(news_has(".langs"));
+            s.shot("u2-langs");
+            tap_news(s, &format!(".lang:nth-child({lang})"));
+            for _ in 0..12 {
+                s.draw();
+            }
+            assert!(!news_has(".langs"));
+        };
+        let before = (text(".note"), text(".commit"), text("#load"));
+        speak(s, 2);
+        assert!(text(".note").contains("Arch programs find sites") && text(".commit").contains("[en] Шим: DNS") && text("#load") == before.2);
+        tap_news(s, "#translate");
+        s.draw();
+        assert_eq!((text(".note"), text(".commit")), (before.0.clone(), before.1.clone()));
+        speak(s, 12);
+        s.shot("u2-chinese");
+        assert!(text(".note").contains("终端上方的小部件 Arch programs"));
+        tap_news(s, "#translate");
+        // Лимит исчерпан: страница говорит об этом и остаётся читаемой.
+        speak(s, 9);
+        s.shot("u2-limit");
+        assert!(news_has(".trouble") && text(".note") == before.0);
+        tap_news(s, "#translate");
+        s.draw();
+        assert!(!news_has(".trouble") && text(".note") == before.0);
+        // Прошлая сборка раскрывается, страница листается.
+        let end = |s: &mut Screen| {
+            let e = gpui::ScrollEvent { position: point(px(180.), px(500.)), delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-9000.))), ..Default::default() };
+            s.w.dispatch_event(PlatformInput::Scroll(e), s.cx);
+            for _ in 0..40 {
+                std::thread::sleep(Duration::from_millis(16));
+                s.draw();
+            }
+        };
+        end(s);
+        s.shot("u2-end");
+        tap_news(s, ".oldhead");
+        assert!(news_has(".oldbody"));
+        for _ in 0..15 {
+            std::thread::sleep(Duration::from_millis(16));
+            s.draw();
+        }
+        s.shot("u2-open");
+        end(s);
+        let before = lock(&s.core).ui.updates;
+        tap_news(s, "#auto");
+        assert!(lock(&s.core).ui.updates != before);
+        s.root(|root, _| root.dark = false);
+        news_view::probe(|ui, d, _| ui.set_scroll(ui.query(d, ".page").unwrap(), 0., 0.));
+        s.draw();
+        s.draw();
+        s.shot("u2-light");
+        tap_news(s, "#translate");
+        s.shot("u8-light-langs");
+        tap_news(s, "#translate");
+        end(s);
+        s.shot("u8-light-end");
+        news_view::probe(|ui, d, _| ui.set_scroll(ui.query(d, ".page").unwrap(), 0., 0.));
+        s.draw();
+        s.draw();
+        tap_news(s, "#back");
+        assert!(lock(&s.core).pages.kind != Some(pages::PageKind::Update));
         pretend(Step::Idle, false);
     });
 }
 
 #[test]
 fn a_new_build_is_offered_once() {
+    let _one = NEWS.lock().unwrap_or_else(|e| e.into_inner());
+    crate::update::pretend_log();
     let offer = |s: &Screen| lock(&s.core).offer = Some(crate::update::sample());
-    let open = |s: &Screen| PLACES.with(|p| p.borrow().contains_key("update-now"));
+    let open = |_: &Screen| news_has("#update");
     screen(move |s| {
         // Страницу не перекрывает, ждёт терминала.
         offer(s);
@@ -331,21 +431,25 @@ fn a_new_build_is_offered_once() {
         s.draw();
         s.draw();
         s.shot("u6-offer");
-        assert!(open(s));
-        s.tap("update-later");
+        assert!(open(s) && !news_has("#back"));
+        tap_news(s, "#later");
         s.draw();
         assert!(!open(s) && lock(&s.core).ui.skipped_build == 0);
         offer(s);
         s.draw();
         s.draw();
-        s.tap("update-skip");
+        tap_news(s, "#skip");
         s.draw();
-        assert!(!open(s) && lock(&s.core).ui.skipped_build == 52);
+        assert!(!open(s) && lock(&s.core).ui.skipped_build == 56);
         crate::i18n::set(crate::i18n::Lang::En);
         offer(s);
         s.draw();
         s.draw();
         s.shot("u7-offer-en");
+        s.root(|root, _| root.dark = false);
+        s.draw();
+        s.draw();
+        s.shot("u8-light-offer");
         crate::i18n::set(crate::i18n::Lang::Ru);
     });
 }

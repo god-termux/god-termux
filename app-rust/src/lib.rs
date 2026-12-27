@@ -25,6 +25,7 @@ mod draft_field;
 use draft_field::DraftCommand;
 mod macro_editor;
 mod macro_ui;
+mod news_view;
 mod pages;
 mod platform_wrap;
 mod prof;
@@ -49,6 +50,7 @@ mod macro_test;
 #[cfg(test)]
 mod split_test;
 mod theme;
+mod translate;
 mod ui_chrome;
 mod update;
 mod wayland;
@@ -1926,6 +1928,9 @@ impl Render for Root {
         self.scroll_page(page_open, window);
         if page_data.kind != Some(pages::PageKind::Rakit) {
             rakit_page::free(window, cx);
+        }
+        if page_data.kind != Some(pages::PageKind::Update) && !matches!(self.modal, ModalState::Update(_)) {
+            news_view::free(window, cx);
         }
         let widgets = widgets::enabled() && !page_open && !full;
         if !widgets {

@@ -1321,64 +1321,6 @@ fn close_group(p: &Pal, col: gpui::Div, group: Option<(Both, gpui::Div)>) -> gpu
     }
 }
 
-fn update_page(p: &Pal, d: &PageData, mut col: gpui::Div, on: PageSink) -> gpui::Div {
-    use crate::update::{Step, BRANCH};
-    let (state, (build, version)) = (crate::update::state(), crate::update::installed());
-    let mib = |bytes: u64| format!("{:.0}", bytes as f64 / 1048576.0);
-    let busy = matches!(state.step, Step::Checking | Step::Loading(_));
-    let mine = if build == 0 { "—".into() } else { trf!("{} (версия {version})", "{} (version {version})", build) };
-    let (line, tone) = match (&state.step, &state.news) {
-        (Step::Checking, _) => (tr("Проверяю…", "Checking…").to_string(), Tone::Sub),
-        (Step::Failed(e), _) => (e.clone(), Tone::Err),
-        (_, Some(news)) => (trf!("Доступна сборка {}", "Build {} is available", news.build), Tone::Warn),
-        (Step::Latest, None) => (tr("Новее ничего нет", "Nothing newer").to_string(), Tone::Ok),
-        _ => (tr("Ещё не проверялось", "Not checked yet").to_string(), Tone::Sub),
-    };
-    let mut status = card(p)
-        .child(status_row(p, &row(tr("Установлена сборка", "Installed build"), mine, Tone::Ok)))
-        .child(status_row(p, &row(tr("На GitHub", "On GitHub"), line, tone)))
-        .child(status_row(p, &row(tr("Ветка", "Branch"), BRANCH, Tone::Sub)));
-    if !busy {
-        status = status.child(button("up-check", tr("Проверить сейчас", "Check now"), state.news.is_none(), p, PageCmd::UpdateCheck, on.clone()));
-    }
-    col = col.child(status);
-    if let Some(news) = &state.news {
-        let mut c = card(p)
-            .child(label(trf!("Сборка {}", "Build {}", news.build), 16.0, p.text, true))
-            .child(label(news.date.clone(), 12.0, p.sub, false));
-        for line in news.text().lines().take(40) {
-            c = c.child(label(line.to_string(), 14.0, p.text, false).pt(px(4.0)));
-        }
-        let all = news.size().max(1);
-        c = match state.step {
-            Step::Loading(bytes) => c
-                .child(
-                    div().mt(px(12.0)).h(px(8.0)).w_full().rounded_full().overflow_hidden().bg(p.accent.opacity(0.18))
-                        .child(div().h_full().rounded_full().bg(p.accent).w(gpui::relative((bytes as f32 / all as f32).min(1.0)))),
-                )
-                .child(label(trf!("Скачано {} из {} МБ", "{} of {} MB downloaded", mib(bytes), mib(all)), 13.0, p.sub, false).pt(px(6.0)))
-                .child(button("up-stop", tr("Остановить", "Stop"), false, p, PageCmd::UpdateStop, on.clone())),
-            Step::Ready => c
-                .child(label(tr("Скачано и проверено. Открытые сеансы при установке закроются.", "Downloaded and verified. Open sessions will close during the installation."), 13.0, p.sub, false).pt(px(8.0)))
-                .child(button("up-install", tr("Установить", "Install"), true, p, PageCmd::UpdateInstall, on.clone())),
-            _ => c
-                .child(label(tr("Потом откроется установщик Android. Если он попросит, разрешите God Terminal устанавливать приложения.", "The Android installer opens afterwards. If it asks, allow God Terminal to install apps."), 13.0, p.sub, false).pt(px(8.0)))
-                .child(button("up-load", &trf!("Скачать, {} МБ", "Download, {} MB", mib(all)), true, p, PageCmd::UpdateLoad, on.clone())),
-        };
-        col = col.child(c);
-    }
-    let auto = d.settings.updates;
-    col.child(card(p).child(toggle_row(
-        p,
-        "up-auto",
-        tr("Проверять при запуске", "Check at launch"),
-        tr("Меньше 1 КБ. Сама сборка скачивается только по кнопке", "Under 1 KB. The build itself is downloaded only when you tap"),
-        auto,
-        PageCmd::UpdateAuto(!auto),
-        on,
-    )))
-}
-
 pub fn render_page(
     d: &PageData,
     dark: bool,
@@ -1395,6 +1337,23 @@ pub fn render_page(
         let info = crate::rakit_page::Info { sessions: d.settings.sessions, font_size: d.settings.font_size, dark };
         return Some(crate::rakit_page::render(look, info, safe_top, safe_bottom, on));
     }
+    if kind == PageKind::Update {
+        use crate::news_view::Act;
+        let auto = d.settings.updates;
+        let act = std::rc::Rc::new(move |act: Act, w: &mut Window, cx: &mut App| {
+            let cmd = match act {
+                Act::Back => PageCmd::Close,
+                Act::Check => PageCmd::UpdateCheck,
+                Act::Load | Act::Update | Act::Skip => PageCmd::UpdateLoad,
+                Act::Stop => PageCmd::UpdateStop,
+                Act::Install => PageCmd::UpdateInstall,
+                Act::Auto => PageCmd::UpdateAuto(!auto),
+            };
+            on(cmd, w, cx)
+        });
+        let page = div().absolute().inset_0().bg(p.bg).pt(safe_top).pb(safe_bottom).occlude();
+        return Some(page.child(crate::news_view::render(None, dark, auto, act)).into_any_element());
+    }
     let (title, subtitle) = match kind {
         PageKind::Prefix => (tr("Путь окружения", "Environment path"), tr("Программы и библиотеки терминала", "Terminal programs and libraries")),
         PageKind::Settings => (tr("Настройки", "Settings"), tr("Интерфейс, режимы работы, моды и инструменты", "Interface, behaviour, mods and tools")),
@@ -1403,14 +1362,13 @@ pub fn render_page(
         PageKind::Arch => ("Arch Linux ARM", tr("Оболочка по умолчанию и пакеты", "Default shell and packages")),
         PageKind::Glibc => (tr("Совместимость Linux", "Linux compatibility"), tr("glibc Arch Linux ARM и пути FHS", "Arch Linux ARM glibc and FHS paths")),
         PageKind::Widgets => (tr("Виджеты", "Widgets"), tr("Полоска над терминалом", "A strip above the terminal")),
-        PageKind::Update => (tr("Обновление", "Update"), tr("Сборки God Terminal с GitHub", "God Terminal builds from GitHub")),
-        PageKind::Rakit => (tr("Своя страница", "Custom page"), ""),
+        PageKind::Update | PageKind::Rakit => return None,
     };
     // В настройках внизу место для кнопки поиска, иначе она накрыла бы последнюю строку.
     let end = if kind == PageKind::Settings { 88.0 } else { 32.0 };
     let mut col = div().flex().flex_col().px(px(16.0)).pb(safe_bottom + px(end));
     match kind {
-        PageKind::Rakit => {}
+        PageKind::Rakit | PageKind::Update => {}
         PageKind::Settings => {
             col = settings(&p, d, col, on.clone());
         }
@@ -1529,7 +1487,6 @@ pub fn render_page(
             own = own.child(button("wg-help", tr("Открыть справку widget", "Open widget help"), false, &p, PageCmd::RunCommand("widget help".into()), on.clone()));
             col = col.child(all).child(docs).child(own);
         }
-        PageKind::Update => col = update_page(&p, d, col, on.clone()),
         PageKind::Adb => {
             let mut status = card(&p).child(label(tr("Статус", "Status"), 16.0, p.text, true));
             for r in &d.status {
