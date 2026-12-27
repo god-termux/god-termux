@@ -76,7 +76,8 @@ cp god/arch/{fakeroot,pacman} "$A/libexec/god-arch-bin/"
 for name in bash sh git; do cp "$A/libexec/god-fhs/arch-launch" "$A/libexec/god-arch-bin/$name"; done
 cp app-rust/target/arch/garch-pacman "$A/libexec/"
 cp app-rust/target/arch/archlinuxarm.gpg god/arch/bashrc "$A/share/garch/"
-cp god/runtime/{garch,gsh,dsu,dsu-tx-server.py,wlrun,wlbench,xfce-wl} "$A/bin/"
+cp god/runtime/gpubench "$A/libexec/god-arch-bin/"
+cp god/runtime/{garch,gpubench,gsh,dsu,dsu-tx-server.py,wlrun,wlbench,xfce-wl} "$A/bin/"
 cp god/runtime/glibc-fhs.sh "$A/etc/profile.d/"
 
 # 5. Gradle (aapt2 from Termux; the SDK's x86 aapt2 cannot run here)

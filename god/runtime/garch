@@ -63,7 +63,7 @@ first_start() (
 usage() {
     echo 'garch start | init | shell | run COMMAND [ARGS...] | update | list | check'
     echo 'garch search TERM | install PACKAGE... | remove PACKAGE...'
-    echo 'garch gpu [on | off]'
+    echo 'garch gpu [on | off | bench]'
     echo 'garch pacman -Syu | -S | -R | -Q | -Qk | -Ss | -Si | -Qi [PACKAGE...]'
 }
 cmd=${1:-shell}
@@ -90,32 +90,132 @@ fi
 # Mesa's Vulkan driver for Mali that talks to the Android kernel driver. MIT, built by
 # https://github.com/zenithblue-oss/panvk-kbase-android
 gpu=$state/gpu
-gpu_driver=panvk-26.3.1.so
-gpu_url=https://github.com/zenithblue-oss/panvk-kbase-android/releases/download/panvk-kbase-v26.3.1/libvulkan_panfrost-glibc-aarch64.so
-gpu_sum=063bcf0cacd6605458f01530e7fc4f4de43cda7d7a995d9518e1a6e38f5d0db6
-gpu_enabled() { [[ -f $gpu/on && -f $gpu/$gpu_driver && -r /dev/mali0 && -w /dev/mali0 ]]; }
+gpu_device= gpu_driver= gpu_url= gpu_sum= gpu_size=
+if [[ -e /dev/mali0 ]]; then
+    gpu_device=/dev/mali0 gpu_driver=panvk-26.3.1.so gpu_size=34
+    gpu_url=https://github.com/zenithblue-oss/panvk-kbase-android/releases/download/panvk-kbase-v26.3.1/libvulkan_panfrost-glibc-aarch64.so
+    gpu_sum=063bcf0cacd6605458f01530e7fc4f4de43cda7d7a995d9518e1a6e38f5d0db6
+elif [[ -e /dev/kgsl-3d0 ]]; then
+    # Snapdragon. Arch builds Turnip without the Android kernel interface (kgsl), Termux builds it with it.
+    gpu_device=/dev/kgsl-3d0 gpu_driver=turnip-24.2.6.so gpu_size=1,3
+    gpu_url=https://packages.termux.dev/apt/termux-glibc/pool/stable/m/mesa-vulkan-icd-freedreno-glibc/mesa-vulkan-icd-freedreno-glibc_24.2.6_aarch64.deb
+    gpu_sum=f45523463ae7a6b19c5c4e77bf42eff38124dfe13cc97fce34fc2bf820f41c6a
+fi
+gpu_enabled() { [[ -n $gpu_device && -f $gpu/on && -f $gpu/$gpu_driver && -r $gpu_device && -w $gpu_device ]]; }
 gpu_packages() {
     [[ -e $R/usr/lib/libEGL_mesa.so.0 && -e $R/usr/lib/libvulkan.so.1 && -e $R/usr/lib/libSPIRV-Tools.so ]]
 }
-gpu_on() (
-    flock -n 9 || die "Драйвер видеокарты уже ставится в другой сессии"
-    [[ -r /dev/mali0 && -w /dev/mali0 ]] || die "Нужна видеокарта Mali, а здесь её нет"
+gpu_unpack() {
+    if [[ $gpu_url == *.deb ]]; then
+        "$P/bin/dpkg-deb" --fsys-tarfile "$gpu/download" |
+            tar -xOf - --wildcards '*/lib/libvulkan_freedreno.so' >"$gpu/unpacked" && [[ -s $gpu/unpacked ]] || return 1
+        rm -f "$gpu/download"
+    else
+        mv "$gpu/download" "$gpu/unpacked"
+    fi
+    chmod 700 "$gpu/unpacked"
+    mv "$gpu/unpacked" "$gpu/$gpu_driver"
+}
+# Runs a command of libvulkan-god.so (probe.rs, bench.rs) inside Arch Bash with the driver.
+gpu_call() (
+    guest /usr/bin/timeout 90 /usr/bin/env GOD_VK_DRIVER="$gpu/$gpu_driver" MESA_LOG_LEVEL=error MESA_VK_WSI_DEBUG=sw \
+        MESA_VK_IGNORE_CONFORMANCE_WARNING=1 /bin/bash --noprofile --norc -c 'enable -f "$1" "$2" && "$2"' bash "$S/libvulkan-god.so" "$1"
+)
+# The language of the app: its own setting, then the system.
+t() {
+    if [[ -z ${language:-} ]]; then
+        local state=
+        [[ ! -r $HOME/.termux/god-ui.json ]] || state=$(<"$HOME/.termux/god-ui.json")
+        if [[ $state =~ \"language\":\ *\"(ru|en)\" ]]; then language=${BASH_REMATCH[1]}
+        elif [[ $(/system/bin/getprop persist.sys.locale) == ru* ]]; then language=ru
+        else language=en; fi
+    fi
+    if [[ $language == ru ]]; then printf '%s\n' "$1"; else printf '%s\n' "$2"; fi
+}
+# Everything the driver needs, without turning it on.
+gpu_prepare() {
+    [[ -n $gpu_device && -r $gpu_device && -w $gpu_device ]] ||
+        die "$(t "Нужна видеокарта Mali или Adreno, а здесь её нет" "A Mali or Adreno GPU is needed, this phone has none")"
     mkdir -p "$gpu"
     if ! gpu_packages; then
         pc -Syu --needed mesa vulkan-icd-loader spirv-tools
-        gpu_packages || die "Не установлены mesa, vulkan-icd-loader или spirv-tools"
+        gpu_packages || die "$(t "Не установлены" "Not installed:") mesa, vulkan-icd-loader, spirv-tools"
     fi
     if [[ ! -f $gpu/$gpu_driver ]]; then
-        echo 'Загружаю драйвер видеокарты, 34 МБ…'
-        "$P/bin/curl" -fL --retry 2 --progress-bar -o "$gpu/download" "$gpu_url" || die "Не удалось загрузить драйвер"
-        [[ $(sha256sum <"$gpu/download") == "$gpu_sum "* ]] || { rm -f "$gpu/download"; die "Драйвер повреждён, повторите"; }
-        chmod 700 "$gpu/download"
-        mv "$gpu/download" "$gpu/$gpu_driver"
+        t "Загружаю драйвер видеокарты, $gpu_size МБ…" "Downloading the GPU driver, ${gpu_size/,/.} MB…"
+        "$P/bin/curl" -fL --retry 2 --progress-bar -o "$gpu/download" "$gpu_url" ||
+            die "$(t "Не удалось загрузить драйвер" "Could not download the driver")"
+        [[ $(sha256sum <"$gpu/download") == "$gpu_sum "* ]] ||
+            { rm -f "$gpu/download"; die "$(t "Драйвер повреждён, повторите" "The driver is damaged, try again")"; }
+        gpu_unpack || die "$(t "Не удалось распаковать драйвер" "Could not unpack the driver")"
     fi
     printf '{"file_format_version":"1.0.1","ICD":{"library_path":"%s","api_version":"1.4.0"}}\n' \
         "$S/libvulkan-god.so" >"$gpu/icd.json"
+    prepare_guest
+}
+gpu_on() (
+    flock -n 9 || die "$(t "Драйвер видеокарты уже ставится в другой сессии" "Another session is installing the GPU driver")"
+    gpu_prepare
+    # With a driver that does not know the GPU no window would open at all.
+    local name
+    if ! name=$(gpu_call god_gpu) || [[ -z $name ]]; then
+        rm -f "$gpu/on"
+        die "$(t "Драйвер не поддерживает видеокарту этого телефона, рисовать будет процессор" \
+            "The driver does not support the GPU of this phone, the CPU will do the drawing")"
+    fi
+    echo "$name"
     touch "$gpu/on"
 ) 9>"$P/tmp/garch-gpu.lock"
+# Results of Mali-G57 MC2, the phone this was written on: 100 points.
+gpu_bench() {
+    local fill_base=2900 work_base=84 triangles_base=23
+    local key a b c d step='' code=0 score=0 parts=0 percent bad=
+    (flock -n 9 || die "$(t "Драйвер видеокарты уже ставится в другой сессии" "Another session is installing the GPU driver")"
+        gpu_prepare) 9>"$P/tmp/garch-gpu.lock" || exit 1
+    t "Проверяю видеокарту, около 10 секунд…" "Testing the GPU, about 10 seconds…"
+    if [[ -n ${WAYLAND_DISPLAY:-} ]]; then t "В конце ненадолго откроется окно." "A window opens for a moment at the end."; fi
+    echo
+    # NAME VALUE UNIT BASE: a line with the speed next to that of Mali-G57.
+    result() {
+        percent=$(( $2 * 100 / $4 )) score=$(( score + percent )) parts=$(( parts + 1 ))
+        printf '%s %s · %s %%\n' "$1" "$2 $3" "$percent"
+    }
+    printf '%s %s · Android %s · Linux %s\n' "$(t "Телефон:" "Phone:")" "$(/system/bin/getprop ro.product.model)" \
+        "$(/system/bin/getprop ro.build.version.release)" "$(uname -r | cut -d- -f1)"
+    while read -r key a b c d; do
+        case $key in
+            step) step=$a ;;
+            gpu) a="$a $b $c $d"; echo "$(t "Видеокарта:" "GPU:") ${a%"${a##*[! ]}"}" ;;
+            vulkan) echo "Vulkan: $a · ${gpu_driver%.so}" ;;
+            picture|frame)
+                if [[ $a != 0 ]]; then bad=1; fi
+                if [[ $key == frame ]]; then
+                    if [[ -z $bad ]]; then t "Картинка: верная" "Picture: correct"
+                    else t "Картинка: С ОШИБКАМИ" "Picture: WRONG"; fi
+                fi
+                if [[ $a != 0 ]]; then t "  неверных точек: $a из 700000 ($key)" "  wrong pixels: $a of 700000 ($key)"; fi ;;
+            fill) result "$(t "Заливка:" "Fill:")" "$a" "$(t "Мпикс/с" "Mpix/s")" "$fill_base" ;;
+            work) result "$(t "Шейдеры:" "Shaders:")" "$a" "$(t "Гфлопс" "GFLOPS")" "$work_base" ;;
+            triangles) result "$(t "Треугольники:" "Triangles:")" "$a" "$(t "млн/с" "M/s")" "$triangles_base" ;;
+            window)
+                if [[ $b == 1 ]]; then b=$(t "без копирования" "no copying"); else b=$(t "с копированием" "with copying"); fi
+                t "Окно: $a кадров/с, $b" "Window: $a fps, $b" ;;
+            error) t "Ошибка: $a $b (проверка $step)" "Error: $a $b (test $step)"; step=error ;;
+            exit) code=$a ;;
+        esac
+    done < <(code=0; gpu_call god_bench || code=$?; echo "exit $code")
+    # Speed means nothing when the picture is wrong.
+    if [[ $parts == 3 && -z $bad ]]; then t "Итог: $(( score / 3 )) (Mali-G57 = 100)" "Score: $(( score / 3 )) (Mali-G57 = 100)"; fi
+    if [[ $step != end && $step != error ]]; then
+        t "Драйвер не прошёл проверку «${step:-start}», код $code" "The driver failed in the test '${step:-start}', code $code"
+    fi
+    echo
+    if [[ $step != end || -n $bad ]]; then
+        t "Пришлите этот текст разработчику" "Please send this text to the developer"
+        exit 1
+    fi
+    if ! gpu_enabled; then t "Программы пока рисует процессор. Включить видеокарту: garch gpu on" "The CPU still draws programs. Turn the GPU on: garch gpu on"; fi
+}
 
 # Use the same Bionic entry point for the readiness probe and real sessions.
 guest() {
@@ -133,7 +233,7 @@ guest() {
     # Go programs open /etc/ssl by a direct system call, which the shim does not see.
     local certs=$R/etc/ca-certificates/extracted/tls-ca-bundle.pem
     [[ ! -f $certs ]] || wayland+=(SSL_CERT_FILE="$certs")
-    # OpenGL goes through Zink and the PanVK driver (see gpu.rs), not llvmpipe.
+    # OpenGL goes through Zink and the PanVK or Turnip driver (see gpu.rs), not llvmpipe.
     if gpu_enabled; then
         wayland+=(GOD_VK_DRIVER="$gpu/$gpu_driver" VK_DRIVER_FILES="$gpu/icd.json" MESA_LOADER_DRIVER_OVERRIDE=zink
             LIBGL_ALWAYS_SOFTWARE=1 MESA_VK_WSI_DEBUG=sw MESA_VK_IGNORE_CONFORMANCE_WARNING=1 MESA_LOG_LEVEL=error)
@@ -319,9 +419,11 @@ fi
 
 if [[ $cmd == gpu ]]; then
     case "$*" in
-        on) gpu_on; echo 'Видеокарта включена. Откройте новую сессию Arch.' ;;
-        off) rm -f "$gpu/on"; echo 'Видеокарта выключена. Откройте новую сессию Arch.' ;;
-        '') if gpu_enabled; then echo 'Видеокарта включена'; else echo 'Видеокарта выключена. Включить: garch gpu on'; fi ;;
+        on) gpu_on; t 'Видеокарта включена. Откройте новую сессию Arch.' 'The GPU is on. Open a new Arch session.' ;;
+        off) rm -f "$gpu/on"; t 'Видеокарта выключена. Откройте новую сессию Arch.' 'The GPU is off. Open a new Arch session.' ;;
+        bench) gpu_bench ;;
+        '') if gpu_enabled; then t 'Видеокарта включена' 'The GPU is on'
+            else t 'Видеокарта выключена. Включить: garch gpu on' 'The GPU is off. Turn it on: garch gpu on'; fi ;;
         *) usage >&2; exit 2 ;;
     esac
     exit 0

@@ -713,9 +713,68 @@ def test_proc():
         print("  PASS: stand-ins for /proc files that Android closes")
 
 
+def test_gpu():
+    """garch gpu on asks the driver for the GPU name through a loadable Bash command."""
+    print("=== Testing the GPU name command with a stand-in Vulkan driver ===")
+    if not GCC.exists():
+        print("  SKIP: glibc gcc not installed")
+        return
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("LD_", "FHS_"))}
+    env["PATH"] = f"{GCC.parent}:{env['PATH']}"
+    with tempfile.TemporaryDirectory(prefix="rs-gpu-", dir=CACHE_DIR) as tmp:
+        root = Path(tmp)
+        build_rust_shim(root / "dist", root)
+        (root / "driver.c").write_text('''
+#include <string.h>
+static int create(const int* info, const void* a, void** out) {
+  static int instance; *out = &instance; return info[0] == 1 ? 0 : -3;
+}
+static int devices(void* i, unsigned* n, void** out) {
+  static int device; if (COUNT) *out = &device; *n = COUNT; return 0;
+}
+static void about(void* d, char* out) { memset(out, 0, 824); strcpy(out + 20, "Test GPU 1"); }
+void* vk_icdGetInstanceProcAddr(void* i, const char* n) {
+  if (!strcmp(n, "vkCreateInstance")) return create;
+  if (!strcmp(n, "vkEnumeratePhysicalDevices")) return devices;
+  if (!strcmp(n, "vkGetPhysicalDeviceProperties")) return about;
+  return 0;
+}
+''')
+        (root / "shell.c").write_text('''
+#include <dlfcn.h>
+#include <stdio.h>
+#include <string.h>
+struct builtin { char* name; int (*run)(void*); int flags; char* const* doc; const char* use; char* handle; };
+int main(int c, char** v) {
+  void* lib = dlopen(v[1], RTLD_LAZY);
+  char name[64]; sprintf(name, "%s_struct", v[2]);
+  struct builtin* b = lib ? dlsym(lib, name) : 0;
+  if (!b || strcmp(b->name, v[2]) || !(b->flags & 1) || !b->doc[0] || b->doc[1]) return 9;
+  b->flags |= 4; b->handle = lib;  /* Bash does the same. */
+  return b->run(0);
+}
+''')
+        flags = [str(GCC), "-O1", "-w", "-fuse-ld=bfd"]
+        for count in (0, 1):
+            subprocess.run([*flags, "-shared", "-fPIC", f"-DCOUNT={count}", "-o", str(root / f"gpu{count}.so"), str(root / "driver.c")], check=True, env=env)
+        subprocess.run([*flags, "-o", str(root / "shell"), str(root / "shell.c")], check=True, env=env)
+        # The stand-in reports Vulkan 0.0, so the benchmark must stop there and say why.
+        for command, driver, code, text in (
+                ("god_gpu", "gpu1.so", 0, "Test GPU 1\n"), ("god_gpu", "gpu0.so", 1, ""), ("god_gpu", "missing.so", 1, ""),
+                ("god_bench", "gpu1.so", 1, "step start\ngpu Test GPU 1\nvulkan 0.0\nerror Vulkan1.3 0\n"),
+                ("god_bench", "gpu0.so", 1, "step start\nerror vkEnumeratePhysicalDevices 0\n"),
+                ("god_bench", "missing.so", 1, "step start\nerror vkCreateInstance 0\n")):
+            run = subprocess.run(
+                ["/system/bin/linker64", str(PREFIX / "bin/env"), f"LD_PRELOAD={root}/dist/libfhs-glibc.so", "FHS_ARCH=1",
+                 f"GOD_VK_DRIVER={root}/{driver}", str(root / "shell"), f"{root}/dist/libvulkan-god.so", command],
+                env=env, cwd=root, capture_output=True, text=True, timeout=30)
+            assert (run.returncode, run.stdout) == (code, text), (command, driver, run)
+        print("  PASS: GPU name and benchmark: old Vulkan, no GPU, no driver")
+
+
 if __name__ == "__main__":
     # verify.py sigsys exec: only these parts, so that they can run side by side.
-    every = ["paths", "supops", "sigsys", "exec", "fast", "old_android", "malformed_elf", "nolink", "files", "proc"]
+    every = ["paths", "supops", "sigsys", "exec", "fast", "old_android", "malformed_elf", "nolink", "files", "proc", "gpu"]
     for name in sys.argv[1:] or every:
         globals()[f"test_{name}"]()
     print("\nALL RUST SHIM EMPIRICAL TESTS PASSED!")

@@ -117,7 +117,7 @@ def linux_files(temp, package, private):
         files["libexec/god-fhs/" + name] = (temp / name).read_bytes()
     for name in ("bash", "sh", "git"):
         files["libexec/god-arch-bin/" + name] = (temp / "arch-launch").read_bytes()
-    for name in ("garch", "xfce-wl"):
+    for name in ("garch", "gpubench", "xfce-wl"):
         files["bin/" + name] = (scripts / name).read_bytes().replace(ORIGINAL.encode(), package.encode())
     arch = ROOT / "app-rust/target/arch"
     files["libexec/garch-pacman"] = (arch / "garch-pacman").read_bytes()
@@ -126,6 +126,7 @@ def linux_files(temp, package, private):
     for dest, src in [("god-arch-bin/yay", "yay"), ("god-yay/pacman", "yay-pacman"), ("god-hook-bin/pacman", "hook-pacman"),
                       ("god-yay/makepkg", "yay-guest"), ("god-yay/git", "yay-guest"), ("god-arch-bin/fakeroot", "fakeroot"),
                       ("god-arch-bin/pacman", "pacman"), ("god-arch-bin/widget", "../runtime/widget"),
+                      ("god-arch-bin/gpubench", "../runtime/gpubench"),
                       ("god-arch-bin/termux-open", "termux-open"), ("god-arch-bin/xdg-open", "termux-open"),
                       ("god-arch-bin/termux-setup-storage", "termux-open")]:
         files["libexec/" + dest] = (GOD / "arch" / src).read_bytes().replace(ORIGINAL.encode(), package.encode())

@@ -8,6 +8,8 @@ use core::ffi::{c_char, c_int, c_long, c_void, CStr};
 use core::sync::atomic::{AtomicPtr, Ordering::Relaxed};
 use core::{cell::UnsafeCell, mem, ptr};
 
+mod bench;
+
 type Handle = u64;
 type Object = *mut c_void;
 type Status = c_int;

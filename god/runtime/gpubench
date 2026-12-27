@@ -1,0 +1,8 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# gpubench: checks the picture and measures the speed of the GPU. Works the same in Termux and in Arch.
+set -eu
+P=${PREFIX:-/data/data/com.termux/files/usr}
+keep=()
+for name in XDG_RUNTIME_DIR WAYLAND_DISPLAY; do [[ -z ${!name:-} ]] || keep+=("$name=${!name}"); done
+exec /system/bin/env -i HOME="$HOME" TERM="${TERM:-xterm-256color}" PREFIX="$P" PATH="$P/bin:/system/bin" "${keep[@]}" \
+    "$P/bin/garch" gpu bench

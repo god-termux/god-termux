@@ -33,8 +33,12 @@ For Chromium and Electron: `--ozone-platform=wayland --no-sandbox --disable-gpu`
 
 ## GPU
 
-On phones with Mali, `garch gpu on` turns on Vulkan and OpenGL for Arch programs and `garch gpu off` turns them off. The driver is
-experimental, the first start downloads 34 MB. It applies to new tabs.
+On phones with Mali and Snapdragon (Adreno), `garch gpu on` turns on Vulkan and OpenGL for Arch programs and `garch gpu off` turns them
+off. The driver is experimental. The first start downloads PanVK (Mali, 34 MB) or Turnip (Adreno, 1.3 MB). If the driver does not know
+the phone's GPU, it stays off and the CPU does the drawing. It applies to new tabs.
+
+`gpubench` checks in 10 seconds that the driver draws correctly and measures its speed: fill, shaders, triangles and frames in a window.
+Percentages and the score are relative to Mali-G57, which has 100. It also works while the GPU is off and does not turn anything on.
 
 ## Android
 

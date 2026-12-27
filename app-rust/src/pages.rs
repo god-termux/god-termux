@@ -373,9 +373,9 @@ fn arch_missing() -> Vec<StatusRow> {
     vec![row("Arch Linux", tr("Для этого процессора пока недоступен. Работают сессии Termux.", "Not available for this CPU yet. Termux sessions work."), Tone::Warn)]
 }
 
-/// Включена ли видеокарта для Arch. `None` — не Mali, драйвера для неё нет.
+/// Включена ли видеокарта для Arch. `None` — не Mali и не Adreno, драйвера для неё нет.
 fn arch_gpu() -> Option<bool> {
-    Path::new("/dev/mali0").exists().then(|| termux_file("var/lib/garch/gpu/on").is_file())
+    ["/dev/mali0", "/dev/kgsl-3d0"].iter().any(|device| Path::new(device).exists()).then(|| termux_file("var/lib/garch/gpu/on").is_file())
 }
 
 fn arch_status() -> Vec<StatusRow> {

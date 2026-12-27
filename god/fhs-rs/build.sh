@@ -59,7 +59,7 @@ PATH="$(dirname "$GCC"):$PATH" FHS_PFX="$PFX" rustc "${COMMON[@]}" --edition=202
   "$HERE/src/lib.rs" \
   -o "$OUT/libfhs-glibc.so"
 
-# 5. libvulkan-god.so (Vulkan driver front for Mali, loaded by Arch programs)
+# 5. libvulkan-god.so (Vulkan driver front for Mali and Adreno, loaded by Arch programs)
 PATH="$(dirname "$GCC"):$PATH" rustc "${COMMON[@]}" --edition=2024 --crate-name=vulkan_god --crate-type=cdylib \
   -C opt-level=2 -C panic=abort -C codegen-units=1 -C strip=symbols \
   -C "linker=$GCC" \
