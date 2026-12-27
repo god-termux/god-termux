@@ -31,7 +31,7 @@ case $unpacked in
 esac
 [[ $(git branch --show-current) == "$branch" ]] || die "Нужна ветка $branch"
 
-tag=arch-linux-arm-$build name=God-Terminal-$build-$arch.apk
+tag=arch-linux-arm-$build name=God-Termux-$build-$arch.apk
 sum=$(sha256sum "$apk" | cut -c1-64)
 new=$(python3 - update.json "$build" "$arch" "https://github.com/$repo/releases/download/$tag/$name" "$(stat -c %s "$apk")" "$sum" "$ru" "$en" <<'PY'
 import datetime, json, re, sys
@@ -60,7 +60,7 @@ upload=$(mktemp -d "${TMPDIR:-/tmp}/god-release.XXXXXX")
 trap 'rm -rf "$upload"' EXIT
 cp "$apk" "$upload/$name"
 printf '%s\n' "$notes" >"$upload/notes.md"
-gh release create "$tag" "$upload/$name" -R "$repo" --target "$branch" --title "God Terminal $build" --notes-file "$upload/notes.md"
+gh release create "$tag" "$upload/$name" -R "$repo" --target "$branch" --title "God-Termux $build" --notes-file "$upload/notes.md"
 
 # Приложения увидят сборку только после этого, когда файл уже можно скачать.
 printf '%s\n' "$new" >update.json

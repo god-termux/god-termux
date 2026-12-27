@@ -1,8 +1,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="dev.godtermux.rust"
     android:sharedUserId="com.termux"
-    android:versionCode="56"
-    android:versionName="0.5.56">
+    android:versionCode="58"
+    android:versionName="0.5.58">
     <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="28" />
 
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -25,7 +25,7 @@
             android:exported="true"
             android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize"
-            android:configChanges="orientation|screenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density">
+            android:configChanges="orientation|screenSize|screenLayout|keyboard|keyboardHidden|navigation|touchscreen|smallestScreenSize|uiMode|density">
             <meta-data android:name="android.app.lib_name" android:value="terminal_demo" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
