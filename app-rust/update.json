@@ -1,13 +1,13 @@
 {
-  "build": 58,
+  "build": 59,
   "date": "2026-12-27",
-  "ru": "• Мышь: колесо, правая и средняя кнопки, наведение — в терминале и в окнах программ\n• Мышью можно выделять текст: двойной щелчок берёт слово, тройной строку, правая кнопка копирует или вставляет\n• Программы вроде htop и mc получают щелчки и колесо мыши, с Shift работает обычное выделение\n• Новый вид виджетов: подпись и проценты в одной капсуле, спокойные цвета, карточки без рамок\n• Полоска сверху: память телефона, а по касанию — сколько занимает Arch, домашняя папка и кэш\n• Полоска целиком собирается из panel.html, его можно заменить своим: команда widget panel\n• Физическая клавиатура: Esc, стрелки вверх и вниз, F1–F12, сочетания с Ctrl и Alt не доходили до терминала\n• В окнах программ клавиши удерживаются по-настоящему, работают одиночные Ctrl, Alt и Win",
-  "en": "• Mouse: wheel, right and middle buttons and hover work in the terminal and in program windows\n• Select text with the mouse: double click takes a word, triple click a line, right button copies or pastes\n• Programs such as htop and mc receive mouse clicks and the wheel, hold Shift for normal selection\n• New look of the widgets: caption and percent in one capsule, calmer colours, cards without borders\n• Strip at the top: phone storage, tap it to see how much Arch, the home folder and the cache take\n• The whole strip is built from panel.html, which you can replace with your own: run widget panel\n• Physical keyboard: Esc, up and down arrows, F1–F12 and Ctrl or Alt combinations did not reach the terminal\n• Keys are really held down in program windows, and Ctrl, Alt and Win work on their own",
+  "ru": "• Строку состояния Android можно спрятать: Настройки → «Строка состояния Android». Виджеты встают на её место и обходят камеру\n• Кнопки навигации Android тоже прячутся, отдельным выключателем. Свайп от края показывает панели ненадолго\n• Установка APK через dsu без вопроса Android: кнопка на странице обновления, список свежих файлов в «Привилегированном шелле» и команда dsu install",
+  "en": "• The Android status bar can be hidden: Settings → Android status bar. The widgets take its place and go around the camera\n• The Android navigation bar can be hidden too, with its own switch. Swipe from the edge to see the bars for a moment\n• Install an APK through dsu without a question from Android: a button on the update page, a list of recent files in “Privileged shell”, and the dsu install command",
   "apk": {
     "aarch64": {
-      "url": "https://github.com/god-termux/god-termux/releases/download/arch-linux-arm-58/God-Termux-58-aarch64.apk",
-      "size": 60871909,
-      "sha256": "0e22df5f7782a00838444c34153e6f814d42155f490c5ae4aa0f9d4cc6d7c2cb"
+      "url": "https://github.com/god-termux/god-termux/releases/download/arch-linux-arm-59/God-Termux-59-aarch64.apk",
+      "size": 60904677,
+      "sha256": "158ece3438a80d0c935e2b419537a75d0f72e8b1a3f211af1f83364096b2dbe6"
     }
   }
 }

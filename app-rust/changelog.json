@@ -1,6 +1,41 @@
 {
  "builds": [
   {
+   "build": 59,
+   "date": "2026-12-27",
+   "ru": "+ Строку состояния Android можно спрятать: Настройки → «Строка состояния Android». Виджеты встают на её место и обходят камеру\n+ Кнопки навигации Android тоже прячутся, отдельным выключателем. Свайп от края показывает панели ненадолго\n+ Установка APK через dsu без вопроса Android: кнопка на странице обновления, список свежих файлов в «Привилегированном шелле» и команда dsu install",
+   "en": "+ The Android status bar can be hidden: Settings → Android status bar. The widgets take its place and go around the camera\n+ The Android navigation bar can be hidden too, with its own switch. Swipe from the edge to see the bars for a moment\n+ Install an APK through dsu without a question from Android: a button on the update page, a list of recent files in “Privileged shell”, and the dsu install command",
+   "commits": [
+    {
+     "id": "36026789",
+     "date": "2026-12-27",
+     "title": "Сборка 59",
+     "by": [
+      "CrafterMinecrafter",
+      "Claude Opus 5.6"
+     ]
+    },
+    {
+     "id": "4de2e5ff",
+     "date": "2026-12-27",
+     "title": "Установка APK через dsu без вопроса Android",
+     "by": [
+      "CrafterMinecrafter",
+      "Claude Opus 5.6"
+     ]
+    },
+    {
+     "id": "4208fbc6",
+     "date": "2026-12-27",
+     "title": "Панели Android прячутся в настройках",
+     "by": [
+      "CrafterMinecrafter",
+      "Claude Opus 5.6"
+     ]
+    }
+   ]
+  },
+  {
    "build": 58,
    "date": "2026-12-27",
    "ru": "+ Мышь: колесо, правая и средняя кнопки, наведение — в терминале и в окнах программ\n+ Мышью можно выделять текст: двойной щелчок берёт слово, тройной строку, правая кнопка копирует или вставляет\n+ Программы вроде htop и mc получают щелчки и колесо мыши, с Shift работает обычное выделение\n+ Новый вид виджетов: подпись и проценты в одной капсуле, спокойные цвета, карточки без рамок\n+ Полоска сверху: память телефона, а по касанию — сколько занимает Arch, домашняя папка и кэш\n+ Полоска целиком собирается из panel.html, его можно заменить своим: команда widget panel\n! Физическая клавиатура: Esc, стрелки вверх и вниз, F1–F12, сочетания с Ctrl и Alt не доходили до терминала\n! В окнах программ клавиши удерживаются по-настоящему, работают одиночные Ctrl, Alt и Win",
