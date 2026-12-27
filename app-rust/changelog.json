@@ -1,6 +1,77 @@
 {
  "builds": [
   {
+   "build": 56,
+   "date": "2026-12-27",
+   "ru": "+ Страница обновления и окно при запуске переделаны: что нового, кто это сделал, коммиты и прошлые сборки\n+ Описания можно перевести на 12 языков прямо на странице\n+ Своя иконка вместо стандартного робота\n! Программы Arch находят сайты и там, где раньше не работал DNS\n! Статические программы видят файлы Arch и запускают другие программы (нужно ядро 5.9 или новее)\n! Общая память, список сетей и пользователей работают на старых Android, Python multiprocessing тоже",
+   "en": "+ The update page and the launch dialog are redesigned: what’s new, who made it, commits and earlier builds\n+ The notes can be translated into 12 languages right on the page\n+ The app has its own icon instead of the stock robot\n! Arch programs find sites on phones where DNS did not work before\n! Static programs see Arch files and start other programs (kernel 5.9 or newer is needed)\n! Shared memory, the lists of networks and users work on older Android, and so does Python multiprocessing",
+   "commits": [
+    {
+     "id": "d7ff8047",
+     "date": "2026-12-27",
+     "title": "README: чем приложение связано с Arch Linux и Android",
+     "by": [
+      "CrafterMinecrafter",
+      "Claude Opus 5.6"
+     ]
+    },
+    {
+     "id": "4acf8e0a",
+     "date": "2026-12-27",
+     "title": "Иконка: свечение сильнее",
+     "by": [
+      "CrafterMinecrafter",
+      "Claude Opus 5.6"
+     ]
+    },
+    {
+     "id": "c752a378",
+     "date": "2026-12-27",
+     "title": "Иконка: гора и робот, без фона",
+     "by": [
+      "CrafterMinecrafter",
+      "Claude Opus 5.6"
+     ]
+    },
+    {
+     "id": "e3c12256",
+     "date": "2026-12-27",
+     "title": "Иконка приложения",
+     "by": [
+      "CrafterMinecrafter",
+      "Claude Opus 5.6"
+     ]
+    },
+    {
+     "id": "9ccb523a",
+     "date": "2026-12-27",
+     "title": "Обновления берутся из ветки main",
+     "by": [
+      "CrafterMinecrafter",
+      "Claude Opus 5.6"
+     ]
+    },
+    {
+     "id": "5c058d6d",
+     "date": "2026-12-27",
+     "title": "Обновление на HTML: что нового, авторы с аватарками, прошлые сборки и переводчик",
+     "by": [
+      "CrafterMinecrafter",
+      "Claude Opus 5.6"
+     ]
+    },
+    {
+     "id": "4d05cb5b",
+     "date": "2026-12-27",
+     "title": "Шим: DNS, общая память, пользователи и сеть на старых Android, запуск программ из статических",
+     "by": [
+      "CrafterMinecrafter",
+      "Claude Opus 5.6"
+     ]
+    }
+   ]
+  },
+  {
    "build": 55,
    "date": "2026-12-27",
    "ru": "! Chromium запускается на старых версиях Android и ядра: у программ Arch появилась папка /dev/shm",
