@@ -40,6 +40,7 @@ pub(crate) fn test_core(
         reload: false,
         back: false,
         fullscreen: false,
+        offer: None,
     }))
 }
 

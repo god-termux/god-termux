@@ -354,6 +354,27 @@ def test_exec():
             assert listed == f":{root}/arch/usr/lib/private-test", listed
             check("private folder named by a library", "exec", root / "bin/usemid", "mid 7")
 
+            # Chromium loads our libgbm.so.1 while the GPU is on, other programs keep the one of Arch.
+            (root / "gbm.c").write_text("int gbm(void) { return OURS; }\n")
+            (root / "usegbm.c").write_text(
+                '#include <stdio.h>\nint gbm(void);\nint main(void) { printf("gbm %d\\n", gbm()); }\n')
+            ours = root / "var/lib/garch/gpu/gbm"
+            ours.mkdir(parents=True)
+            for value, folder in ((0, arch_lib), (1, ours)):
+                subprocess.run([str(GCC), "-shared", "-fPIC", "-fuse-ld=bfd", f"-DOURS={value}", "-Wl,-soname,libgbm.so.1",
+                                str(root / "gbm.c"), "-o", str(folder / "libgbm.so.1")], env=genv, check=True)
+            browser = arch_lib / "chromium/chromium"
+            browser.parent.mkdir()
+            for out in (browser, root / "bin/usegbm"):
+                subprocess.run([str(GCC), "-fuse-ld=bfd", str(root / "usegbm.c"), str(arch_lib / "libgbm.so.1"),
+                                "-Wl,--dynamic-linker=/lib/ld-linux-aarch64.so.1", "-o", str(out)], env=genv, check=True)
+            check("no data file, not Chromium", "exec", browser, "gbm 0")
+            (browser.parent / "icudtl.dat").touch()
+            check("Chromium gets our libgbm", "exec", browser, "gbm 1")
+            check("other programs do not", "exec", root / "bin/usegbm", "gbm 0")
+            (ours / "libgbm.so.1").unlink()
+            check("GPU off", "exec", browser, "gbm 0")
+
             gprobe.chmod(0o600)
             check("glibc executable permission", "exec", gprobe, code=errno.EACCES)
 

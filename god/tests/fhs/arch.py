@@ -10,9 +10,14 @@ repo = Path(__file__).resolve().parents[3]
 host = Path(os.environ["PREFIX"])
 env = {k: v for k, v in os.environ.items()
        if not k.startswith(("LD_", "FHS_", "GARCH_"))}
+def speak(home, language):
+    (home / ".termux").mkdir(exist_ok=True)
+    (home / ".termux/god-ui.json").write_text('{"ui": {"language": "%s"}}' % language)
 
 with tempfile.TemporaryDirectory(prefix="fhs-arch-", dir=host.parents[1] / "cache") as tmp:
     prefix = Path(tmp)
+    speak(prefix, "ru")
+    env["HOME"] = tmp
     (prefix / "bin").mkdir()
     (prefix / "bin/host-only").touch()
     probe = prefix / "probe"
@@ -57,6 +62,10 @@ with tempfile.TemporaryDirectory(prefix="fhs-arch-", dir=host.parents[1] / "cach
     reject("Не найдены glibc", "run", "bash")
     for name in ["--root", "/etc", "a;id", "../escape", "two packages", ""]:
         reject("Некорректное имя", "pacman", "-S", name)
+    speak(prefix, "en")
+    reject("glibc or Bash of Arch is missing", "run", "bash")
+    reject("Invalid package name: a;id", "pacman", "-S", "a;id")
+    speak(prefix, "ru")
     reject("garch pacman", "pacman", "--config", "/tmp/unsafe")
     print("PASS: Arch path mapping, account lookups, existing trees and package arguments")
 
@@ -174,6 +183,18 @@ touch "$PREFIX/arch/usr/lib/libc.so.6"
     bundle.touch()
     assert f"CERT={bundle}\n" in start().stdout
 
+    # Chromium gets its flags in the system file, which the user may take over.
+    conf = root / "etc/chromium-flags.conf"
+    start()
+    flags = conf.read_text()
+    assert flags.startswith("# God Terminal\n--ozone-platform=wayland --no-sandbox") and flags.endswith("--disable-gpu\n"), flags
+    conf.write_text("# God Terminal\n--old\n")
+    start()
+    assert conf.read_text() == flags
+    conf.write_text("--mine\n")
+    start()
+    assert conf.read_text() == "--mine\n"
+
     # An existing Arch asks first, and only in a terminal.
     def session(answer):
         pid, terminal = pty.fork()
@@ -195,7 +216,14 @@ touch "$PREFIX/arch/usr/lib/libc.so.6"
     client = prefix / "libexec/garch-pacman"
     working = client.read_text()
     stub(client, "exit 1")
-    assert "[Y/n]" in session(b"y\n") and not tools_done.exists()
+    shown = session(b"y\n")
+    assert "[Y/n]" in shown and not tools_done.exists()
+    assert "Добро пожаловать" in shown and "Добавить в Arch git" in shown, shown
+    speak(prefix, "en")
+    shown = session(b"y\n")
+    assert "Welcome to god-termux!" in shown and "Add git and build tools" in shown, shown
+    assert not any("а" <= c.lower() <= "я" for c in shown), shown
+    speak(prefix, "ru")
     client.write_text(working)
     session(b"n\n")
     assert tools_done.exists() and events.read_text() == history
@@ -242,6 +270,11 @@ printf "%s\\n" "$@"
     assert inner.returncode == 0 and inner.stdout.splitlines()[-3:] == ["-T", "glibc>=2", "a b"], inner
     assert inner.stdout.splitlines()[:-3] == flags[:-5], inner
     assert yay().stdout.splitlines()[-1] == "-Syu"
+    # Chromium of Arch Linux ARM does not name libatomic among its packages.
+    assert yay("-S", "extra/chromium").stdout.splitlines()[-1] == "libatomic"
+    assert yay("-S", "chromium-docs").stdout.splitlines()[-1] == "chromium-docs"
+    assert yay("-Ss", "chromium").stdout.splitlines()[-1] == "chromium"
+    assert yay("-Q", "chromium").stdout.splitlines()[-1] == "chromium"
     assert yay("--root", "/").returncode == 2 and yay("--config", "/etc/unsafe").returncode == 2
     # git and makepkg live in Arch: yay reaches them by name through garch.
     for tool in ("git", "makepkg"):

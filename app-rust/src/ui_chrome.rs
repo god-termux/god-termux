@@ -95,6 +95,7 @@ pub enum ModalState {
     StyleDialog,
     HelpDialog,
     SplitMenu,
+    Update(crate::update::News),
     WindowMenu(crate::wayland::Menu),
     ChooseSplit {
         pane_id: u32,
@@ -105,6 +106,8 @@ pub enum ModalState {
 /// Команды пользовательского интерфейса, передаваемые в корневую модель.
 #[derive(Clone, Debug)]
 pub enum UiCommand {
+    Update,
+    SkipUpdate(u64),
     SelectSession(u64),
     ShowOnly(u64),
     SwapWithActive(u64),
@@ -1394,6 +1397,7 @@ pub fn render_modal(
         ModalState::NewSession => render_new_session_modal(theme, on_cmd),
         ModalState::StyleDialog => render_style_modal(props, theme, on_cmd),
         ModalState::HelpDialog => render_help_modal(theme, on_cmd),
+        ModalState::Update(news) => render_update_modal(news, theme, on_cmd),
         ModalState::SplitMenu => render_split_menu_modal(props, theme, on_cmd),
         ModalState::WindowMenu(menu) => render_window_menu(menu, theme, on_cmd),
         ModalState::ChooseSplit {
@@ -1919,6 +1923,30 @@ fn render_confirm_close_modal(session_id: u64, props: &ChromeProps, theme: &Them
     }
     buttons.push(button("close-now", tr("Закрыть", "Close"), theme.danger, theme.on_accent, UiCommand::CloseSession(session_id)));
     modal_shell("modal-confirm-close", format!("{}  {}", entry.index + 1, entry.name), 320.0, theme, on_cmd.clone(), body, buttons)
+}
+
+fn render_update_modal(news: &crate::update::News, theme: &ThemePalette, on_cmd: CommandSink) -> AnyElement {
+    let lines = news.text().lines().take(40).map(|line| div().text_size(px(14.0)).text_color(theme.text).child(line.to_string()));
+    let about = trf!(
+        "Установлена сборка {}. Загрузка {} МБ, потом откроется установщик Android.",
+        "Build {} is installed. The download is {} MB, then the Android installer opens.",
+        crate::update::installed().0,
+        news.size() >> 20
+    );
+    let body = div()
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .children(lines)
+        .child(div().pt(px(6.0)).text_size(px(12.0)).text_color(theme.text2).child(about));
+    let button = |id, label, bg, fg, cmd| modal_button(id, label, bg, fg, cmd, on_cmd.clone());
+    let buttons = vec![
+        button("update-skip", tr("Пропустить", "Skip"), theme.surface2, theme.text2, UiCommand::SkipUpdate(news.build)),
+        button("update-later", tr("Позже", "Later"), theme.surface2, theme.text, UiCommand::CancelModal),
+        button("update-now", tr("Обновить", "Update"), theme.accent, theme.on_accent, UiCommand::Update),
+    ];
+    let title = trf!("Вышла сборка {}", "Build {} is out", news.build);
+    modal_shell("modal-update", title, 340.0, theme, on_cmd.clone(), body, buttons)
 }
 
 fn render_url_list_modal(urls: &[String], theme: &ThemePalette, on_cmd: CommandSink) -> AnyElement {

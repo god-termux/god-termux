@@ -29,7 +29,9 @@ yay -S имя           # собрать из AUR
 ## Окна
 
 Программа с окном запускается как обычная команда и открывается отдельной вкладкой. Нужна поддержка Wayland, X11 нет.
-Для Chromium и Electron: `--ozone-platform=wayland --no-sandbox --disable-gpu`.
+Chromium (`pacman -S chromium`) запускается командой `chromium`: нужные флаги лежат в `/etc/chromium-flags.conf`, их пишет приложение.
+Свои добавляйте в `~/.config/chromium-flags.conf`. Если с видеокартой он рисует неверно или падает, впишите туда `--disable-gpu`.
+Для Electron: `--ozone-platform=wayland --no-sandbox --disable-gpu`.
 
 ## Видеокарта
 

@@ -59,6 +59,8 @@ const ARCH_BASE_LIBPATH_BUF: ([u8; 1024], usize) = make_cstr(&[
     PFX,
     b"/arch/usr/lib",
 ]);
+/// `libgbm.so.1` для Chromium, пока включена видеокарта (см. `gbm.rs`).
+const GBM_LIB_BUF: ([u8; 512], usize) = make_cstr(&[PFX, b"/var/lib/garch/gpu/gbm/libgbm.so.1"]);
 const ARCH_LIB_DIR_BUF: ([u8; 512], usize) = make_cstr(&[PFX, b"/arch/usr/lib"]);
 const ARCH_LIB_DIRS_BUF: ([u8; 512], usize) = make_cstr(&[PFX, b"/var/lib/garch/runtime/libdirs"]);
 const ARCH_SRC_LIBC_BUF: ([u8; 512], usize) =
@@ -133,6 +135,14 @@ pub fn arch_base_libpath_bytes() -> &'static [u8] {
 #[inline(always)]
 pub fn arch_lib_dir_cstr() -> *const c_char {
     ARCH_LIB_DIR_BUF.0.as_ptr() as *const c_char
+}
+#[inline(always)]
+pub fn gbm_lib_cstr() -> *const c_char {
+    GBM_LIB_BUF.0.as_ptr() as *const c_char
+}
+#[inline(always)]
+pub fn gbm_dir_bytes() -> &'static [u8] {
+    &GBM_LIB_BUF.0[..GBM_LIB_BUF.1 - b"/libgbm.so.1".len()]
 }
 /// Список папок, которые названы только в RUNPATH библиотек Arch.
 #[inline(always)]

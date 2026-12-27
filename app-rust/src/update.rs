@@ -167,11 +167,13 @@ pub fn check(core: &Shared, by_hand: bool) {
         let step = match latest() {
             Ok(news) if mine > 0 && news.build > mine && news.mine().is_some() => {
                 let ready = news.mine().is_some_and(|a| whole(&file(news.build), a));
-                // Окно открывают заново часто, об одной сборке хватит одного сообщения.
+                // Окно открывают заново часто, об одной сборке хватит одного вопроса.
                 let told = state().news.is_some_and(|old| old.build == news.build);
-                if !by_hand && !told {
-                    crate::jni_bridge::toast(&trf!("Есть обновление God Terminal: сборка {}", "God Terminal update: build {}", news.build));
+                let mut c = lock(&core);
+                if !by_hand && !told && c.ui.skipped_build != news.build {
+                    c.offer = Some(news.clone());
                 }
+                drop(c);
                 own().get_or_insert_default().news = Some(news);
                 if ready { Step::Ready } else { Step::Found }
             }
@@ -316,16 +318,20 @@ fn whole(path: &Path, apk: &Apk) -> bool {
 }
 
 #[cfg(test)]
-pub fn pretend(step: Step, news: bool) {
+pub fn sample() -> News {
     let apk = Apk { url: format!("{FILES}x/y.apk"), size: 64 << 20, sha256: "0".repeat(64) };
-    let news = news.then(|| News {
+    News {
         build: 52,
         date: "2026-12-27".into(),
         ru: "• nvim и другие программы работают на старых Android\n• Виджеты над терминалом".into(),
         en: "• nvim and other programs work on older Android\n• Widgets above the terminal".into(),
         apk: [(std::env::consts::ARCH.to_string(), apk)].into(),
-    });
-    *own() = Some(State { step, news });
+    }
+}
+
+#[cfg(test)]
+pub fn pretend(step: Step, news: bool) {
+    *own() = Some(State { step, news: news.then(sample) });
 }
 
 #[cfg(test)]

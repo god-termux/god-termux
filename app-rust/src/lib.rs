@@ -131,6 +131,8 @@ struct Core {
     reload: bool,
     /// Нажата системная «Назад». Что закрыть, решает [`Root::back`].
     back: bool,
+    /// Новая сборка, о которой ещё не спросили.
+    offer: Option<update::News>,
 }
 
 type Shared = Arc<Mutex<Core>>;
@@ -1403,6 +1405,17 @@ impl Root {
                 }
                 self.modal = ModalState::None;
             }
+            UiCommand::Update => {
+                self.modal = ModalState::None;
+                self.handle_page(PageCmd::OpenMod(pages::PageKind::Update), cx);
+                update::download(&self.core);
+            }
+            UiCommand::SkipUpdate(build) => {
+                self.modal = ModalState::None;
+                let mut c = lock(&self.core);
+                c.ui.skipped_build = build;
+                c.save_state();
+            }
             UiCommand::OpenContextMenu => self.modal = ModalState::ContextMenu,
             UiCommand::OpenUrlPicker => {
                 let urls = lock(&self.core)
@@ -1629,6 +1642,19 @@ impl Root {
             } else {
                 self.to_top = None;
             }
+        }
+    }
+
+    /// Предлагает новую сборку, когда на экране терминал и поверх него ничего не открыто.
+    fn offer_update(&mut self, page: bool) {
+        let busy = page || self.drawer_open || self.radial.is_some() || self.window_focus.is_some() || !matches!(self.modal, ModalState::None);
+        let offer = {
+            let mut c = lock(&self.core);
+            if busy || c.editor.is_some() { None } else { c.offer.take() }
+        };
+        if let Some(news) = offer {
+            self.modal = ModalState::Update(news);
+            self.sync_route();
         }
     }
 
@@ -1891,6 +1917,7 @@ impl Render for Root {
             }
         }
         self.refresh_sessions();
+        self.offer_update(page_data.kind.is_some());
         let props = self.props();
         let theme = ThemePalette::for_mode(self.dark);
         let ins = window.insets();
@@ -2179,14 +2206,15 @@ fn android_main(app: android_activity::AndroidApp) {
             reload: false,
             back: false,
             fullscreen: false,
+            offer: None,
         }))
     }).clone();
     if !started {
         // Язык телефона мог смениться.
         i18n::set(lock(&core).ui.language);
         lock(&core).reopen(tx.clone());
-        update::auto(&core);
     }
+    update::auto(&core);
     gpu_driver::start(&app, &core);
     let (blink_ms, alive) = {
         let c = lock(&core);

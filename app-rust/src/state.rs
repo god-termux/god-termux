@@ -18,6 +18,8 @@ pub(crate) struct Ui {
     pub asked_background: bool,
     /// При запуске смотреть на GitHub, вышла ли новая сборка.
     pub updates: bool,
+    /// Об этой сборке просили не напоминать.
+    pub skipped_build: u64,
 }
 
 impl Default for Ui {
@@ -33,6 +35,7 @@ impl Default for Ui {
             language: Default::default(),
             asked_background: false,
             updates: true,
+            skipped_build: 0,
         }
     }
 }

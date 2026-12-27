@@ -8,7 +8,19 @@ state=$P/var/lib/garch
 client=$P/libexec/garch-pacman
 export PATH="$P/bin:/system/bin"
 unset FHS_ARCH FHS_OFF FHS_EXE LD_LIBRARY_PATH
-die() { echo "garch: $*" >&2; exit 1; }
+# The language of the app: its own setting, then the system.
+t() {
+    if [[ -z ${language:-} ]]; then
+        local state=
+        [[ ! -r $HOME/.termux/god-ui.json ]] || state=$(<"$HOME/.termux/god-ui.json")
+        if [[ $state =~ \"language\":\ *\"(ru|en)\" ]]; then language=${BASH_REMATCH[1]}
+        elif [[ $(/system/bin/getprop persist.sys.locale) == ru* ]]; then language=ru
+        else language=en; fi
+    fi
+    if [[ $language == ru ]]; then printf '%s\n' "$1"; else printf '%s\n' "$2"; fi
+}
+# die RUSSIAN ENGLISH, or one text for both.
+die() { echo "garch: $(t "$1" "${2:-$1}")" >&2; exit 1; }
 arch_ready() {
     [[ -x $R/usr/lib/ld-linux-aarch64.so.1 && -f $R/usr/lib/libc.so.6 && -x $R/usr/bin/bash ]]
 }
@@ -26,15 +38,16 @@ check_gpg() {
 }
 termux_fallback() {
     trap - EXIT
-    echo 'Arch не запустился. Открываю Termux. Для повтора выполните garch start.' >&2
+    t 'Arch не запустился. Открываю Termux. Для повтора выполните garch start.' \
+        'Arch did not start. Opening Termux. To try again run garch start.' >&2
     export PATH="$P/bin"
     exec "$P/bin/login"
 }
 first_start() (
     # Serialize fresh installs across panes. Close the lock before entering Bash.
-    flock -n 9 || die "Установка Arch уже идёт в другой сессии"
+    flock -n 9 || die "Установка Arch уже идёт в другой сессии" "Another session is installing Arch"
     if installed; then exit 0; fi
-    [[ -f $state/owner || ( ! -e $R && ! -e $state ) ]] || die "Каталог Arch уже есть, чужие файлы сохранены"
+    [[ -f $state/owner || ( ! -e $R && ! -e $state ) ]] || die "Каталог Arch уже есть, чужие файлы сохранены" "The Arch folder already exists, it was left as it is"
     # The normal login profile runs this after unpacking a fresh Termux prefix.
     local stage=$P/etc/profile.d/01-termux-bootstrap-second-stage-fallback.sh
     if [[ -f $stage ]]; then
@@ -45,12 +58,12 @@ first_start() (
     local update
     for update in "$P"/var/lib/dpkg/updates/[0-9]*; do
         [[ -f $update && ${update##*/} =~ ^[0-9]+$ ]] || continue
-        echo 'Завершаю прерванную настройку пакетов Termux…'
+        t 'Завершаю прерванную настройку пакетов Termux…' 'Finishing the interrupted setup of Termux packages…'
         DEBIAN_FRONTEND=noninteractive "$P/bin/dpkg" --force-confold --configure -a </dev/null ||
-            die "Не удалось завершить настройку пакетов Termux. Проверьте dpkg --audit"
+            die "Не удалось завершить настройку пакетов Termux. Проверьте dpkg --audit" "Could not finish setting up Termux packages. Check dpkg --audit"
         break
     done
-    echo 'Первая сессия Arch Linux ARM. Загружаю базовые пакеты…'
+    t 'Первая сессия Arch Linux ARM. Загружаю базовые пакеты…' 'First Arch Linux ARM session. Downloading the base packages…'
     if ! dependencies_ready || ! check_gpg 2>/dev/null; then
         # apt -y does not answer dpkg's conffile prompts. Keep local settings
         # during bootstrap only, without changing interactive pkg defaults.
@@ -66,6 +79,8 @@ usage() {
     echo 'garch gpu [on | off | bench]'
     echo 'garch pacman -Syu | -S | -R | -Q | -Qk | -Ss | -Si | -Qi [PACKAGE...]'
 }
+# For yay and its helpers: prints one of two texts in the language of the app.
+if [[ ${1:-} == say ]]; then t "$2" "$3"; exit 0; fi
 cmd=${1:-shell}
 shift || :
 case "$cmd" in
@@ -75,16 +90,16 @@ case "$cmd" in
     init|run|shell|update|install|remove|search|list|check|pacman|gpu) ;;
     *) usage >&2; exit 2 ;;
 esac
-[[ $P == /* && $P != / && ! -L $R && ! -L $state ]] || die "Недопустимый корень Arch"
-[[ $(id -u) != 0 ]] || die "Запускайте от пользователя приложения"
-[[ -f $S/.ok ]] && (cd "$S" && sha256sum --quiet -c SHA256SUMS) || die "Проверьте установку FHS"
+[[ $P == /* && $P != / && ! -L $R && ! -L $state ]] || die "Недопустимый корень Arch" "Invalid Arch root"
+[[ $(id -u) != 0 ]] || die "Запускайте от пользователя приложения" "Run this as the user of the app"
+[[ -f $S/.ok ]] && (cd "$S" && sha256sum --quiet -c SHA256SUMS) || die "Проверьте установку FHS" "The FHS files are damaged"
 if [[ $cmd == start ]]; then
     fresh=
     if ! installed; then first_start; fresh=1; fi
     cmd=shell
 fi
 if [[ $cmd != init ]]; then
-    [[ -f $R/.garch-ready && -f $state/owner ]] || die "Сначала выполните garch init"
+    [[ -f $R/.garch-ready && -f $state/owner ]] || die "Сначала выполните garch init" "Run garch init first"
 fi
 
 # Mesa's Vulkan driver for Mali that talks to the Android kernel driver. MIT, built by
@@ -105,6 +120,30 @@ gpu_enabled() { [[ -n $gpu_device && -f $gpu/on && -f $gpu/$gpu_driver && -r $gp
 gpu_packages() {
     [[ -e $R/usr/lib/libEGL_mesa.so.0 && -e $R/usr/lib/libvulkan.so.1 && -e $R/usr/lib/libSPIRV-Tools.so ]]
 }
+# Chromium reads /etc/chromium-flags.conf before the user's own file. A file without our mark is left alone.
+chromium_setup() {
+    local file=$R/etc/chromium-flags.conf mark='# God Terminal' want flags='--ozone-platform=wayland --no-sandbox --password-store=basic'
+    # Written before Chromium is installed too, so that it starts right after pacman.
+    [[ -d $R/etc ]] || return 0
+    if gpu_enabled; then
+        # Frames go to the window without a copy: libvulkan-god.so is also the libgbm.so.1 of Chromium (gbm.rs, exec.rs).
+        # Its window code opens a DRM node, this file stands in for it.
+        [[ -e $gpu/gbm/god-render-node && $gpu/gbm/libgbm.so.1 -ef $S/libvulkan-god.so ]] || {
+            mkdir -p "$gpu/gbm" && : >"$gpu/gbm/god-render-node" && ln -sfn "$S/libvulkan-god.so" "$gpu/gbm/libgbm.so.1" || return 0
+        }
+        flags+=" --ignore-gpu-blocklist --use-gl=angle --use-angle=vulkan --enable-gpu-rasterization"
+        flags+=" --disable-features=Vulkan,DefaultANGLEVulkan,VulkanFromANGLE --render-node-override=$gpu/gbm/god-render-node"
+    else
+        flags+=" --disable-gpu"
+    fi
+    want=$mark$'\n'$flags
+    if [[ -e $file ]]; then
+        local have
+        have=$(<"$file")
+        [[ $have == "$mark"* && $have != "$want" ]] || return 0
+    fi
+    printf '%s\n' "$want" >"$file.new" && mv "$file.new" "$file" || :
+}
 gpu_unpack() {
     if [[ $gpu_url == *.deb ]]; then
         "$P/bin/dpkg-deb" --fsys-tarfile "$gpu/download" |
@@ -121,17 +160,6 @@ gpu_call() (
     guest /usr/bin/timeout 90 /usr/bin/env GOD_VK_DRIVER="$gpu/$gpu_driver" MESA_LOG_LEVEL=error MESA_VK_WSI_DEBUG=sw \
         MESA_VK_IGNORE_CONFORMANCE_WARNING=1 /bin/bash --noprofile --norc -c 'enable -f "$1" "$2" && "$2"' bash "$S/libvulkan-god.so" "$1"
 )
-# The language of the app: its own setting, then the system.
-t() {
-    if [[ -z ${language:-} ]]; then
-        local state=
-        [[ ! -r $HOME/.termux/god-ui.json ]] || state=$(<"$HOME/.termux/god-ui.json")
-        if [[ $state =~ \"language\":\ *\"(ru|en)\" ]]; then language=${BASH_REMATCH[1]}
-        elif [[ $(/system/bin/getprop persist.sys.locale) == ru* ]]; then language=ru
-        else language=en; fi
-    fi
-    if [[ $language == ru ]]; then printf '%s\n' "$1"; else printf '%s\n' "$2"; fi
-}
 # Everything the driver needs, without turning it on.
 gpu_prepare() {
     [[ -n $gpu_device && -r $gpu_device && -w $gpu_device ]] ||
@@ -238,6 +266,7 @@ guest() {
         wayland+=(GOD_VK_DRIVER="$gpu/$gpu_driver" VK_DRIVER_FILES="$gpu/icd.json" MESA_LOADER_DRIVER_OVERRIDE=zink
             LIBGL_ALWAYS_SOFTWARE=1 MESA_VK_WSI_DEBUG=sw MESA_VK_IGNORE_CONFORMANCE_WARNING=1 MESA_LOG_LEVEL=error)
     fi
+    chromium_setup
     if [[ ${GARCH_COMPAT:-0} == 1 ]]; then runner=("$S/fhs-run"); fi
     exec /system/bin/env -i HOME="$HOME" TERM="${TERM:-xterm-256color}" LANG=C.UTF-8 \
         PREFIX="$P" FHS_ARCH=1 COLORTERM=truecolor LOCPATH="$R/usr/lib/locale" USER="$(id -un)" GARCH_SHELL="${GARCH_SHELL:-}" \
@@ -245,19 +274,19 @@ guest() {
         "${wayland[@]}" LD_PRELOAD="$S/libfhs-bionic.so" "${runner[@]}" "$P/bin/sh" -c 'exec "$@"' sh "$@"
 }
 prepare_guest() {
-    arch_ready || die "Не найдены glibc или Bash из Arch. Повторите garch init"
-    "$S/fhs-run" --prepare-arch-loader || die "Не удалось подготовить загрузчик Arch для Android"
+    arch_ready || die "Не найдены glibc или Bash из Arch. Повторите garch init" "glibc or Bash of Arch is missing. Run garch init again"
+    "$S/fhs-run" --prepare-arch-loader || die "Не удалось подготовить загрузчик Arch для Android" "Could not prepare the Arch loader for Android"
     # Older versions wrote the marker without ever executing Arch Bash.
     if [[ $cmd == init || ! -f $R/.garch-ready || $state/runtime -nt $R/.garch-ready ]]; then
         (guest /bin/bash --noprofile --norc -ec '[[ $FHS_ARCH == 1 ]] && /usr/bin/true && :') ||
-            die "Не удалось запустить Bash и coreutils из Arch"
+            die "Не удалось запустить Bash и coreutils из Arch" "Could not start Bash and coreutils of Arch"
         touch "$R/.garch-ready"
     fi
 }
 # Never share a config, keyring, db, cache, or hook directory with native pkg.
 setup() {
     if [[ ! -f $state/owner ]]; then
-        [[ ! -e $R && ! -e $state ]] || die "Каталог Arch уже есть, чужие файлы сохранены"
+        [[ ! -e $R && ! -e $state ]] || die "Каталог Arch уже есть, чужие файлы сохранены" "The Arch folder already exists, it was left as it is"
         mkdir -p "$P/var/lib"
         mkdir -m700 "$state"
         touch "$state/owner"
@@ -271,7 +300,7 @@ setup() {
         "${gpg[@]}" --dearmor <"$P/share/garch/archlinuxarm.gpg" >"$tmp/source.gpg"
         "${gpg[@]}" --no-default-keyring --keyring "$tmp/source.gpg" \
             --export "$key" >"$tmp/pubring.gpg"
-        [[ -s $tmp/pubring.gpg ]] || die "Нет ключа Arch Linux ARM"
+        [[ -s $tmp/pubring.gpg ]] || die "Нет ключа Arch Linux ARM" "The Arch Linux ARM key is missing"
         echo "$key:6:" | "${gpg[@]}" --import-ownertrust
         "${gpg[@]}" --check-trustdb
         mv -T "$tmp" "$state/gnupg"
@@ -298,6 +327,8 @@ CONF
 opts=()
 if [[ ${1:-} == --yes ]]; then opts+=(--noconfirm); shift; fi
 pc() {
+    # Chromium of Arch Linux ARM needs libatomic, but its package does not say so.
+    if [[ ${1:-} == -Syu && " $* " == *" chromium "* ]]; then set -- "$@" libatomic; fi
     # The stable usr path may be a symlink after moving the app prefix.
     local root
     root=$(cd "$R" && pwd -P)
@@ -329,8 +360,7 @@ shell_assets() {
 greeting() {
     [[ -t 1 && ! -e $HOME/.hushlogin ]] || return 0
     local b=$'\e[1m' u=$'\e[4m' n=$'\e[0m'
-    cat <<MOTD
-${b}Добро пожаловать в god-termux!${n}
+    t "${b}Добро пожаловать в god-termux!${n}
 Это Arch Linux на телефоне, без root.
 
 ${b}GitHub:${n}
@@ -347,8 +377,24 @@ ${b}Команда pkg${n} работает в сессии Termux:
 Настройки → Arch Linux ARM
 
 Скрыть это: touch ~/.hushlogin
+" "${b}Welcome to god-termux!${n}
+This is Arch Linux on your phone, without root.
 
-MOTD
+${b}GitHub:${n}
+${u}https://github.com/god-termux/god-termux${n}
+
+${b}Programs:${n}
+ - Search:    pacman -Ss <word>
+ - Install:   pacman -S <package>
+ - Upgrade:   pacman -Syu
+ - Remove:    pacman -R <package>
+ - With yay:  yay -S <package>
+
+${b}The pkg command${n} works in a Termux session:
+Settings → Arch Linux ARM
+
+Hide this: touch ~/.hushlogin
+"
 }
 # One-time changes for Arch installed by an older APK. Failures are retried later.
 upgrade_shell() (
@@ -368,9 +414,9 @@ upgrade_shell() (
     [[ ! -f $state/shell-deps-v1 ]] || exit 0
     if [[ ! -e $R/usr/bin/diff ]]; then
         [[ -x $client ]] && dependencies_ready || exit 0
-        echo 'Добавляю в Arch пакеты для оформления (один раз)…'
+        t 'Добавляю в Arch пакеты для оформления (один раз)…' 'Adding packages for the shell to Arch (once)…'
         opts=(--noconfirm)
-        pc -Syu --needed diffutils || { echo 'garch: не получилось, повторю в следующий раз' >&2; exit 0; }
+        pc -Syu --needed diffutils || { t 'garch: не получилось, повторю в следующий раз' 'garch: this failed, the next session tries again' >&2; exit 0; }
     fi
     touch "$state/shell-deps-v1"
 ) 9>"$P/tmp/garch-shell.lock"
@@ -386,12 +432,13 @@ add_tools() (
         if [[ -z ${fresh:-} ]]; then
             # Arch is in use already: do not spend mobile data without asking.
             [[ -t 0 && -t 1 ]] || exit 0
-            read -r -p 'Добавить в Arch git и инструменты сборки для yay? До 165 МБ загрузки, 800 МБ на диске [Y/n] ' answer || { echo; exit 0; }
+            read -r -p "$(t 'Добавить в Arch git и инструменты сборки для yay? До 165 МБ загрузки, 800 МБ на диске [Y/n]' \
+                'Add git and build tools for yay to Arch? Up to 165 MB to download, 800 MB on disk [Y/n]') " answer || { echo; exit 0; }
             if [[ $answer == [nNнН]* ]]; then touch "$state/tools-v1"; exit 0; fi
         fi
-        echo 'Ставлю git и инструменты сборки для yay…'
+        t 'Ставлю git и инструменты сборки для yay…' 'Installing git and build tools for yay…'
         opts=(--noconfirm)
-        pc -Syu --needed pacman base-devel git || { echo 'garch: не получилось, повторю в следующий раз' >&2; exit 0; }
+        pc -Syu --needed pacman base-devel git || { t 'garch: не получилось, повторю в следующий раз' 'garch: this failed, the next session tries again' >&2; exit 0; }
     fi
     touch "$state/tools-v1"
 ) 9>"$P/tmp/garch-shell.lock"
@@ -400,7 +447,7 @@ if [[ $cmd == run || $cmd == shell ]]; then
     if [[ $cmd == shell ]]; then
         set -- /bin/bash --noprofile --rcfile "$P/share/garch/bashrc" -i
     fi
-    (( $# )) || die "Укажите команду"
+    (( $# )) || die "Укажите команду" "Name a command"
     if [[ $cmd == shell ]]; then
         upgrade_shell
         add_tools
@@ -429,7 +476,7 @@ if [[ $cmd == gpu ]]; then
     exit 0
 fi
 [[ -x $client ]] && dependencies_ready ||
-    die "Нужны клиент из APK и зависимости Termux. Выполните pkg install gnupg libgcrypt gpgme libarchive libandroid-glob"
+    die "Нужны клиент из APK и зависимости Termux. Выполните pkg install gnupg libgcrypt gpgme libarchive libandroid-glob" "The client from the APK and Termux packages are needed. Run pkg install gnupg libgcrypt gpgme libarchive libandroid-glob"
 if [[ $cmd == pacman ]]; then
     case "${1:-}" in
         -Syu) cmd=update ;; -S) cmd=install ;; -R) cmd=remove ;; -Q) cmd=list ;;
@@ -439,26 +486,26 @@ if [[ $cmd == pacman ]]; then
     shift
 fi
 for arg in "$@"; do
-    [[ $arg =~ ^[a-zA-Z0-9_+@][a-zA-Z0-9_+.@-]*$ ]] || die "Некорректное имя пакета: $arg"
+    [[ $arg =~ ^[a-zA-Z0-9_+@][a-zA-Z0-9_+.@-]*$ ]] || die "Некорректное имя пакета: $arg" "Invalid package name: $arg"
 done
 case "$cmd" in
     init)
         (( $# == 0 )) || die "garch init [--yes]"
-        check_gpg || die "Не удалось запустить GnuPG. Выполните pkg install gnupg libgcrypt"
+        check_gpg || die "Не удалось запустить GnuPG. Выполните pkg install gnupg libgcrypt" "Could not start GnuPG. Run pkg install gnupg libgcrypt"
         setup
         base=(glibc bash coreutils grep sed findutils tar gzip diffutils)
         pc -Syu --needed "${base[@]}"
         pc -Q "${base[@]}" >/dev/null
-        arch_ready || die "Не установлены glibc или Bash из Arch"
+        arch_ready || die "Не установлены glibc или Bash из Arch" "glibc or Bash of Arch is not installed"
         if [[ ! -e $R/etc/os-release && ! -L $R/etc/os-release ]]; then
             ln -s ../usr/lib/os-release "$R/etc/os-release"
         fi
         prepare_guest
         touch "$state/shell-deps-v1"
-        echo 'Arch Linux ARM готов. Вход: garch shell' ;;
+        t 'Arch Linux ARM готов. Вход: garch shell' 'Arch Linux ARM is ready. Enter it with garch shell' ;;
     update) pc -Syu "$@"; prepare_guest ;;
     install|remove|search|-Si|-Qi)
-        (( $# )) || die "Укажите пакет"
+        (( $# )) || die "Укажите пакет" "Name a package"
         case "$cmd" in
             install) pc -Syu --needed "$@"; prepare_guest ;;
             remove) pc -R "$@" ;;

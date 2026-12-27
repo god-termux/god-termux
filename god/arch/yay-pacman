@@ -20,11 +20,14 @@ while (( $# )); do
             [[ ${2:-} == "$expected" ]] || exit 2
             shift 2; continue ;;
         --root=*|--config=*|--cachedir=*|--gpgdir=*|--dbpath*|--hookdir*|--logfile*|--sysroot*|-b*|-r*)
-            echo "yay: путь задан приложением ($1)" >&2; exit 2 ;;
+            "$P/bin/garch" say "yay: путь задан приложением ($1)" "yay: this path is set by the app ($1)" >&2; exit 2 ;;
         *) args+=("$1") ;;
     esac
     shift
 done
+# Chromium of Arch Linux ARM needs libatomic, but its package does not say so.
+line=" ${args[*]} "
+if [[ $line =~ \ -S[yu]*\  && $line =~ [\ /]chromium\  ]]; then args+=(libatomic); fi
 exec /system/bin/env -i HOME="$HOME" PREFIX="$P" PATH="$P/libexec/god-hook-bin:$P/bin:/system/bin" TMPDIR="$P/tmp" LANG=C.UTF-8 \
     GARCH_ROOT="$root" LD_PRELOAD="$S/libfhs-nolink.so:$S/libfhs-bionic.so" \
     "$P/libexec/garch-pacman" --root "$root" --config "$state/pacman.conf" --dbpath "$root/var/lib/pacman" \

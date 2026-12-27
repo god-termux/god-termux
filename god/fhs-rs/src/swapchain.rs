@@ -324,6 +324,9 @@ driver_functions! {
     destroy_fence = "vkDestroyFence": fn(Object, Handle, *const c_void);
     wait_fences = "vkWaitForFences": fn(Object, u32, *const Handle, u32, u64);
     reset_fences = "vkResetFences": fn(Object, u32, *const Handle);
+    fence_fd = "vkGetFenceFdKHR": fn(Object, *const fence::FenceFd, *mut c_int);
+    import_semaphore = "vkImportSemaphoreFdKHR": fn(Object, *const fence::SemaphoreFd);
+    destroy_device = "vkDestroyDevice": fn(Object, *const c_void);
 }
 
 /// Вызывает функцию драйвера. Без неё программа получает обычную ошибку Vulkan.
@@ -335,6 +338,10 @@ macro_rules! call {
         }
     };
 }
+
+// Ниже макроса, потому что оба файла им пользуются.
+pub mod fence;
+mod gbm;
 
 #[repr(C)]
 struct Interface {
@@ -1108,6 +1115,15 @@ unsafe extern "C" fn our_device_idle(device: Object) -> Status {
     QUEUE.with(|| unsafe { call!(device_idle(device)) })
 }
 
+unsafe extern "C" fn our_destroy_device(device: Object, alloc: *const c_void) {
+    // SAFETY: устройством больше никто не пользуется, это обещает программа.
+    unsafe {
+        fence::leave(device);
+        gbm::leave(device);
+        call!(destroy_device(device, alloc));
+    }
+}
+
 static CREATE_DEVICE: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
 static FIND: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
 
@@ -1142,6 +1158,7 @@ unsafe extern "C" fn create_device(physical: Object, info: *const DeviceInfo, al
             let find: Option<Lookup> = mem::transmute(FIND.load(Relaxed));
             if let Some(find) = find {
                 load(*out, find);
+                gbm::enter(*out);
             }
         }
         result
@@ -1174,6 +1191,11 @@ fn replace(name: &CStr) -> Option<Function> {
         b"vkQueueBindSparse" => our_bind_sparse as *const c_void,
         b"vkQueueWaitIdle" => our_queue_idle as *const c_void,
         b"vkDeviceWaitIdle" => our_device_idle as *const c_void,
+        b"vkDestroyDevice" => our_destroy_device as *const c_void,
+        b"vkCreateFence" => fence::our_create_fence as *const c_void,
+        b"vkDestroyFence" => fence::our_destroy_fence as *const c_void,
+        b"vkGetFenceFdKHR" => fence::our_fence_fd as *const c_void,
+        b"vkImportSemaphoreFdKHR" => fence::our_import_semaphore as *const c_void,
         _ => return None,
     };
     // SAFETY: любую функцию Vulkan загрузчик получает под этим общим типом.
@@ -1193,6 +1215,7 @@ pub fn hook(name: &CStr, found: Function) -> Option<Function> {
             FIND.store(found, Relaxed);
             replace(name)
         }
-        _ => replace(name),
+        // SAFETY: подпись совпадает с подменяемой функцией.
+        other => fence::hook(other, found).map(|ours| unsafe { mem::transmute::<*const c_void, Function>(ours) }).or_else(|| replace(name)),
     }
 }

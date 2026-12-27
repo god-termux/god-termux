@@ -9,12 +9,14 @@ if missing && { : >/dev/tty; } 2>/dev/null; then
     (
         flock 9
         missing || exit 0
-        echo 'Для пакетов из AUR нужны инструменты сборки. Ставлю их в Arch, это один раз.'
+        "$PREFIX/bin/garch" say 'Для пакетов из AUR нужны инструменты сборки. Ставлю их в Arch, это один раз.' \
+            'AUR packages need build tools. Installing them in Arch, this happens once.' 9>&-
         "$PREFIX/bin/garch" install pacman base-devel git 9>&-
     ) </dev/tty >/dev/tty 2>&1 9>"$PREFIX/tmp/garch-aur.lock" || :
 fi
 if missing; then
-    echo "yay: для сборки AUR нужен $tool. Установите: pacman -S pacman base-devel git" >&2
+    "$PREFIX/bin/garch" say "yay: для сборки AUR нужен $tool. Установите: pacman -S pacman base-devel git" \
+        "yay: $tool is needed to build AUR packages. Install it: pacman -S pacman base-devel git" >&2
     exit 1
 fi
 # The package is installed at once and then only takes up space: compressing it with xz takes minutes.

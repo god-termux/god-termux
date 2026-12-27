@@ -343,6 +343,20 @@ pub unsafe fn envexe(
     r
 }
 
+/// Chromium и программы на нём узнаются по файлу данных рядом с программой.
+unsafe fn is_chromium(file: *const c_char) -> bool {
+    const DATA: &[u8] = b"icudtl.dat\0";
+    let file = unsafe { c_slice(file) };
+    let mut path = [0u8; 512];
+    let Some(dir) = file.iter().rposition(|&b| b == b'/').map(|at| &file[..at + 1]) else { return false };
+    if dir.len() + DATA.len() > path.len() {
+        return false;
+    }
+    path[..dir.len()].copy_from_slice(dir);
+    path[dir.len()..][..DATA.len()].copy_from_slice(DATA);
+    unsafe { rexists(path.as_ptr().cast()) }
+}
+
 /// Папки для `--library-path`: общая, из RUNPATH самой программы и из RUNPATH системных библиотек.
 /// Загрузчик открывает папки из RUNPATH прямым системным вызовом, и путь `/usr` для него чужой.
 unsafe fn arch_libpath(mem: &mut PrepMem, file: *const c_char) -> *mut c_char {
@@ -365,7 +379,8 @@ unsafe fn arch_libpath(mem: &mut PrepMem, file: *const c_char) -> *mut c_char {
         shared_len = n.max(0) as usize;
         let _ = unsafe { syscall1(SYS_close, fd) };
     }
-    if own_len == 0 && shared_len == 0 {
+    let gbm = unsafe { rexists(gbm_lib_cstr()) && is_chromium(file) };
+    if own_len == 0 && shared_len == 0 && !gbm {
         return default_out;
     }
 
@@ -373,7 +388,7 @@ unsafe fn arch_libpath(mem: &mut PrepMem, file: *const c_char) -> *mut c_char {
     let parts = 1 + own.iter().filter(|&&b| b == b':').count();
     let base = arch_base_libpath_bytes();
     let aroot = arch_root_bytes();
-    let size = base.len() + 1 + own.len() + parts * (aroot.len() + 1) + shared_len;
+    let size = gbm_dir_bytes().len() + 1 + base.len() + 1 + own.len() + parts * (aroot.len() + 1) + shared_len;
     let joined = unsafe { mem.alloc(size) };
     if joined.is_null() {
         return default_out;
@@ -383,6 +398,10 @@ unsafe fn arch_libpath(mem: &mut PrepMem, file: *const c_char) -> *mut c_char {
         unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), joined.add(pos), bytes.len()) };
         pos += bytes.len();
     };
+    if gbm {
+        push(gbm_dir_bytes());
+        push(b":");
+    }
     push(base);
     for dir in own.split(|&b| b == b':') {
         if dir.starts_with(b"/usr/") || dir.starts_with(b"/lib/") {

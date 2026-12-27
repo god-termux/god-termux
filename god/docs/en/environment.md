@@ -29,7 +29,9 @@ yay -S name          # build from the AUR
 ## Windows
 
 Start a program with a window like any command, it opens in its own tab. It needs Wayland support, there is no X11.
-For Chromium and Electron: `--ozone-platform=wayland --no-sandbox --disable-gpu`.
+Chromium (`pacman -S chromium`) starts with the command `chromium`: the app writes the flags it needs to `/etc/chromium-flags.conf`.
+Add your own to `~/.config/chromium-flags.conf`. If it draws wrong or crashes with the GPU, put `--disable-gpu` there.
+For Electron: `--ozone-platform=wayland --no-sandbox --disable-gpu`.
 
 ## GPU
 

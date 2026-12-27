@@ -85,8 +85,12 @@ unsafe extern "C" fn create_instance(info: *const InstanceInfo, alloc: *const c_
     // SAFETY: указатели проверены, их содержимое задаёт Vulkan.
     unsafe {
         let engine = (*info).app.as_ref().map_or(ptr::null(), |app| app.engine);
-        if !engine.is_null() && CStr::from_ptr(engine).to_bytes().ends_with(b"zink") {
-            ZINK.store(true, Relaxed);
+        if !engine.is_null() {
+            let engine = CStr::from_ptr(engine).to_bytes();
+            if engine.ends_with(b"zink") {
+                ZINK.store(true, Relaxed);
+            }
+            swapchain::fence::ANGLE.fetch_or(engine == b"ANGLE", Relaxed);
         }
         let next: CreateInstance = mem::transmute(CREATE.load(Relaxed));
         next(info, alloc, out)

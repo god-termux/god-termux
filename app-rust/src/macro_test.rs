@@ -318,6 +318,39 @@ fn update_page_shows_every_step() {
 }
 
 #[test]
+fn a_new_build_is_offered_once() {
+    let offer = |s: &Screen| lock(&s.core).offer = Some(crate::update::sample());
+    let open = |s: &Screen| PLACES.with(|p| p.borrow().contains_key("update-now"));
+    screen(move |s| {
+        // Страницу не перекрывает, ждёт терминала.
+        offer(s);
+        pages::open(&s.core, pages::PageKind::Settings);
+        s.draw();
+        assert!(!open(s));
+        lock(&s.core).pages.kind = None;
+        s.draw();
+        s.draw();
+        s.shot("u6-offer");
+        assert!(open(s));
+        s.tap("update-later");
+        s.draw();
+        assert!(!open(s) && lock(&s.core).ui.skipped_build == 0);
+        offer(s);
+        s.draw();
+        s.draw();
+        s.tap("update-skip");
+        s.draw();
+        assert!(!open(s) && lock(&s.core).ui.skipped_build == 52);
+        crate::i18n::set(crate::i18n::Lang::En);
+        offer(s);
+        s.draw();
+        s.draw();
+        s.shot("u7-offer-en");
+        crate::i18n::set(crate::i18n::Lang::Ru);
+    });
+}
+
+#[test]
 fn settings_speak_two_languages_and_are_searched_in_both() {
     screen(|s| {
         pages::open(&s.core, pages::PageKind::Settings);
