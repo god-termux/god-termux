@@ -8,7 +8,7 @@ import pathlib, subprocess, sys, tempfile
 import numpy as np
 
 HERE = pathlib.Path(__file__).resolve().parent
-N, FINE, SIDE = 192, 3, 56
+N, FINE, SIDE = 192, 3, 59
 at = ((np.arange(N * FINE) + 0.5) * SIDE / (N * FINE) - SIDE / 2).astype("f4")
 x, y = np.meshgrid(at, at - 3.2)
 rgb = lambda h: np.array([int(h[i:i + 2], 16) / 255 for i in (0, 2, 4)], "f4")
@@ -62,10 +62,11 @@ core = np.exp(-(np.maximum(eyes + 1.1, 0)[..., None] / 0.75) ** 2) * 0.55
 face = face * (1 - fill(eyes)) + (GREEN * (1 - core) + core) * fill(eyes)
 color = color * (1 - fill(head)) + face * fill(head)
 
-# Свечение узкое и гаснет до края картинки.
+# Свечение яркое у самого края горы и гаснет до края картинки.
 solid = fill(peak)
-edge = np.clip((SIDE / 2 - np.maximum(abs(x), abs(y + 3.2))) / 2, 0, 1)[..., None]
-glow = 0.5 * np.exp(-np.maximum(peak, 0)[..., None] / 1.1) * edge * (1 - solid)
+edge = np.clip((SIDE / 2 - np.maximum(abs(x), abs(y + 3.2))) / 3, 0, 1)[..., None]
+out = np.maximum(peak, 0)[..., None]
+glow = (0.55 * np.exp(-out / 0.9) + 0.35 * np.exp(-out / 2.6)) * edge * (1 - solid)
 alpha = solid + glow
 light = np.clip(color, 0, 1) * solid + BLUE * glow
 shrink = lambda img: img.reshape(N, FINE, N, FINE, -1).mean((1, 3))
