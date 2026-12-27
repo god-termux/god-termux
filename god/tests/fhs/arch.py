@@ -191,6 +191,7 @@ touch "$PREFIX/arch/usr/lib/libc.so.6"
     conf.write_text("# God Terminal\n--old\n")
     start()
     assert conf.read_text() == flags
+    assert (root / "dev/shm").is_dir()
     conf.write_text("--mine\n")
     start()
     assert conf.read_text() == "--mine\n"

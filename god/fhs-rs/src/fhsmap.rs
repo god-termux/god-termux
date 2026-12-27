@@ -222,6 +222,12 @@ pub unsafe fn fhs_scope(p: *const u8) -> bool {
     }
 }
 
+/// Папка общей памяти, которой в Android нет. Её заводит `garch` в корне Arch.
+#[inline(always)]
+unsafe fn dev_shm(p: *const u8) -> bool {
+    unsafe { *p.add(1) == b'd' && pre_ptr(p, b"/dev/shm") }
+}
+
 /// Шина PCI: Android показывает эти папки, но не даёт их читать, и `libpci` на отказ завершает
 /// всю программу. В корне Arch их нет, поэтому программа видит компьютер без PCI.
 #[inline(always)]
@@ -318,7 +324,7 @@ pub unsafe fn fmap_i(inp: *const c_char, out: *mut c_char) -> *const c_char {
 
     if fhs_arch_mode() {
         let in_scope = unsafe {
-            fhs_scope(p) || *p.add(1) == 0 || pre_ptr(p, b"/run") || pre_ptr(p, b"/srv") || pci_bus(p)
+            fhs_scope(p) || *p.add(1) == 0 || pre_ptr(p, b"/run") || pre_ptr(p, b"/srv") || pci_bus(p) || dev_shm(p)
         };
         if !in_scope {
             return inp;

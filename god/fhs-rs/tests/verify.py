@@ -30,10 +30,10 @@ def test_paths():
     clean_env = {k: v for k, v in os.environ.items() if not k.startswith(("LD_", "FHS_", "GARCH_"))}
 
     def expected_map(prefix, path, arch):
-        first = path.split("/")[1:2]
+        first = path.split("/")[1:3] if path.startswith("/dev/") else path.split("/")[1:2]
         if not path.startswith("/"):
             return path
-        if arch and (path == "/" or first[0] in ("srv", "run")):
+        if arch and (path == "/" or first[0] in ("srv", "run") or first == ["dev", "shm"]):
             return prefix + "/arch" + path
         if first[0] not in ("usr", "bin", "sbin", "lib", "lib64", "etc", "tmp", "var", "opt"):
             return path
@@ -65,6 +65,7 @@ pub unsafe extern "C" fn main() -> c_int {{
     unsafe {{ fhsmap::fhs_arch_init() }};
     let fixed: &[&[u8]] = &[
         b"relative\\0", b"\\0", b"/\\0", b"/proc/self/exe\\0", b"/system/bin/sh\\0", b"/data/a\\0", b"/unknown/a\\0",
+        b"/dev\\0", b"/dev/null\\0", b"/dev/shm\\0", b"/dev/shm/\\0", b"/dev/shm/.org.chromium.x\\0", b"/dev/shmx/a\\0",
         b"/usr/bin/sh\\0", b"/bin/sh\\0", b"/usr/lib/libc.so.6\\0", b"/lib64/libc.so.6\\0", b"/usr/share/mime\\0", b"/etc/passwd\\0",
         b"/tmp\\0", b"/var/lib/dpkg/status\\0", b"/opt/missing-fhs-test\\0", b"/usr/missing-fhs-test\\0",
         b"/usr/bin/aarch64-linux-gnu-c++\\0", b"/bin/aarch64-linux-gnu-c++\\0", b"/usr/sbin/aarch64-linux-gnu-c++\\0", b"/sbin/sh\\0", b"/usr/sbin/missing-fhs-test\\0",

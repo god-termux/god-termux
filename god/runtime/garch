@@ -267,6 +267,8 @@ guest() {
             LIBGL_ALWAYS_SOFTWARE=1 MESA_VK_WSI_DEBUG=sw MESA_VK_IGNORE_CONFORMANCE_WARNING=1 MESA_LOG_LEVEL=error)
     fi
     chromium_setup
+    # Android has no /dev/shm. The shim sends programs of Arch here (fhsmap.rs).
+    [[ -d $R/dev/shm ]] || mkdir -p "$R/dev/shm"
     if [[ ${GARCH_COMPAT:-0} == 1 ]]; then runner=("$S/fhs-run"); fi
     exec /system/bin/env -i HOME="$HOME" TERM="${TERM:-xterm-256color}" LANG=C.UTF-8 \
         PREFIX="$P" FHS_ARCH=1 COLORTERM=truecolor LOCPATH="$R/usr/lib/locale" USER="$(id -un)" GARCH_SHELL="${GARCH_SHELL:-}" \
