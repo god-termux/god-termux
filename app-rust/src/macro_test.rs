@@ -451,7 +451,7 @@ fn a_new_build_is_offered_once() {
         s.draw();
         tap_news(s, "#skip");
         s.draw();
-        assert!(!open(s) && lock(&s.core).ui.skipped_build == 56);
+        assert!(!open(s) && lock(&s.core).ui.skipped_build == 9056);
         crate::i18n::set(crate::i18n::Lang::En);
         offer(s);
         s.draw();

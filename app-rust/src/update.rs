@@ -524,13 +524,13 @@ fn whole(path: &Path, apk: &Apk) -> bool {
 /// Сборка с подробностями, как после `learn`.
 #[cfg(test)]
 pub fn pretend_log() {
-    let raw = r#"{"builds": [{"build": 56, "date": "2026-12-27",
+    let raw = r#"{"builds": [{"build": 9056, "date": "2026-12-27",
         "ru": "+ Программы Arch находят сайты на любом телефоне\n+ Статические программы запускают программы Arch\n! Python: multiprocessing и подпроцессы на старых Android\n• Шим работает раньше библиотек программы",
         "en": "+ Arch programs find sites on any phone\n+ Static programs start Arch programs\n! Python: multiprocessing and subprocesses on older Android\n• The shim is ready before the libraries of a program",
         "commits": [{"id": "0a1b2c3d", "date": "2026-12-27", "title": "Шим: DNS, общая память и запуск из статических программ", "by": ["CrafterMinecrafter", "Claude Opus 5.6"]},
                     {"id": "4e5f6a7b", "date": "2026-12-27", "title": "Страница обновления на HTML", "by": ["CrafterMinecrafter", "Claude Opus 5.6"]}]}]}"#;
     let all = join(read_log(include_bytes!("../changelog.json")), read_log(raw.as_bytes()));
-    assert_eq!(all.builds[0].build, 56);
+    assert_eq!(all.builds[0].build, 9056);
     *HISTORY.lock().unwrap() = Some(Arc::new(all));
 }
 
@@ -538,7 +538,7 @@ pub fn pretend_log() {
 pub fn sample() -> News {
     let apk = Apk { url: format!("{FILES}x/y.apk"), size: 64 << 20, sha256: "0".repeat(64) };
     News {
-        build: 56,
+        build: 9056,
         date: "2026-12-27".into(),
         ru: "• nvim и другие программы работают на старых Android\n• Виджеты над терминалом".into(),
         en: "• nvim and other programs work on older Android\n• Widgets above the terminal".into(),
