@@ -11,7 +11,8 @@ if [[ ${1:-} == --dry-run ]]; then dry=1; shift; fi
 apk=$1 ru=$2 en=$3
 [[ -r $apk && -s $ru && -s $en ]] || die "Нет APK или описаний"
 
-branch=arch-linux-arm repo=god-termux/god-termux
+# Сборки 51–55 ищут обновления в старой ветке, поэтому она идёт следом за main. Удалять её нельзя.
+branch=main old=arch-linux-arm repo=god-termux/god-termux
 # Отпечаток ключа, которым подписаны прошлые сборки: с другим Android не поставит обновление.
 signer=edaa9ad5c59956ee8211f87974835c689cdb24959790a3eab9355815c3857a98
 info=$(aapt2 dump badging "$apk")
@@ -30,7 +31,7 @@ case $unpacked in
 esac
 [[ $(git branch --show-current) == "$branch" ]] || die "Нужна ветка $branch"
 
-tag=$branch-$build name=God-Terminal-$build-$arch.apk
+tag=arch-linux-arm-$build name=God-Terminal-$build-$arch.apk
 sum=$(sha256sum "$apk" | cut -c1-64)
 new=$(python3 - update.json "$build" "$arch" "https://github.com/$repo/releases/download/$tag/$name" "$(stat -c %s "$apk")" "$sum" "$ru" "$en" <<'PY'
 import datetime, json, re, sys
@@ -65,5 +66,5 @@ gh release create "$tag" "$upload/$name" -R "$repo" --target "$branch" --title "
 printf '%s\n' "$new" >update.json
 ./changelog.py "$build" "$today" "$ru" "$en"
 git commit -q -m "Обновление: сборка $build" -- update.json changelog.json
-git push -q origin "$branch"
+git push -q --atomic origin "HEAD:$branch" "HEAD:$old"
 echo "Сборка $build выпущена: https://github.com/$repo/releases/tag/$tag"

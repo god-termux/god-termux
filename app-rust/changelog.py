@@ -11,6 +11,8 @@ import base64, json, pathlib, re, subprocess, sys, urllib.request
 HERE = pathlib.Path(__file__).resolve().parent
 FILE = HERE / "changelog.json"
 KEEP = 30
+# Прежняя ветка main: влита при переезде, к сборкам God Terminal не относится.
+OLD_MAIN = "c457669d"
 SKIP = re.compile(r"^Обновление: сборка \d+$")
 
 
@@ -21,7 +23,7 @@ def git(*args):
 def commits(first, last):
     form = "%x1e%h%x1f%ad%x1f%an%x1f%s%x1f%(trailers:key=Co-Authored-By,valueonly)"
     out = []
-    for entry in git("log", "--no-merges", "--abbrev=8", "--date=short", f"--format={form}", f"{first}..{last}").split("\x1e")[1:]:
+    for entry in git("log", "--no-merges", "--abbrev=8", "--date=short", f"--format={form}", f"{first}..{last}", f"^{OLD_MAIN}").split("\x1e")[1:]:
         id_, date, author, title, others = entry.strip("\n").split("\x1f")
         if SKIP.match(title):
             continue

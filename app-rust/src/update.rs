@@ -23,10 +23,10 @@ use std::{
     },
 };
 
-pub const BRANCH: &str = "arch-linux-arm";
-const LIST: &str = "https://raw.githubusercontent.com/god-termux/god-termux/arch-linux-arm/app-rust/update.json";
+pub const BRANCH: &str = "main";
+const LIST: &str = "https://raw.githubusercontent.com/god-termux/god-termux/main/app-rust/update.json";
 /// Что вошло в каждую сборку и кто это сделал. Качается один раз на сборку.
-const LOG: &str = "https://raw.githubusercontent.com/god-termux/god-termux/arch-linux-arm/app-rust/changelog.json";
+const LOG: &str = "https://raw.githubusercontent.com/god-termux/god-termux/main/app-rust/changelog.json";
 const LOG_LIMIT: u64 = 1024 * 1024;
 const GITHUB: &str = "https://github.com/";
 const COMMITS: &str = "https://github.com/god-termux/god-termux/commit/";
