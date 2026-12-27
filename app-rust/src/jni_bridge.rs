@@ -42,7 +42,8 @@ pub enum ImeEvent {
 type GlobalCallbacks = (
     Box<dyn Fn() + Send + Sync>,
     Box<dyn Fn(ImeEvent) + Send + Sync>,
-    Box<dyn Fn(i32, i32, bool, bool, bool) -> bool + Send + Sync>,
+    // Нажатие и вопрос, не нужно ли оно открытому окну.
+    Box<dyn Fn(&keys::Key, bool) -> bool + Send + Sync>,
     Box<dyn Fn(i32) + Send + Sync>,
 );
 
@@ -51,7 +52,7 @@ static CALLBACKS: OnceLock<Mutex<Option<GlobalCallbacks>>> = OnceLock::new();
 pub fn register_callbacks(
     on_repaint: impl Fn() + Send + Sync + 'static,
     on_commit_text: impl Fn(ImeEvent) + Send + Sync + 'static,
-    on_hardware_key: impl Fn(i32, i32, bool, bool, bool) -> bool + Send + Sync + 'static,
+    on_hardware_key: impl Fn(&keys::Key, bool) -> bool + Send + Sync + 'static,
     on_service_action: impl Fn(i32) + Send + Sync + 'static,
 ) {
     let slot = CALLBACKS.get_or_init(|| Mutex::new(None));
@@ -178,16 +179,32 @@ fn created(env: &mut Env, act: &Activity) -> Result<()> {
 }
 
 fn key(env: &mut Env, event: &KeyEvent) -> Result<bool> {
-    let (ctrl, alt, shift) = (event.is_ctrl_pressed(env)?, event.is_alt_pressed(env)?, event.is_shift_pressed(env)?);
+    const SHIFT: i32 = 0x1;
+    const RIGHT_ALT: i32 = 0x20;
+    const CAPS: i32 = 0x10_0000;
+    const NUM: i32 = 0x20_0000;
+    let (ctrl, mut alt, shift) = (event.is_ctrl_pressed(env)?, event.is_alt_pressed(env)?, event.is_shift_pressed(env)?);
+    let meta = event.get_meta_state(env)?;
+    let mut unicode = event.get_unicode_char(env, meta & (SHIFT | NUM))?;
+    if meta & RIGHT_ALT != 0 && !ctrl {
+        // Правый Alt во многих раскладках набирает символы, например €.
+        let third = event.get_unicode_char(env, meta)?;
+        if third != 0 && third != unicode {
+            (unicode, alt) = (third, false);
+        }
+    }
     let key = keys::Key {
         code: event.get_key_code(env)?,
         action: event.get_action(env)?,
         repeat: event.get_repeat_count(env)?,
         cancelled: event.is_canceled(env)?,
-        unicode: event.get_unicode_char(env, i32::from(shift))?,
+        unicode,
         ctrl,
         alt,
         shift,
+        scan: event.get_scan_code(env)?.try_into().unwrap_or(0),
+        caps: meta & CAPS != 0,
+        num: meta & NUM != 0,
     };
     if key.code != keys::BACK && !(ctrl && alt) {
         if let Some(draft) = editor::focused_draft(env)? {
@@ -198,6 +215,14 @@ fn key(env: &mut Env, event: &KeyEvent) -> Result<bool> {
             return Ok(delete);
         }
     }
+    if key.scan != 0 && key.code != keys::BACK && callback(&key, true) {
+        return Ok(true);
+    }
+    // Окну Caps Lock передаётся отдельно, а терминалу — уже большими буквами.
+    let mut key = key;
+    if key.caps && !ctrl && !alt && key.typed().is_some_and(char::is_alphabetic) {
+        key.unicode = event.get_unicode_char(env, meta & (SHIFT | CAPS))?;
+    }
     Ok(lock(&HELD).event(key, |key| {
         let handled = hardware_key(key);
         if !handled && key.code == keys::BACK {
@@ -207,9 +232,12 @@ fn key(env: &mut Env, event: &KeyEvent) -> Result<bool> {
     }))
 }
 
+fn callback(key: &keys::Key, window: bool) -> bool {
+    CALLBACKS.get().is_some_and(|slot| lock(slot).as_ref().is_some_and(|c| c.2(key, window)))
+}
+
 fn hardware_key(key: keys::Key) -> bool {
-    let Some(slot) = CALLBACKS.get() else { return false };
-    let handled = lock(slot).as_ref().is_some_and(|c| c.2(key.code, key.unicode, key.ctrl, key.alt, key.shift));
+    let handled = callback(&key, false);
     if handled {
         gpui_mobile::mark_text_input_dirty();
     }

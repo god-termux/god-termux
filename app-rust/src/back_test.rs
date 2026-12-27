@@ -19,7 +19,7 @@ fn back_closes_one_thing_at_a_time() {
         let root = cx.new(|_| Root::new(core.clone()));
         root.update(cx, |root, cx| {
             // Java отдаёт клавишу сразу, решение принимает главный поток.
-            assert!(lock(&core).hardware_key(4, 0, false, false, false) && lock(&core).back);
+            assert!(lock(&core).hardware_key(&keys::Key { code: 4, ..Default::default() }) && lock(&core).back);
             assert!(!root.back(cx), "на терминале закрывать нечего");
 
             // Меню поверх вложенной страницы, страница поверх настроек.

@@ -222,8 +222,8 @@ fn html_page_draws_and_takes_input() {
         lock(&core).ime_event(ImeEvent::Direct("dateх\u{8}".into()));
         s.draw();
         assert_eq!(rakit_page::probe(|ui, _, _| ui.get("app", "command")).unwrap().to_string(), "date");
-        assert!(lock(&core).hardware_key(21, 0, false, false, false));
-        assert!(lock(&core).hardware_key(0, 'X' as i32, false, false, true));
+        assert!(lock(&core).hardware_key(&keys::Key { code: 21, ..Default::default() }));
+        assert!(lock(&core).hardware_key(&keys::Key { unicode: 'X' as i32, shift: true, ..Default::default() }));
         s.draw();
         assert_eq!(rakit_page::probe(|ui, _, _| ui.get("app", "command")).unwrap().to_string(), "datXe");
 
@@ -615,7 +615,7 @@ fn keys_errors_and_cleanup() {
             rakit_page::probe(|ui, d, _| ui.set_focus(ui.query(d, "#a")));
             text(s, "\n");
             text(s, " ");
-            assert!(lock(&core).hardware_key(23, 0, false, false, false));
+            assert!(lock(&core).hardware_key(&keys::Key { code: 23, ..Default::default() }));
             assert_eq!(s.opened() - before, 3, "Enter, пробел и центр крестовины нажимают кнопку");
             s.tap("#b");
             // Без экрана заказанный кадр рисуем сами.

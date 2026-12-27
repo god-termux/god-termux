@@ -87,28 +87,6 @@ static INIT_WINDOW_PENDING: AtomicBool = AtomicBool::new(false);
 static WINDOW_RESIZED_PENDING: AtomicBool = AtomicBool::new(false);
 static CONFIG_CHANGED_PENDING: AtomicBool = AtomicBool::new(false);
 
-/// GPUI consumed the key-down of the Back press in flight, so its key-up is
-/// GPUI's too.
-static BACK_DOWN_CONSUMED: AtomicBool = AtomicBool::new(false);
-
-/// Who answers a key event: GPUI or the Activity.
-///
-/// Every key stays with GPUI except Back when nothing in the app consumed it:
-/// that one falls through so the Activity leaves the app as Android expects.
-/// The Activity only acts when it sees both halves of the press, so the key-up
-/// follows what happened to its key-down.
-fn key_falls_through_to_activity(key_code: i32, is_down: bool, consumed_by_gpui: bool) -> bool {
-    if key_code != super::keyboard::AKEYCODE_BACK {
-        return false;
-    }
-    if is_down {
-        BACK_DOWN_CONSUMED.store(consumed_by_gpui, Ordering::Release);
-        !consumed_by_gpui
-    } else {
-        !BACK_DOWN_CONSUMED.swap(false, Ordering::AcqRel)
-    }
-}
-
 use android_activity::{AndroidApp, MainEvent, PollEvent};
 
 use super::platform::{AndroidPlatform, SharedPlatform};
@@ -500,6 +478,48 @@ pub fn query_night_mode_via_jni() -> bool {
 
 // ── input event processing ────────────────────────────────────────────────────
 
+/// A touchpad gesture is in progress: Android shows it as fingers without buttons.
+static TOUCHPAD_GESTURE: AtomicBool = AtomicBool::new(false);
+
+/// The event as a mouse reports it, or `None` when fingers or a stylus produced it.
+fn mouse_input(event: &android_activity::input::MotionEvent) -> Option<super::mouse::MouseInput> {
+    use android_activity::input::{Axis, MotionAction, Source, ToolType};
+
+    if event.source() != Source::Mouse {
+        return None;
+    }
+    let (action, pointer) = (event.action(), event.pointer_at_index(0));
+    let mut buttons = event.button_state().0;
+    if action == MotionAction::Down {
+        // Two fingers on a touchpad pan and pinch exactly like on the screen.
+        let gesture = buttons == 0 && pointer.tool_type() == ToolType::Finger;
+        TOUCHPAD_GESTURE.store(gesture, Ordering::Relaxed);
+    }
+    // Injected clicks may leave the buttons out.
+    if buttons == 0 && matches!(action, MotionAction::Down | MotionAction::Move) {
+        buttons = 1;
+    }
+    let hovering = matches!(
+        action,
+        MotionAction::HoverEnter | MotionAction::HoverMove | MotionAction::HoverExit | MotionAction::Scroll
+    );
+    if !hovering && TOUCHPAD_GESTURE.load(Ordering::Relaxed) {
+        return None;
+    }
+    // No button is held while hovering, yet the HoverExit sent before a press already
+    // names the button, at the place the pointer has left.
+    if hovering || matches!(action, MotionAction::Up | MotionAction::Cancel) {
+        buttons = 0;
+    }
+    let scroll = if action == MotionAction::Scroll {
+        (pointer.axis_value(Axis::Hscroll), pointer.axis_value(Axis::Vscroll))
+    } else {
+        (0.0, 0.0)
+    };
+    let meta = event.meta_state().0;
+    Some(super::mouse::MouseInput { x: pointer.x(), y: pointer.y(), buttons, scroll, meta })
+}
+
 /// Process input events from the `AndroidApp` and dispatch them to the window.
 fn process_input_events(app: &AndroidApp) {
     let platform = match PLATFORM.get() {
@@ -576,6 +596,11 @@ fn process_input_events(app: &AndroidApp) {
                                 return android_activity::InputStatus::Unhandled;
                             }
 
+                            if let Some(input) = mouse_input(motion_event) {
+                                win.handle_mouse(input);
+                                return android_activity::InputStatus::Handled;
+                            }
+
                             for i in 0..pointer_count {
                                 let pointer = motion_event.pointer_at_index(i);
 
@@ -618,52 +643,9 @@ fn process_input_events(app: &AndroidApp) {
 
                             android_activity::InputStatus::Handled
                         }
-                        InputEvent::KeyEvent(key_event) => {
-                            use android_activity::input::KeyAction;
-
-                            let action = match key_event.action() {
-                                KeyAction::Down => 0,
-                                KeyAction::Up => 1,
-                                _ => return android_activity::InputStatus::Unhandled,
-                            };
-
-                            let key_code: u32 = key_event.key_code().into();
-                            let meta_state: u32 = key_event.meta_state().0;
-
-                            let unicode_char = unicode_char_for_key_event(
-                                key_code as i32,
-                                action,
-                                meta_state as i32,
-                            );
-
-                            if unicode_char != 0 {
-                                log::trace!(
-                                    "dispatch_key_event: code={} action={} meta={:#x} → unicode=U+{:04X}",
-                                    key_code,
-                                    action,
-                                    meta_state,
-                                    unicode_char
-                                );
-                            }
-
-                            let key_event = crate::android::AndroidKeyEvent {
-                                key_code: key_code as i32,
-                                action,
-                                meta_state: meta_state as i32,
-                                unicode_char,
-                            };
-
-                            super::window::LAST_KEY_CONSUMED.store(false, Ordering::Release);
-                            win.handle_key_event(key_event);
-                            let consumed =
-                                super::window::LAST_KEY_CONSUMED.load(Ordering::Acquire);
-                            if key_falls_through_to_activity(key_code as i32, action == 0, consumed)
-                            {
-                                android_activity::InputStatus::Unhandled
-                            } else {
-                                android_activity::InputStatus::Handled
-                            }
-                        }
+                        // Keys belong to the Activity: `dispatchKeyEvent` gives them to the
+                        // app and then to the focused text field. Handling them here would
+                        // hide Escape, Ctrl and the function keys from both.
                         _ => android_activity::InputStatus::Unhandled,
                     }
                 });
@@ -719,7 +701,6 @@ pub fn run_event_loop(app: &AndroidApp) {
         &INIT_WINDOW_PENDING,
         &WINDOW_RESIZED_PENDING,
         &CONFIG_CHANGED_PENDING,
-        &BACK_DOWN_CONSUMED,
     ] {
         pending.store(false, Ordering::Relaxed);
     }
@@ -2085,27 +2066,6 @@ mod tests {
         // be a safe no-op and return false (don't quit).
         let result = poll_events(0);
         let _ = result;
-    }
-
-    #[test]
-    fn back_falls_through_only_when_gpui_ignores_it() {
-        let back = super::super::keyboard::AKEYCODE_BACK;
-
-        // Nothing in the app took Back: both halves go to the Activity.
-        assert!(key_falls_through_to_activity(back, true, false));
-        assert!(key_falls_through_to_activity(back, false, false));
-
-        // GPUI consumed the key-down: its key-up stays with GPUI as well.
-        assert!(!key_falls_through_to_activity(back, true, true));
-        assert!(!key_falls_through_to_activity(back, false, false));
-
-        // A consumed press does not leak into the next one.
-        assert!(key_falls_through_to_activity(back, true, false));
-        assert!(key_falls_through_to_activity(back, false, false));
-
-        // Every other key stays with GPUI, consumed or not.
-        assert!(!key_falls_through_to_activity(66, true, false));
-        assert!(!key_falls_through_to_activity(66, false, false));
     }
 
     #[test]

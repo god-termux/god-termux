@@ -92,6 +92,8 @@ pub struct Hand {
     /// Где стоял палец, когда к нему добавился второй.
     first: Option<P>,
     tapped: Option<Instant>,
+    /// Нажатые кнопки настоящей мыши.
+    mouse: u8,
     out: Vec<Command>,
 }
 
@@ -111,6 +113,7 @@ impl Hand {
             two: None,
             first: None,
             tapped: None,
+            mouse: 0,
             out: Vec::new(),
         }
     }
@@ -186,6 +189,28 @@ impl Hand {
         self.point(at);
         self.button(button, true);
         self.button(button, false);
+    }
+
+    /// Настоящая мышь над окном: указатель рисует Android.
+    pub fn hover(&mut self, p: P) {
+        let at = self.inside(p);
+        if self.touchpad {
+            self.cursor = Some(at);
+        }
+        self.point(at);
+    }
+
+    /// Кнопка настоящей мыши.
+    pub fn press(&mut self, button: Button, pressed: bool, p: P) {
+        self.hover(p);
+        self.button(button, pressed);
+        let bit = 1 << (button as u32 - Button::Left as u32);
+        self.mouse = if pressed { self.mouse | bit } else { self.mouse & !bit };
+    }
+
+    /// Держит ли мышь кнопку, нажатую в этом окне.
+    pub fn grabbed(&self) -> bool {
+        self.mouse != 0
     }
 
     pub fn wheel(&mut self, p: P, (dx, dy): P, source: AxisSource) {
@@ -395,6 +420,22 @@ mod tests {
         assert_eq!(place((390.0, 700.0), (120.0, 200.0), 0.75), Placement { x: 150.0, y: 275.0, k: 0.75 });
         assert_eq!(place((390.0, 700.0), (1300.0, 1000.0), 0.75), Placement { x: 0.0, y: 200.0, k: 0.3 });
         assert_eq!(place((390.0, 700.0), (0.0, 0.0), 0.75).k, 0.75);
+    }
+
+    #[test]
+    fn real_mouse_goes_straight_to_the_window() {
+        for touchpad in [false, true] {
+            let mut h = hand(touchpad);
+            h.hover((10.0, 20.0));
+            h.press(Button::Right, true, (10.0, 20.0));
+            assert!(h.grabbed());
+            h.hover((30.0, 20.0));
+            h.press(Button::Right, false, (30.0, 20.0));
+            assert!(!h.grabbed() && !h.active());
+            let (point, button) = (|x| Command::Point(7, x, 40.0), |down| Command::Button(7, Button::Right, down));
+            assert_eq!(h.commands(), [point(20.0), point(20.0), button(true), point(60.0), point(60.0), button(false)]);
+            assert_eq!(h.cursor(), touchpad.then_some((60.0, 40.0)));
+        }
     }
 
     #[test]

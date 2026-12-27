@@ -43,6 +43,10 @@ pub enum CanvasAction {
     OpenUrlPrompt(String),
     ShowIme,
     HapticLongPress,
+    /// Правая кнопка мыши: копирует выделенное, а без него вставляет.
+    CopyOrPaste,
+    /// Средняя кнопка мыши.
+    Paste,
     DrawerDrag(Option<f32>),
     SetDrawerOpen(bool),
     StepFontSize(f32),
@@ -66,6 +70,15 @@ pub struct SelectionScroll {
     pub idx: usize,
 }
 
+/// Выделение настоящей мышью: с нажатия до отпускания.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum MouseSelect {
+    Off,
+    /// Нажали в этой ячейке, но ещё не сдвинули.
+    Pressed(usize),
+    Selecting,
+}
+
 /// Кэш метрик моноширинной ячейки и состояния мультитач-жестов холста.
 pub struct RendererCache {
     lines: LineCache,
@@ -80,7 +93,11 @@ pub struct RendererCache {
     selecting_word: bool,
     drawer_offset: Option<f32>,
     pinch_scale: f32,
-    mouse_down_reported: bool,
+    /// Кнопки, о нажатии которых знает программа: биты 1, 2 и 4.
+    mouse_reported: u8,
+    /// Последняя ячейка, о которой сообщили программе.
+    mouse_cell: Option<(u16, u16)>,
+    mouse_select: MouseSelect,
     radial: radial::Gesture,
 }
 
@@ -99,7 +116,9 @@ impl Default for RendererCache {
             selecting_word: false,
             drawer_offset: None,
             pinch_scale: 1.0,
-            mouse_down_reported: false,
+            mouse_reported: 0,
+            mouse_cell: None,
+            mouse_select: MouseSelect::Off,
             radial: Default::default(),
         }
     }
@@ -825,12 +844,14 @@ fn selection_target(
     grab: (f32, f32),
     rows: u16,
     cols: u16,
+    mouse: bool,
 ) -> (usize, i32) {
     let x = pos.x.as_f32() - cache.origin_x;
     let y = pos.y.as_f32() - cache.origin_y;
     let width = f32::from(cols) * cache.cw;
     let height = f32::from(rows) * cache.ch;
-    let edge = (cache.ch * 0.75).min(height * 0.25);
+    // Мышь выходит за край сама, а пальцу для прокрутки нужна полоса у края.
+    let edge = if mouse { 0.0 } else { (cache.ch * 0.75).min(height * 0.25) };
     let step = if y <= edge {
         1 + (-y / 24.).clamp(0., 3.) as i32
     } else if y >= height - edge {
@@ -900,6 +921,21 @@ pub fn register_drawer_swipe(
     });
 }
 
+/// Клавиши при событии мыши, как их ждут программы в терминале.
+fn report_mods(mods: &gpui::Modifiers) -> u8 {
+    u8::from(mods.shift) * 4 + u8::from(mods.alt) * 8 + u8::from(mods.control) * 16
+}
+
+/// Номер кнопки мыши у программ в терминале.
+fn report_button(button: MouseButton) -> Option<u8> {
+    match button {
+        MouseButton::Left => Some(0),
+        MouseButton::Middle => Some(1),
+        MouseButton::Right => Some(2),
+        _ => None,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn register_canvas_gestures(
     window: &mut Window,
@@ -920,7 +956,7 @@ fn register_canvas_gestures(
         let target = session_arc.clone();
         let action = on_action.clone();
         Rc::new(move |pos, grab, window: &mut Window, cx: &mut gpui::App| {
-            let (idx, step) = selection_target(&cache.lock().unwrap(), pos, grab, rows, cols);
+            let (idx, step) = selection_target(&cache.lock().unwrap(), pos, grab, rows, cols, !window.last_input_was_touch());
             let mut scroll = None;
             if let Some(target) = target.lock().unwrap().as_mut() {
                 target.with_active_session(|session| {
@@ -975,18 +1011,7 @@ fn register_canvas_gestures(
             if let Ok(mut s_guard) = session_arc.lock() {
                 if let Some(target) = s_guard.as_mut() {
                     target.with_active_session(|session| {
-                        if session.mouse_reporting_active() {
-                            if session.scroll_lines(dy_lines) {
-                                let kind = if dy_lines > 0.0 {
-                                    MouseReportKind::WheelUp
-                                } else {
-                                    MouseReportKind::WheelDown
-                                };
-                                let _ = session.report_mouse(kind, row, col);
-                            }
-                        } else if session.scroll_lines(dy_lines) {
-                            changed = true;
-                        }
+                        changed = session.wheel(dy_lines, report_mods(&ev.modifiers), row, col);
                     });
                 }
             }
@@ -1003,9 +1028,9 @@ fn register_canvas_gestures(
         let act_down = on_action.clone();
         window.on_mouse_event(move |ev: &MouseDownEvent, phase, window, cx| {
             if phase == DispatchPhase::Bubble
-                && ev.button == MouseButton::Left
                 && !window.default_prevented()
                 && hb_down.is_hovered(window)
+                && report_button(ev.button).is_some()
             {
                 window.prevent_default();
                 cx.stop_propagation();
@@ -1163,6 +1188,7 @@ fn register_canvas_gestures(
         let session_arc = session_arc.clone();
         let cache_arc = cache_arc.clone();
         let on_action = on_action.clone();
+        let move_selection = move_selection.clone();
         window.on_mouse_event(move |ev: &LongPressEvent, phase, window, cx| {
             if phase != DispatchPhase::Bubble {
                 return;
@@ -1253,51 +1279,58 @@ fn register_canvas_gestures(
         });
     }
 
-    // 5. MouseDownEvent / MouseMoveEvent / MouseUpEvent: одиночный тап, двойной тап и режим мыши TUI.
+    // 5. Нажатия мыши и тапы. Программе с мышью они уходят как есть, с Shift — нет:
+    // так текст можно выделить и в ней.
     {
         let hitbox = hitbox.clone();
         let session_arc = session_arc.clone();
         let cache_arc = cache_arc.clone();
         let on_action = on_action.clone();
         window.on_mouse_event(move |ev: &MouseDownEvent, phase, window, cx| {
-            if phase != DispatchPhase::Bubble
-                || ev.button != MouseButton::Left
-                || !hitbox.is_hovered(window)
-            {
+            if phase != DispatchPhase::Bubble || !hitbox.is_hovered(window) {
                 return;
             }
-            let (idx, row, col) = cache_arc
-                .lock()
-                .map(|c| c.point_to_cell(ev.position, rows, cols))
-                .unwrap_or((0, 0, 0));
-
-            let mut reported_mouse = false;
-            let mut double_selected = false;
-            if let Ok(mut s_guard) = session_arc.lock() {
-                if let Some(target) = s_guard.as_mut() {
-                    target.with_active_session(|session| {
-                        if session.mouse_reporting_active() {
-                            reported_mouse =
-                                session.report_mouse(MouseReportKind::LeftDown, row, col);
-                        } else if ev.click_count == 2 {
-                            // GPUI can still count the tap after a wheel release as
-                            // click three. Re-selecting here would intercept the next tap.
-                            session.select_word_at(idx);
-                            double_selected = true;
-                        }
-                    });
+            let Some(button) = report_button(ev.button) else { return };
+            let mouse = !window.last_input_was_touch();
+            let (idx, row, col) = cache_arc.lock().unwrap().point_to_cell(ev.position, rows, cols);
+            let mut reported = false;
+            let mut selected = false;
+            if let Some(target) = session_arc.lock().unwrap().as_mut() {
+                target.with_active_session(|session| {
+                    if session.mouse_reporting_active() && !ev.modifiers.shift {
+                        let kind = MouseReportKind::Down(button);
+                        reported = session.report_mouse(kind, report_mods(&ev.modifiers), row, col);
+                    } else if button == 0 && ev.click_count == 2 {
+                        session.select_word_at(idx);
+                        selected = true;
+                    } else if button == 0 && mouse && ev.click_count >= 3 {
+                        session.select_line_at(idx);
+                        selected = true;
+                    }
+                });
+            }
+            {
+                let mut cache = cache_arc.lock().unwrap();
+                if reported {
+                    cache.mouse_reported |= 1 << button;
+                    cache.mouse_cell = Some((row, col));
+                } else if button == 0 && mouse {
+                    cache.mouse_select = if selected { MouseSelect::Selecting } else { MouseSelect::Pressed(idx) };
+                }
+                if button == 0 && !mouse {
+                    cache.radial.tapped(std::time::Instant::now());
                 }
             }
-
-            if let Ok(mut cache) = cache_arc.lock() {
-                cache.mouse_down_reported = reported_mouse;
-                cache.radial.tapped(std::time::Instant::now());
-            }
-            if double_selected {
-                cx.stop_propagation();
-                on_action(CanvasAction::HapticLongPress, window, cx);
+            if !reported && button != 0 {
+                let action = if button == 2 { CanvasAction::CopyOrPaste } else { CanvasAction::Paste };
+                on_action(action, window, cx);
+            } else if selected {
+                if !mouse {
+                    on_action(CanvasAction::HapticLongPress, window, cx);
+                }
                 on_action(CanvasAction::Repaint, window, cx);
-            } else if reported_mouse {
+            }
+            if reported || selected || button != 0 {
                 cx.stop_propagation();
             }
         });
@@ -1307,72 +1340,77 @@ fn register_canvas_gestures(
         let hitbox = hitbox.clone();
         let session_arc = session_arc.clone();
         let cache_arc = cache_arc.clone();
-        window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, _cx| {
-            if phase != DispatchPhase::Bubble || !ev.dragging() || !hitbox.is_hovered(window) {
+        window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
+            if phase != DispatchPhase::Bubble {
                 return;
             }
-            let (is_mouse_mode, (_, row, col)) = cache_arc
-                .lock()
-                .map(|c| (c.mouse_down_reported, c.point_to_cell(ev.position, rows, cols)))
-                .unwrap_or((false, (0, 0, 0)));
-            if is_mouse_mode {
-                if let Ok(mut s_guard) = session_arc.lock() {
-                    if let Some(target) = s_guard.as_mut() {
-                        target.with_active_session(|session| {
-                            let _ = session.report_mouse(MouseReportKind::LeftDrag, row, col);
-                        });
+            let (held, select, (idx, row, col)) = {
+                let cache = cache_arc.lock().unwrap();
+                (cache.mouse_reported, cache.mouse_select, cache.point_to_cell(ev.position, rows, cols))
+            };
+            if select != MouseSelect::Off && ev.dragging() {
+                if let MouseSelect::Pressed(from) = select {
+                    if from == idx {
+                        return;
+                    }
+                    cache_arc.lock().unwrap().mouse_select = MouseSelect::Selecting;
+                    if let Some(target) = session_arc.lock().unwrap().as_mut() {
+                        target.with_active_session(|session| session.select_from(from));
                     }
                 }
+                return move_selection(ev.position, (0., 0.), window, cx);
+            }
+            if held == 0 && (ev.pressed_button.is_some() || !hitbox.is_hovered(window)) {
+                return;
+            }
+            if cache_arc.lock().unwrap().mouse_cell.replace((row, col)) == Some((row, col)) {
+                return;
+            }
+            let kind = match held {
+                0 => MouseReportKind::Hover,
+                _ => MouseReportKind::Drag(held.trailing_zeros() as u8),
+            };
+            if let Some(target) = session_arc.lock().unwrap().as_mut() {
+                target.with_active_session(|session| {
+                    session.report_mouse(kind, report_mods(&ev.modifiers), row, col);
+                });
             }
         });
     }
 
-    {
-        let session_arc = session_arc;
-        let cache_arc = cache_arc;
-        let on_action = on_action;
-        window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
-            if phase != DispatchPhase::Bubble || ev.button != MouseButton::Left {
-                return;
+    window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
+        if phase != DispatchPhase::Bubble {
+            return;
+        }
+        let Some(button) = report_button(ev.button) else { return };
+        let (reported, select, (_, row, col)) = {
+            let mut cache = cache_arc.lock().unwrap();
+            let reported = cache.mouse_reported & (1 << button) != 0;
+            cache.mouse_reported &= !(1 << button);
+            let select = match button {
+                0 => std::mem::replace(&mut cache.mouse_select, MouseSelect::Off),
+                _ => MouseSelect::Off,
+            };
+            (reported, select, cache.point_to_cell(ev.position, rows, cols))
+        };
+        if reported {
+            if let Some(target) = session_arc.lock().unwrap().as_mut() {
+                target.with_active_session(|session| {
+                    session.report_mouse(MouseReportKind::Up(button), report_mods(&ev.modifiers), row, col);
+                });
             }
-            let was_mouse_reported = cache_arc
-                .lock()
-                .map(|mut c| std::mem::replace(&mut c.mouse_down_reported, false))
-                .unwrap_or(false);
-
-            if was_mouse_reported {
-                let (_, row, col) = cache_arc
-                    .lock()
-                    .map(|c| c.point_to_cell(ev.position, rows, cols))
-                    .unwrap_or((0, 0, 0));
-                if let Ok(mut s_guard) = session_arc.lock() {
-                    if let Some(target) = s_guard.as_mut() {
-                        target.with_active_session(|session| {
-                            let _ = session.report_mouse(MouseReportKind::LeftUp, row, col);
-                        });
-                    }
-                }
-                cx.stop_propagation();
-                return;
-            }
-
-            if !hitbox.is_hovered(window) || ev.click_count == 2 {
-                return;
-            }
-
-            handle_single_tap(
-                ev.position,
-                rows,
-                cols,
-                &session_arc,
-                &cache_arc,
-                &on_action,
-                window,
-                cx,
-            );
-            cx.stop_propagation();
-        });
-    }
+            return cx.stop_propagation();
+        }
+        if select == MouseSelect::Selecting {
+            on_action(CanvasAction::SelectionScroll(None), window, cx);
+            return cx.stop_propagation();
+        }
+        if button != 0 || !hitbox.is_hovered(window) || ev.click_count == 2 {
+            return;
+        }
+        handle_single_tap(ev.position, rows, cols, &session_arc, &cache_arc, &on_action, window, cx);
+        cx.stop_propagation();
+    });
 }
 
 #[allow(clippy::too_many_arguments)]

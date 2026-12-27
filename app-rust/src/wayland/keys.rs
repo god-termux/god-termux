@@ -22,6 +22,36 @@ pub struct Stroke {
     pub mods: Mods,
 }
 
+/// Нажатие или отпускание на настоящей клавиатуре.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Press {
+    /// Код клавиши от ядра.
+    pub scan: u32,
+    /// Символ в раскладке, выбранной в Android, без Ctrl, Alt и Caps Lock.
+    pub ch: Option<char>,
+    pub down: bool,
+    pub caps: bool,
+    pub num: bool,
+}
+
+/// Клавиши, которые достаются окну. Громкость, питание и медиа остаются Android.
+pub fn for_window(scan: u32) -> bool {
+    matches!(scan, 1..=111 | 117 | 119 | 121..=127 | 183..=194)
+}
+
+pub fn is_modifier(scan: u32) -> bool {
+    matches!(scan, 29 | 42 | 54 | 56 | 97 | 100 | 125 | 126)
+}
+
+/// Caps Lock, Num Lock, Scroll Lock.
+pub fn is_lock(scan: u32) -> bool {
+    matches!(scan, 58 | 69 | 70)
+}
+
+pub fn is_keypad(scan: u32) -> bool {
+    matches!(scan, 55 | 71..=83 | 96 | 98)
+}
+
 pub const ESC: u32 = 1;
 const BACKSPACE: u32 = 14;
 const TAB: u32 = 15;

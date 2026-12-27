@@ -7,7 +7,7 @@ mod server;
 mod view;
 
 pub use controls::{Menu, Settings, WindowCommand};
-pub use keys::{decode, Key, Mods, Stroke};
+pub use keys::{decode, Key, Mods, Press, Stroke};
 pub use server::{Button, Command, WindowId};
 pub use view::{render, window_bar, Open, Panel};
 
@@ -265,6 +265,36 @@ impl Core {
         self.sessions.active()?.window.as_ref().map(|w| w.id)
     }
 
+    /// Клавиша настоящей клавиатуры для открытого окна. `false` — ею займётся терминал.
+    pub fn window_key(&mut self, key: &crate::keys::Key) -> bool {
+        let scan = key.scan;
+        let press = Press { scan, ch: key.typed(), down: key.action == crate::keys::DOWN, caps: key.caps, num: key.num };
+        if !press.down {
+            let Some(i) = self.window_keys.iter().position(|k| k.0 == scan) else { return false };
+            let (_, id) = self.window_keys.remove(i);
+            send(Command::Press(id, press));
+            return true;
+        }
+        if self.window_keys.iter().any(|k| k.0 == scan) {
+            return true;
+        }
+        let busy = self.route != crate::Route::Terminal || self.pages.kind.is_some();
+        let (arrow, insert) = (matches!(key.code, 19..=22), key.code == 124);
+        // Shift+Insert вставляет, Ctrl+Alt+стрелки переходят между панелями.
+        let ours = insert && key.shift || arrow && key.ctrl && key.alt && self.panes.as_ref().is_some_and(|p| p.is_multi());
+        let Some(id) = self.active_window().filter(|_| keys::for_window(scan) && !busy && !ours) else { return false };
+        self.window_keys.push((scan, id));
+        send(Command::Press(id, press));
+        true
+    }
+
+    /// Приложение уходит с экрана, об отпускании клавиш оно может и не узнать.
+    pub fn release_window_keys(&mut self) {
+        if !std::mem::take(&mut self.window_keys).is_empty() {
+            send(Command::ReleaseKeys);
+        }
+    }
+
     fn window_sessions(&self) -> Vec<u64> {
         let window = |id: &u64| self.sessions.by_id(*id).is_some_and(|s| s.window.is_some());
         self.sessions.session_ids().iter().copied().filter(window).collect()
@@ -322,6 +352,7 @@ mod tests {
     use crate::{platform_wrap::TerminalPlatform, session::SessionManager, split::SplitRect, split_test::test_core, ui_chrome::{ModalState, ToolbarPage}, Root};
     use gpui::{PinchEvent, point, px, AppContext as _, Application, NoopTextSystem, PlatformInput, TouchEvent, TouchId, TouchPhase};
     use server::Touch;
+    use smithay::backend::input::AxisSource;
     use smithay::reexports::calloop::channel;
 
     /// Окно от открытия до закрытия: вкладка, картинка, касания, клавиши.
@@ -364,6 +395,44 @@ mod tests {
                     lock(&core).wayland_event(Event::Frame(7, (aw as f32, ah as f32), vec![layer]));
                     w.draw(cx).clear(cx);
                     assert!(!next().iter().any(|c| matches!(c, Command::Resize(..))), "размер не менялся");
+
+                    // Настоящая мышь: наведение, правая кнопка с движением, колесо.
+                    let at = |x: f32| point(px(x), px(200.));
+                    let (button, modifiers) = (gpui::MouseButton::Right, Default::default());
+                    for event in [
+                        PlatformInput::MouseMove(gpui::MouseMoveEvent { position: at(150.), pressed_button: None, modifiers }),
+                        PlatformInput::MouseDown(gpui::MouseDownEvent { button, position: at(150.), modifiers, click_count: 1, first_mouse: false }),
+                        PlatformInput::MouseMove(gpui::MouseMoveEvent { position: at(160.), pressed_button: Some(button), modifiers }),
+                        PlatformInput::MouseUp(gpui::MouseUpEvent { button, position: at(160.), modifiers, click_count: 1 }),
+                        PlatformInput::Scroll(gpui::ScrollEvent { position: at(150.), delta: gpui::ScrollDelta::Lines(point(0., 3.)), ..Default::default() }),
+                    ] {
+                        w.dispatch_event(event, cx);
+                        w.draw(cx).clear(cx);
+                    }
+                    let mouse: String = next()
+                        .iter()
+                        .filter_map(|c| match c {
+                            Command::Point(7, ..) => Some('p'),
+                            Command::Button(7, Button::Right, down) => Some(if *down { 'd' } else { 'u' }),
+                            Command::Scroll(7, _, _, _, dy, AxisSource::Wheel) if *dy == -15.0 => Some('w'),
+                            Command::Shown(_) => None,
+                            other => panic!("{other:?}"),
+                        })
+                        .collect();
+                    assert_eq!(mouse, "ppdppuw");
+
+                    // Клавиатура: и нажатие, и отпускание; повторы программа делает сама.
+                    let key = |scan, action, code, shift| crate::keys::Key { scan, action, code, shift, ..Default::default() };
+                    let mut c = lock(&core);
+                    assert!(c.window_key(&key(29, 0, 113, false)) && c.window_key(&key(29, 0, 113, false)));
+                    assert!(!c.window_key(&key(114, 0, 25, false)), "громкость");
+                    assert!(!c.window_key(&key(110, 0, 124, true)), "Shift+Insert вставляет");
+                    assert!(c.window_key(&key(29, 1, 113, false)) && !c.window_key(&key(29, 1, 113, false)));
+                    assert!(c.window_key(&key(17, 0, 51, false)));
+                    c.release_window_keys();
+                    drop(c);
+                    let press = |scan, down| Command::Press(7, Press { scan, down, ..Default::default() });
+                    assert_eq!(next(), [press(29, true), press(29, false), press(17, true), Command::ReleaseKeys]);
 
                     // Касание с движением доходит целиком, хотя между событиями окно перерисовано.
                     for (phase, y) in [(TouchPhase::Started, 200.), (TouchPhase::Moved, 230.), (TouchPhase::Ended, 230.)] {

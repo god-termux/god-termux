@@ -48,6 +48,8 @@ mod back_test;
 #[cfg(test)]
 mod macro_test;
 #[cfg(test)]
+mod mouse_test;
+#[cfg(test)]
 mod split_test;
 mod theme;
 mod translate;
@@ -115,6 +117,8 @@ struct Core {
     repaint: async_channel::Sender<()>,
     home: PathBuf,
     route: Route,
+    /// Клавиши, зажатые в окнах: код от ядра и окно.
+    window_keys: Vec<(u32, wayland::WindowId)>,
     text_buf: String,
     /// Выделение в черновике, байты. Одинаковые концы — курсор.
     text_sel: (usize, usize),
@@ -399,7 +403,8 @@ impl Core {
         *slot = book.into();
     }
 
-    fn hardware_key(&mut self, code: i32, unicode: i32, ctrl: bool, alt: bool, shift: bool) -> bool {
+    fn hardware_key(&mut self, key: &keys::Key) -> bool {
+        let keys::Key { code, unicode, ctrl, alt, shift, .. } = *key;
     let _p = prof::scope("core.hwkey");
         // Меню и панели знает только главный поток, поэтому «Назад» разбирает он.
         if code == 4 {
@@ -471,7 +476,33 @@ impl Core {
                 }
             }
         }
-        let ch = u32::try_from(unicode).ok().and_then(char::from_u32).filter(|c| *c != '\0');
+        // Ctrl+С на русской раскладке — та же клавиша, что и Ctrl+C.
+        let latin = (29..=54).contains(&code).then(|| (b'a' + (code - 29) as u8) as char);
+        let ch = key.typed().map(|c| if (ctrl || alt) && !c.is_ascii() { latin.unwrap_or(c) } else { c });
+        if name.is_none() && !ctrl && !alt {
+            match (code, ch) {
+                (keys::ENTER | keys::NUMPAD_ENTER, _) if !shift => self.commit_text("\n"),
+                (keys::BACKSPACE, _) => self.commit_text("\x7f"),
+                (_, Some(ch)) => self.commit_text(ch.encode_utf8(&mut [0; 4])),
+                _ => return false,
+            }
+            return true;
+        }
+        // У терминала Ctrl+Backspace стирает слово, Alt+Backspace и Alt+Enter — с Esc впереди.
+        let bytes: Option<&[u8]> = match code {
+            keys::BACKSPACE if ctrl => Some(b"\x08"),
+            keys::BACKSPACE => Some(b"\x1b\x7f"),
+            keys::ENTER | keys::NUMPAD_ENTER if alt => Some(b"\x1b\r"),
+            keys::ENTER | keys::NUMPAD_ENTER => Some(b"\r"),
+            _ => None,
+        };
+        if let Some(bytes) = bytes {
+            if let Some(s) = self.sessions.active_mut() {
+                s.send_bytes(bytes);
+            }
+            self.repaint();
+            return true;
+        }
         if let (Some(ch), Some(id), true) = (ch, self.active_window(), ctrl && shift) {
             // В байтах терминала Ctrl+Shift+T и Ctrl+T одинаковы, а окну важна разница.
             let mods = wayland::Mods { shift, ctrl, alt };
@@ -903,6 +934,11 @@ impl Root {
                 self.set_keyboard(true);
             }
             CanvasAction::HapticLongPress => jni_bridge::haptic(1),
+            CanvasAction::CopyOrPaste | CanvasAction::Paste => {
+                let selected = lock(&self.core).sessions.active().is_some_and(|s| s.selection.is_some());
+                let copy = selected && matches!(action, CanvasAction::CopyOrPaste);
+                return self.handle(if copy { UiCommand::CopySelection } else { UiCommand::PasteRequest }, cx);
+            }
             CanvasAction::DrawerDrag(off) => self.drawer_drag = off,
             CanvasAction::SetDrawerOpen(open) => {
                 self.drawer_open = open;
@@ -2197,6 +2233,7 @@ fn android_main(app: android_activity::AndroidApp) {
             repaint: tx.clone(),
             home,
             route: Route::Terminal,
+            window_keys: Vec::new(),
             text_buf: String::new(),
             text_sel: (0, 0),
             text_menu: false,
@@ -2237,10 +2274,14 @@ fn android_main(app: android_activity::AndroidApp) {
                 let _ = c_repaint.try_send(());
             },
             move |event| lock(&c_text).ime_event(event),
-            move |code, uni, ctrl, alt, shift| lock(&c_key).hardware_key(code, uni, ctrl, alt, shift),
+            move |key, window| {
+                let mut core = lock(&c_key);
+                if window { core.window_key(key) } else { core.hardware_key(key) }
+            },
             move |kind| {
                 if kind == 1 {
                     let mut c = lock(&c_service);
+                    c.release_window_keys();
                     c.player.stop();
                     c.save_state();
                     c.repaint();

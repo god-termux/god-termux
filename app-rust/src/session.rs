@@ -15,12 +15,14 @@ pub const MAX_SESSIONS: usize = 8;
 /// Максимальный объём сырого лога вывода на сеанс для reflow при смене колонок (`1 МиБ`).
 const MAX_RAW_LOG_BYTES: usize = 1 << 20;
 
-/// Вид события мыши для отчёта в TUI-приложение (`vim`, `tmux`, `htop`).
+/// Событие мыши для программы в терминале. Кнопки: 0 левая, 1 средняя, 2 правая.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MouseReportKind {
-    LeftDown,
-    LeftDrag,
-    LeftUp,
+    Down(u8),
+    Drag(u8),
+    Up(u8),
+    /// Движение без нажатых кнопок.
+    Hover,
     WheelUp,
     WheelDown,
 }
@@ -560,20 +562,53 @@ impl Session {
     }
 
     /// Кодирует и отправляет событие мыши в PTY, если режим мыши включён приложением.
-    pub fn report_mouse(&mut self, kind: MouseReportKind, row: u16, col: u16) -> bool {
+    pub fn report_mouse(&mut self, kind: MouseReportKind, mods: u8, row: u16, col: u16) -> bool {
         let screen = self.parser.screen();
         let mode = screen.mouse_protocol_mode();
         if mode == MouseProtocolMode::None {
             return false;
         }
         let encoding = screen.mouse_protocol_encoding();
-        let Some(seq) = encode_mouse_sequence(mode, encoding, kind, row, col) else {
+        let Some(seq) = encode_mouse_sequence(mode, encoding, kind, mods, row, col) else {
             return false;
         };
         if let Some(tx) = &self.writer_tx {
             let _ = tx.send(seq);
         }
         true
+    }
+
+    /// Колесо или палец над терминалом, `lines > 0` — вверх. Программа с мышью получает колесо,
+    /// программа на весь экран — стрелки, иначе листается история. `true` — нужна перерисовка.
+    pub fn wheel(&mut self, lines: f32, mods: u8, row: u16, col: u16) -> bool {
+        /// На сколько строк программы прокручивают за один щелчок колеса.
+        const NOTCH: i32 = 3;
+        let mouse = self.mouse_reporting_active();
+        let screen = self.parser.screen();
+        if !mouse && !screen.alternate_screen() {
+            return self.scroll_lines(lines);
+        }
+        let arrow = match (lines > 0.0, screen.application_cursor()) {
+            (true, false) => "\x1b[A",
+            (true, true) => "\x1bOA",
+            (false, false) => "\x1b[B",
+            (false, true) => "\x1bOB",
+        };
+        self.scroll_accum += lines;
+        let unit = if mouse { NOTCH } else { 1 };
+        let steps = self.scroll_accum as i32 / unit;
+        self.scroll_accum -= (steps * unit) as f32;
+        let kind = if steps > 0 { MouseReportKind::WheelUp } else { MouseReportKind::WheelDown };
+        if mouse {
+            for _ in 0..steps.unsigned_abs() {
+                self.report_mouse(kind, mods, row, col);
+            }
+        } else if steps != 0 {
+            if let Some(tx) = &self.writer_tx {
+                let _ = tx.send(arrow.repeat(steps.unsigned_abs() as usize).into_bytes());
+            }
+        }
+        false
     }
 
     /// Прокручивает историю на дробное число строк (`> 0` — вверх в историю, `< 0` — вниз к курсору).
@@ -731,6 +766,31 @@ impl Session {
         }
         self.parser.screen_mut().set_scrollback(saved);
         self.selection_anchor = (first, last);
+        self.selection = Some(self.selection_anchor);
+    }
+
+    /// Начинает выделение мышью с одной ячейки.
+    pub fn select_from(&mut self, idx: usize) {
+        self.selection_anchor = (usize::MAX, 0);
+        self.extend_selection_to(idx);
+        self.selection_anchor = self.selection.unwrap_or_default();
+    }
+
+    /// Выделяет строку целиком вместе с её продолжениями.
+    pub fn select_line_at(&mut self, idx: usize) {
+        let base = self.viewport_start();
+        let screen = self.parser.screen();
+        let (rows, cols) = screen.size();
+        let width = usize::from(cols);
+        let mut first = (idx / width).min(usize::from(rows) - 1) as u16;
+        let mut last = first;
+        while first > 0 && screen.row_wrapped(first - 1) {
+            first -= 1;
+        }
+        while last + 1 < rows && screen.row_wrapped(last) {
+            last += 1;
+        }
+        self.selection_anchor = (base + usize::from(first) * width, base + (usize::from(last) + 1) * width - 1);
         self.selection = Some(self.selection_anchor);
     }
 
@@ -1097,75 +1157,48 @@ pub fn encode_mouse_sequence(
     mode: MouseProtocolMode,
     encoding: MouseProtocolEncoding,
     kind: MouseReportKind,
+    mods: u8,
     row: u16,
     col: u16,
 ) -> Option<Vec<u8>> {
-    match (mode, kind) {
-        (MouseProtocolMode::None, _) => return None,
-        (MouseProtocolMode::Press, MouseReportKind::LeftUp | MouseReportKind::LeftDrag) => {
-            return None;
-        }
-        (MouseProtocolMode::PressRelease, MouseReportKind::LeftDrag) => return None,
-        _ => {}
+    use MouseProtocolMode as Mode;
+    let wanted = match kind {
+        MouseReportKind::Down(_) | MouseReportKind::WheelUp | MouseReportKind::WheelDown => mode != Mode::None,
+        MouseReportKind::Up(_) => !matches!(mode, Mode::None | Mode::Press),
+        MouseReportKind::Drag(_) => matches!(mode, Mode::ButtonMotion | Mode::AnyMotion),
+        MouseReportKind::Hover => mode == Mode::AnyMotion,
+    };
+    if !wanted {
+        return None;
     }
-
-    let cx = u32::from(col) + 1;
-    let cy = u32::from(row) + 1;
-
-    match encoding {
-        MouseProtocolEncoding::Sgr => {
-            let (cb, suffix) = match kind {
-                MouseReportKind::LeftDown => (0u8, 'M'),
-                MouseReportKind::LeftDrag => (32u8, 'M'),
-                MouseReportKind::LeftUp => (0u8, 'm'),
-                MouseReportKind::WheelUp => (64u8, 'M'),
-                MouseReportKind::WheelDown => (65u8, 'M'),
-            };
-            Some(format!("\x1b[<{cb};{cx};{cy}{suffix}").into_bytes())
-        }
-        MouseProtocolEncoding::Default => {
-            if cx > 223 || cy > 223 {
-                return None;
-            }
-            let cb = match kind {
-                MouseReportKind::LeftDown => 0u8,
-                MouseReportKind::LeftDrag => 32u8,
-                MouseReportKind::LeftUp => 3u8,
-                MouseReportKind::WheelUp => 64u8,
-                MouseReportKind::WheelDown => 65u8,
-            };
-            Some(vec![
-                0x1b,
-                b'[',
-                b'M',
-                32 + cb,
-                (32 + cx) as u8,
-                (32 + cy) as u8,
-            ])
-        }
-        MouseProtocolEncoding::Utf8 => {
-            if cx > 2015 || cy > 2015 {
-                return None;
-            }
-            let cb = match kind {
-                MouseReportKind::LeftDown => 0u8,
-                MouseReportKind::LeftDrag => 32u8,
-                MouseReportKind::LeftUp => 3u8,
-                MouseReportKind::WheelUp => 64u8,
-                MouseReportKind::WheelDown => 65u8,
-            };
-            let mut out = vec![0x1b, b'[', b'M', 32 + cb];
-            let mut buf = [0u8; 4];
-            for coord in [cx, cy] {
-                if let Some(ch) = char::from_u32(32 + coord) {
-                    out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
-                } else {
-                    return None;
-                }
-            }
-            Some(out)
+    let sgr = encoding == MouseProtocolEncoding::Sgr;
+    let code = match kind {
+        MouseReportKind::Down(b) => b,
+        MouseReportKind::Drag(b) => 32 + b,
+        MouseReportKind::Up(b) if sgr => b,
+        MouseReportKind::Up(_) => 3,
+        MouseReportKind::Hover => 35,
+        MouseReportKind::WheelUp => 64,
+        MouseReportKind::WheelDown => 65,
+    } | mods;
+    let (x, y) = (u32::from(col) + 1, u32::from(row) + 1);
+    if sgr {
+        let end = if matches!(kind, MouseReportKind::Up(_)) { 'm' } else { 'M' };
+        return Some(format!("\x1b[<{code};{x};{y}{end}").into_bytes());
+    }
+    let utf8 = encoding == MouseProtocolEncoding::Utf8;
+    if x.max(y) > if utf8 { 2015 } else { 223 } {
+        return None;
+    }
+    let mut out = vec![0x1b, b'[', b'M', 32 + code];
+    for coord in [32 + x, 32 + y] {
+        if utf8 {
+            out.extend(char::from_u32(coord)?.encode_utf8(&mut [0; 4]).bytes());
+        } else {
+            out.push(coord as u8);
         }
     }
+    Some(out)
 }
 
 /// Может ли строка быть продолжением ссылки с предыдущей.
@@ -1412,7 +1445,8 @@ mod tests {
             encode_mouse_sequence(
                 MouseProtocolMode::PressRelease,
                 MouseProtocolEncoding::Sgr,
-                MouseReportKind::LeftDown,
+                MouseReportKind::Down(0),
+                0,
                 4,
                 9
             ),
@@ -1422,7 +1456,8 @@ mod tests {
             encode_mouse_sequence(
                 MouseProtocolMode::PressRelease,
                 MouseProtocolEncoding::Sgr,
-                MouseReportKind::LeftUp,
+                MouseReportKind::Up(0),
+                0,
                 4,
                 9
             ),
@@ -1433,6 +1468,7 @@ mod tests {
                 MouseProtocolMode::Press,
                 MouseProtocolEncoding::Default,
                 MouseReportKind::WheelUp,
+                0,
                 0,
                 0
             ),

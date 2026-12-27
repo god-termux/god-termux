@@ -324,6 +324,15 @@ fn paint_cursor(at: Point<Pixels>, window: &mut Window) {
     }
 }
 
+fn mouse_button(button: MouseButton) -> Option<Button> {
+    Some(match button {
+        MouseButton::Left => Button::Left,
+        MouseButton::Right => Button::Right,
+        MouseButton::Middle => Button::Middle,
+        _ => return None,
+    })
+}
+
 fn register_input(
     pane: &Pane,
     input: &TerminalPaintInput,
@@ -407,6 +416,9 @@ fn register_input(
             return action(CanvasAction::FocusPane(pane_id), window, cx);
         }
         let at = local(ev.position);
+        if !window.last_input_was_touch() {
+            return act(&hand, window, |h| mouse_button(ev.button).into_iter().for_each(|b| h.press(b, true, at)));
+        }
         act(&hand, window, |h| match ev.button {
             MouseButton::Left => h.down(at, Instant::now()),
             MouseButton::Right => h.click(Button::Right, at),
@@ -414,15 +426,37 @@ fn register_input(
             _ => {}
         });
     });
-    let hand = pane.hand.clone();
+    let (hand, hit) = (pane.hand.clone(), hitbox.clone());
     window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, _| {
-        if phase == DispatchPhase::Bubble && lock(&hand).active() {
+        if phase != DispatchPhase::Bubble {
+            return;
+        }
+        if !window.last_input_was_touch() {
+            let mut hand = lock(&hand);
+            if !hand.grabbed() && (ev.pressed_button.is_some() || !focused || !hit.is_hovered(window)) {
+                return;
+            }
+            hand.hover(local(ev.position));
+            // Кадр нужен только нарисованному курсору тачпада: программа обновит окно сама.
+            if hand.cursor().is_some() {
+                window.refresh();
+            }
+            return hand.commands().into_iter().for_each(send);
+        }
+        if lock(&hand).active() {
             act(&hand, window, |h| h.moved(local(ev.position)));
         }
     });
     let hand = pane.hand.clone();
     window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, _| {
-        if phase == DispatchPhase::Bubble && ev.button == MouseButton::Left && lock(&hand).active() {
+        if phase != DispatchPhase::Bubble {
+            return;
+        }
+        if lock(&hand).grabbed() {
+            let at = local(ev.position);
+            return act(&hand, window, |h| mouse_button(ev.button).into_iter().for_each(|b| h.press(b, false, at)));
+        }
+        if ev.button == MouseButton::Left && lock(&hand).active() {
             act(&hand, window, |h| h.up(Instant::now()));
         }
     });
@@ -431,10 +465,11 @@ fn register_input(
         if phase != DispatchPhase::Bubble || !hitbox.is_hovered(window) {
             return;
         }
-        let (dx, dy) = match ev.delta {
-            ScrollDelta::Pixels(p) => (p.x.as_f32() / unit(), p.y.as_f32() / unit()),
-            ScrollDelta::Lines(p) => (p.x * 15.0, p.y * 15.0),
+        // Щелчок колеса — три строки у GPUI и 15 точек у программ Linux.
+        let ((dx, dy), source) = match ev.delta {
+            ScrollDelta::Pixels(p) => ((p.x.as_f32() / unit(), p.y.as_f32() / unit()), AxisSource::Continuous),
+            ScrollDelta::Lines(p) => ((p.x * 5.0, p.y * 5.0), AxisSource::Wheel),
         };
-        act(&hand, window, |h| h.wheel(local(ev.position), (-dx, -dy), AxisSource::Wheel));
+        act(&hand, window, |h| h.wheel(local(ev.position), (-dx, -dy), source));
     });
 }

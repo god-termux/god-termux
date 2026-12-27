@@ -136,6 +136,8 @@ android! {
             fn get_key_code() -> jint,
             fn get_action() -> jint,
             fn get_repeat_count() -> jint,
+            fn get_scan_code() -> jint,
+            fn get_meta_state() -> jint,
             fn get_unicode_char(meta: jint) -> jint,
             fn is_canceled() -> bool,
             fn is_ctrl_pressed() -> bool,

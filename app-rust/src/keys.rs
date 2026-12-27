@@ -21,6 +21,17 @@ pub struct Key {
     pub shift: bool,
     /// Символ без учёта Ctrl и Alt.
     pub unicode: i32,
+    /// Код от ядра, есть только у настоящей клавиатуры.
+    pub scan: u32,
+    pub caps: bool,
+    pub num: bool,
+}
+
+impl Key {
+    /// Символ клавиши. Отрицательный код — знак ударения, который ждёт букву.
+    pub fn typed(&self) -> Option<char> {
+        u32::try_from(self.unicode).ok().and_then(char::from_u32).filter(|c| *c != '\0')
+    }
 }
 
 fn is_modifier(code: i32) -> bool {
@@ -59,7 +70,8 @@ impl Held {
             }
             return true;
         }
-        if is_volume(key.code) || is_modifier(key.code) || !(is_special(key.code) || key.ctrl || key.alt) {
+        let typing = key.typed().is_some() || matches!(key.code, ENTER | BACKSPACE | NUMPAD_ENTER);
+        if is_volume(key.code) || is_modifier(key.code) || !(typing || is_special(key.code) || key.ctrl || key.alt) {
             return false;
         }
         match key.action {
@@ -101,10 +113,16 @@ mod tests {
         for code in [131, 142, 21, 23, 96, 97, 112, 111, 61, 92, 93, 122, 123, 124] {
             assert_eq!(press(held, key(code), true), (true, true), "{code}");
         }
-        // Ctrl, Shift, Alt, громкость, A, Backspace, Enter.
-        for code in [113, 60, 58, 24, 25, 164, 29, 67, 66] {
+        // Буквы, Enter и Backspace тоже: поле ввода Android получает их, только когда в нём пишут.
+        for code in [66, 67, 160] {
+            assert_eq!(press(held, key(code), true), (true, true), "{code}");
+        }
+        assert_eq!(press(held, Key { unicode: 'a' as i32, ..key(29) }, true), (true, true));
+        // Ctrl, Shift, Alt, громкость, клавиша без символа, знак ударения.
+        for code in [113, 60, 58, 24, 25, 164, 29] {
             assert_eq!(press(held, key(code), true), (false, false), "{code}");
         }
+        assert_eq!(press(held, Key { unicode: i32::MIN | 0x301, ..key(29) }, true), (false, false));
         assert_eq!(press(held, Key { ctrl: true, ..key(29) }, true), (true, true));
         assert_eq!(press(held, Key { alt: true, ..key(29) }, true), (true, true));
         assert_eq!(press(held, Key { ctrl: true, ..key(113) }, true), (false, false));

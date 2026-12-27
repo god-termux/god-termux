@@ -2,7 +2,7 @@
 //! картинки окон и отдаёт их интерфейсу, а от него получает размер и ввод.
 use crate::i18n::tr;
 use super::{
-    keys::{Key, Mods, Stroke},
+    keys::{is_keypad, is_lock, is_modifier, Key, Mods, Press, Stroke},
     ExternalFrame, Picture,
 };
 use smithay::{
@@ -78,6 +78,8 @@ const KEYMAP: &str = include_str!("keymap.xkb");
 const CTRL: u32 = 29;
 const SHIFT: u32 = 42;
 const ALT: u32 = 56;
+const CAPS: u32 = 58;
+const NUM: u32 = 69;
 
 pub type WindowId = u64;
 
@@ -126,6 +128,10 @@ pub enum Command {
     Shown(WindowId),
     /// Нажатия для окна; без фокуса они пропадают, а не уходят в чужое окно.
     Keys(WindowId, Vec<Stroke>),
+    /// Клавиша настоящей клавиатуры: окно узнаёт и о нажатии, и об отпускании.
+    Press(WindowId, Press),
+    /// Приложение ушло с экрана: отпускает всё, что было зажато.
+    ReleaseKeys,
     Touch(WindowId, Touch, f64, f64),
     /// Указатель мыши, в точках композитора.
     Point(WindowId, f64, f64),
@@ -170,8 +176,10 @@ struct State {
     /// Касание идёт указателем: программа не умеет `wl_touch`.
     pointing: bool,
     /// Кнопка мыши, которую держит программа.
-    pressed: Option<Button>,
+    pressed: Vec<Button>,
     chars: HashMap<char, (u32, u32, bool)>,
+    /// Зажатые на настоящей клавиатуре клавиши: код от ядра и то, что получила программа.
+    held: Vec<(u32, u32)>,
     output: Output,
     popups: PopupManager,
     compositor: CompositorState,
@@ -292,8 +300,9 @@ fn run(
         area: (640, 900).into(),
         menus: Vec::new(),
         pointing: false,
-        pressed: None,
+        pressed: Vec::new(),
         chars: characters(),
+        held: Vec::new(),
         output,
         popups: PopupManager::default(),
         compositor: CompositorState::new_v6::<State>(&dh),
@@ -388,9 +397,19 @@ impl State {
                 }
             }
             Command::Keys(id, strokes) if self.focus == Some(id) => {
-                strokes.into_iter().for_each(|s| self.stroke(s))
+                // Зажатый на клавиатуре Shift не должен менять готовый текст.
+                let mods: Vec<u32> = self.held.iter().filter(|k| is_modifier(k.0)).map(|k| k.1).collect();
+                mods.iter().for_each(|&code| self.key(code, KeyState::Released));
+                if self.keyboard.modifier_state().caps_lock {
+                    self.tap(CAPS);
+                }
+                strokes.into_iter().for_each(|s| self.stroke(s));
+                mods.iter().for_each(|&code| self.key(code, KeyState::Pressed));
             }
             Command::Keys(..) => {}
+            Command::Press(id, press) if !press.down || self.focus == Some(id) => self.press(press),
+            Command::Press(..) => {}
+            Command::ReleaseKeys => self.release_keys(),
             Command::Touch(id, phase, x, y) => self.touched(id, phase, (x, y).into()),
             Command::Point(id, x, y) => {
                 self.point(id, (x, y).into());
@@ -399,8 +418,15 @@ impl State {
             Command::Button(id, button, pressed) => self.mouse_button(id, button, pressed),
             Command::Scroll(id, x, y, dx, dy, source) => {
                 self.point(id, (x, y).into());
-                let frame = AxisFrame::new(self.time()).source(source);
-                self.axis(frame.value(Axis::Horizontal, dx).value(Axis::Vertical, dy));
+                let mut frame = AxisFrame::new(self.time()).source(source);
+                for (axis, v) in [(Axis::Horizontal, dx), (Axis::Vertical, dy)] {
+                    frame = frame.value(axis, v);
+                    // Щелчок колеса — 15 точек и 120 долей.
+                    if source == AxisSource::Wheel && v != 0.0 {
+                        frame = frame.v120(axis, (v * 8.0).round() as i32);
+                    }
+                }
+                self.axis(frame);
             }
             Command::ScrollEnd(id) if self.entry(id).is_some() => {
                 let frame = AxisFrame::new(self.time()).source(AxisSource::Finger);
@@ -461,6 +487,9 @@ impl State {
     }
 
     fn set_focus(&mut self, id: Option<WindowId>) {
+        if self.focus != id {
+            self.release_keys();
+        }
         self.focus = id;
         for w in &self.windows {
             if let Some(t) = w.window.toplevel() {
@@ -496,6 +525,72 @@ impl State {
         keyboard.input::<(), _>(self, Keycode::new(code + 8), state, serial, time, |_, _, _| FilterResult::Forward);
     }
 
+    fn tap(&mut self, code: u32) {
+        self.key(code, KeyState::Pressed);
+        self.key(code, KeyState::Released);
+    }
+
+    fn release_keys(&mut self) {
+        for (_, code) in std::mem::take(&mut self.held).into_iter().rev() {
+            self.key(code, KeyState::Released);
+        }
+    }
+
+    fn set_layout(&mut self, layout: u32) {
+        let keyboard = self.keyboard.clone();
+        keyboard.with_xkb_state(self, |mut xkb| {
+            if xkb.xkb().lock().unwrap().active_layout() != Layout(layout) {
+                xkb.set_layout(Layout(layout));
+            }
+        });
+    }
+
+    /// Повтор зажатой клавиши программа делает сама.
+    fn press(&mut self, press: Press) {
+        let known = self.held.iter().position(|k| k.0 == press.scan);
+        if !press.down {
+            if let Some((_, code)) = known.map(|i| self.held.remove(i)) {
+                self.key(code, KeyState::Released);
+            }
+            return;
+        }
+        if known.is_some() {
+            return;
+        }
+        let mut code = press.scan;
+        if !is_modifier(code) && !is_lock(code) {
+            // Замки Android переключаются и вне окна.
+            let now = self.keyboard.modifier_state();
+            for (_, lock) in [(now.caps_lock != press.caps, CAPS), (now.num_lock != press.num, NUM)].iter().filter(|l| l.0) {
+                self.tap(*lock);
+            }
+            let shortcut = now.ctrl || now.alt || now.logo;
+            let found = press.ch.filter(|_| !is_keypad(code)).and_then(|ch| Some((ch, *self.chars.get(&ch)?)));
+            match found {
+                // Сочетания вроде Ctrl+C работают и при русской раскладке.
+                Some((ch, _)) if shortcut && !ch.is_ascii() => self.set_layout(0),
+                Some((ch, (key, _, upper))) if key != code && upper != now.shift && !shortcut => {
+                    // На этой клавиатуре символ набирают иначе, чем в раскладке окна.
+                    return self.type_char(ch);
+                }
+                Some((_, (key, layout, _))) => {
+                    self.set_layout(layout);
+                    code = key;
+                }
+                None if shortcut => self.set_layout(0),
+                None => {}
+            }
+        }
+        self.held.push((press.scan, code));
+        self.key(code, KeyState::Pressed);
+    }
+
+    fn type_char(&mut self, ch: char) {
+        if let Some(id) = self.focus {
+            self.command(Command::Keys(id, vec![Stroke { key: Key::Char(ch), mods: Mods::default() }]));
+        }
+    }
+
     fn stroke(&mut self, stroke: Stroke) {
         let Mods { mut shift, ctrl, alt } = stroke.mods;
         let code = match stroke.key {
@@ -506,12 +601,7 @@ impl State {
                     return;
                 };
                 shift |= upper;
-                let keyboard = self.keyboard.clone();
-                keyboard.with_xkb_state(self, |mut xkb| {
-                    if xkb.xkb().lock().unwrap().active_layout() != Layout(layout) {
-                        xkb.set_layout(Layout(layout));
-                    }
-                });
+                self.set_layout(layout);
                 code
             }
         };
@@ -519,8 +609,7 @@ impl State {
         for (_, code) in held.iter().filter(|k| k.0) {
             self.key(*code, KeyState::Pressed);
         }
-        self.key(code, KeyState::Pressed);
-        self.key(code, KeyState::Released);
+        self.tap(code);
         for (_, code) in held.iter().rev().filter(|k| k.0) {
             self.key(*code, KeyState::Released);
         }
@@ -555,7 +644,8 @@ impl State {
     fn mouse_button(&mut self, id: WindowId, button: Button, pressed: bool) {
         if !pressed {
             // Нажатие могло уйти на закрытие меню, тогда отпускать нечего.
-            if self.pressed.take() == Some(button) {
+            if let Some(i) = self.pressed.iter().position(|b| *b == button) {
+                self.pressed.remove(i);
                 self.button(button, ButtonState::Released);
             }
             return;
@@ -564,7 +654,7 @@ impl State {
         if self.entry(id).is_none() || self.dismiss_menus(under.as_ref()) {
             return;
         }
-        self.pressed = Some(button);
+        self.pressed.push(button);
         self.button(button, ButtonState::Pressed);
     }
 

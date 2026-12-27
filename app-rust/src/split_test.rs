@@ -26,6 +26,7 @@ pub(crate) fn test_core(
         repaint: async_channel::bounded(1).0,
         home: PathBuf::new(),
         route: Route::Terminal,
+        window_keys: Vec::new(),
         text_buf: String::new(),
         text_sel: (0, 0),
         text_menu: false,
@@ -751,7 +752,7 @@ fn split_touch_survives_redraw_and_cancel() {
                 {
                     let mut c = lock(&core);
                     assert!(c.route == Route::Macro);
-                    assert!(c.hardware_key(19, 0, false, false, false));
+                    assert!(c.hardware_key(&keys::Key { code: 19, ..Default::default() }));
                     c.ime_event(ImeEvent::Direct("stale".into()));
                     assert!(right_rx.try_recv().is_err());
                 }
