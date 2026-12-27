@@ -1,5 +1,5 @@
 //! Замеры для встроенных виджетов. Подробности собираются только для раскрытой карточки.
-use super::{bars, Values, CLOCK};
+use super::{bars, storage, Values, CLOCK};
 use crate::i18n::{english, tr};
 use rakit::expr::Value;
 use std::{
@@ -29,6 +29,8 @@ pub struct Meter {
     net_start: Option<[u64; 2]>,
     pub(super) speed: Option<[f32; 2]>,
     pub(super) speed_history: VecDeque<f32>,
+    /// Байт свободно и всего.
+    disk: Option<[u64; 2]>,
     now: Option<Moment>,
     open: Option<String>,
     ticks: Option<(Instant, HashMap<i32, u64>)>,
@@ -99,6 +101,7 @@ impl Meter {
         if net {
             self.network();
         }
+        self.disk = on("storage").then(|| disk(&crate::paths::paths().home)).flatten();
         self.now = on(CLOCK).then(Moment::now).flatten();
         self.hurry = open != self.open.as_deref();
         if self.hurry {
@@ -199,9 +202,32 @@ impl Meter {
         }
         rows.push(heading(tr("Ещё", "More"), ""));
         rows.push(row(tr("Подкачка", "Swap"), trf!("{} из {}", "{} of {}", show(m.swap[0].saturating_sub(m.swap[1])), show(m.swap[0]))));
-        if let Some([free, total]) = disk(&crate::paths::paths().home) {
-            rows.push(row(tr("Свободно на диске", "Free disk space"), trf!("{} из {}", "{} of {}", size(free), size(total))));
-        }
+        put("rows", Value::list(rows));
+    }
+
+    fn disk_card(&self, [free, total]: [u64; 2], put: &mut impl FnMut(&str, Value)) {
+        put("value", trf!("{} из {}", "{} of {}", size(total - free), size(total)).into());
+        let part = |name: &str, hint: &str, bytes: u64, color: &str| part(name, hint, size(bytes), bytes as f32 / total as f32 * 100.0, color);
+        let Some(usage) = storage::usage(super::wake) else {
+            put("parts", Value::list([part(tr("Занято", "Used"), "", total - free, OTHERS), part(tr("Свободно", "Free"), "", free, FREE)]));
+            return put("rows", Value::list([row(tr("Считаю, сколько занимает терминал…", "Measuring the terminal…"), "")]));
+        };
+        let ours = usage.total().min(total - free);
+        put("parts", Value::list([
+            part(tr("Терминал", "Terminal"), tr("God Terminal со всем, что в нём установлено", "God Terminal and everything installed in it"), ours, OURS),
+            part(tr("Остальное", "Everything else"), tr("Android, приложения, фото и другие файлы", "Android, apps, photos and other files"), total - free - ours, OTHERS),
+            part(tr("Свободно", "Free"), "", free, FREE),
+        ]));
+        let mut all = [
+            ("Arch Linux", usage.arch),
+            (tr("Домашняя папка", "Home folder"), usage.home),
+            (tr("Termux и его пакеты", "Termux and its packages"), usage.termux),
+            (tr("Кэш и временные файлы", "Cache and temporary files"), usage.cache),
+            (tr("Само приложение", "The app itself"), usage.app),
+        ];
+        all.sort_by_key(|p| std::cmp::Reverse(p.1));
+        let mut rows = vec![heading(tr("Среда терминала", "Terminal environment"), &size(usage.total()))];
+        rows.extend(all.iter().filter(|p| p.1 > 0).map(|(name, bytes)| row(name, size(*bytes))));
         put("rows", Value::list(rows));
     }
 
@@ -275,6 +301,20 @@ impl Meter {
                     self.cpu_card(all, &mut put);
                 }
             }
+            "storage" => {
+                put("label", "ROM".into());
+                let Some([free, total]) = self.disk.filter(|d| d[1] > 0) else {
+                    put("text", "—".into());
+                    return v;
+                };
+                let used = (total - free) as f32 / total as f32 * 100.0;
+                put("text", format!("{used:.0} %").into());
+                put("progress", Value::Num(used.round() as f64));
+                put("color", level(used, 90.0, 96.0));
+                if open {
+                    self.disk_card([free, total], &mut put);
+                }
+            }
             "net" => {
                 put("label", "".into());
                 let Some([down, up]) = self.speed else {
@@ -326,9 +366,11 @@ impl Meter {
 }
 
 fn push(history: &mut VecDeque<f32>, value: f32) {
-    if history.len() == HISTORY {
-        history.pop_front();
+    // Пустое начало: график сразу во всю ширину, новые столбики входят справа.
+    if history.len() < HISTORY {
+        history.resize(HISTORY, 0.0);
     }
+    history.pop_front();
     history.push_back(value);
 }
 

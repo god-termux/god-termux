@@ -3,11 +3,14 @@
 //! Программы управляют ею обычными файлами, для этого есть команда `widget`:
 //! - `$PREFIX/var/run/god-widgets/ИМЯ/КЛЮЧ` — значения, живут до закрытия приложения;
 //! - `~/.config/god-termux/widgets/ИМЯ/{chip.html,card.html,style.css}` — свой вид;
+//! - `~/.config/god-termux/widgets/{panel.html,panel.css}` — своя полоска целиком;
 //! - `~/.config/god-termux/widgets/off` — имена скрытых виджетов.
 //!
 //! Поток спит на `inotify` и на таймере. Пока полоску не рисуют, он не просыпается совсем.
 //! Рисует её `widget_view`.
 mod meter;
+mod panel;
+mod storage;
 use crate::{i18n::tr, java::lock, paths::paths, Shared};
 use meter::Meter;
 use rakit::expr::Value;
@@ -28,7 +31,7 @@ use std::{
 pub const MOD: &str = "widgets";
 const CLOCK: &str = "clock";
 /// Встроенные виджеты в порядке показа. Часы стоят отдельно, у правого края.
-const BUILTIN: [&str; 4] = ["mem", "cpu", "net", CLOCK];
+const BUILTIN: [&str; 5] = ["mem", "cpu", "storage", "net", CLOCK];
 const TICK: Duration = Duration::from_secs(2);
 /// После паузы первый замер короче, иначе полоска долго стояла бы со старыми числами.
 const FIRST: Duration = Duration::from_millis(500);
@@ -46,6 +49,8 @@ pub type Values = BTreeMap<String, Value>;
 pub struct Data {
     /// Разметка всей полоски, собранная из видов отдельных виджетов.
     pub html: String,
+    /// Высота полоски в точках интерфейса.
+    pub height: f32,
     /// Меняется, когда документ надо прочесть заново.
     pub epoch: u64,
     /// Меняется вместе со значениями.
@@ -67,6 +72,7 @@ pub struct Known {
 
 pub static DATA: Mutex<Data> = Mutex::new(Data {
     html: String::new(),
+    height: 28.0,
     epoch: 0,
     version: 0,
     items: Vec::new(),
@@ -112,7 +118,7 @@ pub fn set_enabled(on: bool) {
         *lock(&WAKE) = None;
         *lock(&OPEN) = None;
         let mut d = lock(&DATA);
-        *d = Data { epoch: d.epoch + 1, version: d.version + 1, ..Data::default() };
+        *d = Data { epoch: d.epoch + 1, version: d.version + 1, height: d.height, ..Data::default() };
     }
 }
 
@@ -165,6 +171,10 @@ fn wake() {
 
 /// Папка со своими видами виджетов.
 pub fn designs() -> PathBuf {
+    #[cfg(test)]
+    if let Some(dir) = lock(&test::DESIGNS).clone() {
+        return dir;
+    }
     Path::new(&paths().home).join(".config/god-termux/widgets")
 }
 
@@ -212,7 +222,8 @@ struct Worker {
     /// Значения, которые записали программы.
     written: BTreeMap<String, Values>,
     /// Виды из папки: разметка значка и карточки.
-    own: BTreeMap<String, [Option<String>; 2]>,
+    own: panel::Looks,
+    panel: panel::Panel,
     stamp: Vec<(PathBuf, Option<SystemTime>, u64)>,
     meter: Meter,
     /// Файлы видов изменились, документ надо прочесть заново.
@@ -232,7 +243,9 @@ impl Worker {
                 fd => File::from_raw_fd(fd),
             }
         };
+        panel::samples(&live.join(".default"))?;
         Ok(Worker {
+            panel: panel::Panel::read(&designs),
             live,
             designs,
             notify,
@@ -322,9 +335,16 @@ impl Worker {
                 self.own.insert(name, pages);
             }
         }
+        for f in fs::read_dir(&self.designs).into_iter().flatten().flatten().take(64) {
+            let meta = f.metadata().ok().filter(|m| m.is_file() && f.file_name() != "off");
+            stamp.extend(meta.map(|m| (f.path(), m.modified().ok(), m.len())));
+        }
         stamp.sort();
         let old = std::mem::replace(&mut self.stamp, stamp);
-        self.fresh |= old != self.stamp;
+        if old != self.stamp {
+            self.fresh = true;
+            self.panel = panel::Panel::read(&self.designs);
+        }
 
         let ask = self.live.join(".open");
         if let Ok(name) = fs::read_to_string(&ask) {
@@ -380,8 +400,10 @@ impl Worker {
                 items.push((name.to_string(), v));
             }
         }
-        let html = page(items.iter().map(|(n, _)| n.as_str()), &self.own);
+        let shown: Vec<&str> = items.iter().map(|(n, _)| n.as_str()).collect();
+        let html = self.panel.page(&shown, &self.own);
         d.known = known;
+        d.height = self.panel.height;
         let (fresh, ask) = (std::mem::take(&mut self.fresh) | (d.html != html), self.ask.take());
         if !fresh && d.items == items && ask.is_none() {
             return false;
@@ -397,8 +419,9 @@ impl Worker {
 /// Имя виджета в интерфейсе.
 fn title(name: &str) -> &str {
     match name {
-        "mem" => tr("Память", "Memory"),
+        "mem" => tr("Оперативная память", "Memory"),
         "cpu" => tr("Процессор", "Processor"),
+        "storage" => tr("Память телефона", "Phone storage"),
         "net" => tr("Сеть", "Network"),
         CLOCK => tr("Часы", "Clock"),
         other => other,
@@ -408,8 +431,9 @@ fn title(name: &str) -> &str {
 /// Что виджет показывает, для настроек.
 fn about(name: &str) -> &'static str {
     match name {
-        "mem" => tr("На что ушла память, программы терминала, подкачка, место на диске", "Where memory goes, programs in the terminal, swap, disk space"),
+        "mem" => tr("На что ушла память, программы терминала, подкачка", "Where memory goes, programs in the terminal, swap"),
         "cpu" => tr("Кто занимает процессор, загрузка и частота ядер", "What uses the processor, core load and frequency"),
+        "storage" => tr("Сколько места занято и сколько из него занимает терминал", "How much space is used and how much of it the terminal takes"),
         "net" => tr("Скорость, сколько передано, адреса телефона", "Speed, amount transferred, phone addresses"),
         CLOCK => tr("Время, дата, календарь", "Time, date, calendar"),
         _ => tr("Добавлен из терминала", "Added from the terminal"),
@@ -513,32 +537,10 @@ fn finish(v: &mut Values) {
 }
 
 const CHIP: &str = include_str!("widgets/chip.html");
+/// Проценты внутри полосы: так три виджета, сеть и часы помещаются на узком экране.
+const PILL: &str = include_str!("widgets/pill.html");
 const CARD: &str = include_str!("widgets/card.html");
 pub const STYLE: &str = include_str!("widgets/style.css");
-
-/// Вся полоска одним документом. Чужой вид с ошибкой не должен ломать остальные,
-/// поэтому каждый проверяется отдельно.
-fn page<'a>(names: impl Iterator<Item = &'a str>, own: &BTreeMap<String, [Option<String>; 2]>) -> String {
-    use std::fmt::Write;
-    let (mut styles, mut left, mut right, mut cards) = (String::new(), String::new(), String::new(), String::new());
-    for name in names {
-        let part = |i: usize, plain: &str| match own.get(name).and_then(|p| p[i].as_deref()) {
-            Some(text) => check(text).map_or_else(|| text.to_string(), |e| format!("<p class=\"error\">{}</p>", escape(&e))),
-            None => plain.to_string(),
-        };
-        if own.contains_key(name) {
-            let _ = writeln!(styles, "<link rel=\"stylesheet\" href=\"{name}/style.css\">");
-        }
-        let bar = if name == CLOCK { &mut right } else { &mut left };
-        let _ = writeln!(bar, "<div class=\"chip w-{name}\" id=\"chip-{name}\" data-model=\"w-{name}\" data-class-on=\"open\" data-on-click=\"chip('{name}')\">{}</div>", part(0, CHIP));
-        let _ = writeln!(cards, "<div data-model=\"w-{name}\"><div class=\"card w-{name}\" id=\"card-{name}\" data-if=\"open\">{}</div></div>", part(1, CARD));
-    }
-    format!(
-        "<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\"><link rel=\"stylesheet\" href=\"panel.css\">\n{styles}</head>\n\
-         <body data-model=\"app\" data-class-dark=\"dark\" data-on-back=\"shut()\">\n<div class=\"bar\"><div class=\"left\" id=\"left\">{left}</div>{right}</div>\n\
-         <div class=\"shade\" data-if=\"opened\" data-on-click=\"shut()\"></div>\n{cards}</body></html>\n"
-    )
-}
 
 /// Ошибка в разметке, если она есть.
 fn check(part: &str) -> Option<String> {

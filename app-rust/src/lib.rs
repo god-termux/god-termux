@@ -2131,7 +2131,7 @@ impl Render for Root {
 
                 let hidden_window = lock(&self.core).hidden_window();
                 let margin = if full { 0.0 } else { 3.0 };
-                let strip = if widgets { widget_view::HEIGHT } else { px(0.) };
+                let strip = if widgets { widget_view::height() } else { px(0.) };
                 root.bg(rgb(bg))
                     .child(
                         div()

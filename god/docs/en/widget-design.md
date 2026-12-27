@@ -3,11 +3,11 @@
 `widget new NAME` makes three files in `~/.config/god-termux/widgets/NAME`. You may delete any of them, that part then keeps the usual
 look. Changes show up as soon as you save.
 
-- `chip.html`: the item in the strip, which is 26 pixels high;
+- `chip.html`: the item in the strip, which is usually 28 pixels high;
 - `card.html`: the inside of the card, it scrolls by itself;
 - `style.css`: styles. Start every rule with `.w-NAME`, or it changes other widgets too.
 
-A folder called `mem`, `cpu`, `net` or `clock` replaces the look of a built-in widget in the same way.
+A folder called `mem`, `cpu`, `storage`, `net` or `clock` replaces the look of a built-in widget in the same way.
 
 ## Example
 
@@ -31,6 +31,24 @@ A folder called `mem`, `cpu`, `net` or `clock` replaces the look of a built-in w
 ```sh
 widget set server --text running --errors 2 --rows "Port=8080"
 ```
+
+## The whole strip
+
+`widget panel` makes `panel.html` and `panel.css` in `~/.config/god-termux/widgets`. The strip is `panel.html`, and widgets come into it
+through `<include src="…"/>` lines. `widget panel reset` brings the usual strip back, your files stay next to it with `.bak` added.
+
+| Line | What it puts in |
+|---|---|
+| `<include src="mem/chip.html"/>` | the item of the `mem` widget |
+| `<include src="*/chip.html"/>` | items of all widgets that are not named separately |
+| `<include src="*/card.html"/>` | the cards, they do not open without this line |
+| `<include src="*/style.css"/>` | styles of the widgets, belongs in `<head>` |
+| `<include src="logo.html"/>` | your own file from the same folder |
+
+`--height` in `panel.css` sets the height of the strip, for example `body { --height: 32px; }`, from 16 to 200 pixels. Change
+colours of both themes with `body, body.dark { --bar: #1b2a41; }`, of the dark one only with `body.dark { … }`. Pieces to copy from
+are in `$PREFIX/var/run/god-widgets/.default`: `default.css`, `chip.html`, `pill.html`, `card.html`. If `panel.html` has an error, the
+usual strip works and shows the text of the error.
 
 ## Data
 

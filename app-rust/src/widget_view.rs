@@ -12,8 +12,10 @@ use rakit::{
 };
 use std::{cell::RefCell, rc::Rc};
 
-/// Высота полоски, такая же записана в `widgets/style.css`.
-pub const HEIGHT: Pixels = px(26.0);
+/// Высота полоски: `--height` из `panel.css` или вшитого стиля.
+pub fn height() -> Pixels {
+    px(crate::java::lock(&DATA).height.max(16.0))
+}
 
 pub(crate) struct State {
     pub view: View,
@@ -43,18 +45,18 @@ fn file(name: &str) -> String {
     widgets::designs().join(name).to_string_lossy().into_owned()
 }
 /// Этих двух файлов на диске нет: разметку собирает `widgets`, стиль вшит.
-const PAGE: &str = ".panel.html";
+const PAGE: &str = ".page.html";
 
 fn load(path: &str) -> std::io::Result<Vec<u8>> {
     if path.ends_with(PAGE) {
         return Ok(crate::java::lock(&DATA).html.clone().into());
     }
-    if path == file("panel.css") {
+    if path == file("default.css") {
         return Ok(widgets::STYLE.into());
     }
     match std::fs::read(path) {
         // Свой вид бывает и без стиля.
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound && path.ends_with("/style.css") => Ok(vec![]),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && (path.ends_with("/style.css") || path == file("panel.css")) => Ok(vec![]),
         read => read,
     }
 }
@@ -212,7 +214,7 @@ pub fn render(core: &crate::Shared, dark: bool, top: Pixels, bottom: Pixels, on:
         was != is_open() || is_open() != open
     });
     let place = div().absolute().left_0().right_0().top(top).occlude();
-    let place = if open { place.bottom(bottom) } else { place.h(HEIGHT) };
+    let place = if open { place.bottom(bottom) } else { place.h(height()) };
     place.child(surface.size_full()).into_any_element()
 }
 

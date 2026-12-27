@@ -693,12 +693,12 @@ fn widget_cards_open_and_close() {
         s.draw();
         s.shot("w1-strip");
         assert!(shown("chip-mem") && shown("chip-clock") && !shown("card-mem"));
-        assert!(at("chip-mem").0 < at("chip-cpu").0 && at("chip-cpu").0 < at("chip-net").0 && at("chip-net").0 < at("chip-clock").0);
+        assert!(at("chip-mem").0 < at("chip-cpu").0 && at("chip-cpu").0 < at("chip-storage").0 && at("chip-storage").0 < at("chip-net").0 && at("chip-net").0 < at("chip-clock").0);
         let still = widget_view::with(|s| s.view.ui.stats().laid);
         (0..5).for_each(|_| s.draw());
         assert_eq!(widget_view::with(|s| s.view.ui.stats().laid), still, "без новых чисел полоска не раскладывается");
 
-        for (i, name) in ["mem", "cpu", "net", "clock"].iter().enumerate() {
+        for (i, name) in ["mem", "cpu", "net", "clock", "storage"].iter().enumerate() {
             tap(s, at(&format!("chip-{name}")));
             data.refresh();
             s.draw();
@@ -722,7 +722,7 @@ fn widget_cards_open_and_close() {
         data.ask("build");
         data.refresh();
         (0..3).for_each(|_| s.draw());
-        s.shot("w6-own");
+        s.shot("w7-own");
         assert!(shown("card-build"));
         widget_view::close();
         s.draw();
@@ -739,6 +739,28 @@ fn widget_cards_open_and_close() {
         s.draw();
         s.shot("w7-scrolled");
         assert!(at("chip-build").0 < x - 30. && at("chip-clock") == clock && !widget_view::is_open());
+
+        // Своя полоска: часы слева, выше и другого цвета. Карточка раскрывается под ней.
+        data.design("panel.css", "body, body.dark { --height: 40px; --bar: #1b2a41; } .own { flex: 1; }");
+        data.design("panel.html", "<html><head><link rel=\"stylesheet\" href=\"default.css\"><link rel=\"stylesheet\" href=\"panel.css\"></head>\
+            <body data-model=\"app\" data-class-dark=\"dark\"><div class=\"bar\"><include src=\"clock/chip.html\"/><div class=\"own\"></div><include src=\"storage/chip.html\"/></div>\
+            <include src=\"*/card.html\"/></body></html>");
+        data.ask("storage");
+        data.refresh();
+        (0..3).for_each(|_| s.draw());
+        s.shot("w8-own-strip");
+        assert!(at("chip-clock").0 < 60. && at("chip-storage").0 > 200. && !shown("chip-mem") && shown("card-storage"));
+        assert_eq!(widget_view::height(), px(40.));
+        widget_view::close();
+        data.design("panel.html", "<html><body><div></body></html>");
+        data.refresh();
+        (0..2).for_each(|_| s.draw());
+        s.shot("w8-broken-strip");
+        assert!(shown("chip-mem") && at("chip-clock").0 > 200.);
+        std::fs::remove_file(data.designs().join("panel.html")).unwrap();
+        std::fs::remove_file(data.designs().join("panel.css")).unwrap();
+        data.refresh();
+        s.draw();
 
         s.root(|r, _| r.dark = false);
         data.ask("cpu");
@@ -776,7 +798,7 @@ fn widget_tap_runs_its_command() {
             let mut data = widgets::test::Filled::new();
             widgets::set_enabled(true);
             data.write("mail", &[("text", "3"), ("tap", "echo письма")]);
-            for name in ["mem", "cpu", "net"] {
+            for name in ["mem", "cpu", "storage", "net"] {
                 data.hide(name);
             }
             data.refresh();

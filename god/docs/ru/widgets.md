@@ -10,9 +10,10 @@
 | `widget set ИМЯ --КЛЮЧ ЗНАЧЕНИЕ …` | создаёт виджет или меняет его значения |
 | `widget remove ИМЯ` | убирает |
 | `widget open ИМЯ`, `widget close` | раскрывает карточку, закрывает |
-| `widget off ИМЯ`, `widget on ИМЯ` | прячет и возвращает, в том числе `mem`, `cpu`, `net`, `clock` |
+| `widget off ИМЯ`, `widget on ИМЯ` | прячет и возвращает, в том числе `mem`, `cpu`, `storage`, `net`, `clock` |
 | `widget list` | имена виджетов, которые добавили программы |
 | `widget new ИМЯ` | создаёт файлы своего вида, см. `widget-design.md` |
+| `widget panel`, `widget panel reset` | создаёт файлы своей полоски, возвращает обычную |
 | `widget docs [ПАПКА]` | кладёт в папку `AGENTS.md` и `docs/god-terminal` |
 
 Имя: до 32 латинских букв, цифр, `-` и `_`. Первой должна стоять буква или цифра.
@@ -54,8 +55,8 @@ widget remove load
 Таблица из вывода команды и две кнопки:
 
 ```sh
-df -h ~ | awk 'NR == 2 { print "Свободно=" $4; print "Занято=" $5 }' | widget set disk --text диск --rows - \
-    --button "Обновить=garch run bash ~/disk.sh" --button "Убрать=widget remove disk"
+df -h ~ | awk 'NR == 2 { print "Свободно=" $4; print "Занято=" $5 }' | widget set space --text диск --rows - \
+    --button "Обновить=garch run bash ~/space.sh" --button "Убрать=widget remove space"
 ```
 
 Python без запуска команды: значения лежат в обычных файлах, приложение само замечает запись.

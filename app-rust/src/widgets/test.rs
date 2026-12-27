@@ -3,6 +3,9 @@
 use super::*;
 use std::process::Command;
 
+/// Папка видов для проверки в окне.
+pub(super) static DESIGNS: Mutex<Option<PathBuf>> = Mutex::new(None);
+
 struct Place(PathBuf);
 impl Drop for Place {
     fn drop(&mut self) {
@@ -56,7 +59,7 @@ fn command_drives_the_strip() {
     assert!(w.notify.read(&mut buf).is_ok(), "inotify заметил команду");
     let epoch = d.epoch;
     assert!(read(&mut w, &mut d));
-    assert_eq!(names(&d), ["mem", "cpu", "net", "build", CLOCK], "часы остаются справа");
+    assert_eq!(names(&d), ["mem", "cpu", "storage", "net", "build", CLOCK], "часы остаются справа");
     assert!(d.epoch > epoch && d.html.contains("w-build"));
     assert_eq!(value(&d, "build", "text"), "73 %".into());
     assert_eq!(value(&d, "build", "progress"), Value::Num(100.0));
@@ -86,7 +89,7 @@ fn command_drives_the_strip() {
     ok(&["off", "net"]);
     ok(&["on", "cpu"]);
     read(&mut w, &mut d);
-    assert_eq!(names(&d), ["mem", "cpu", "build", CLOCK]);
+    assert_eq!(names(&d), ["mem", "cpu", "storage", "build", CLOCK]);
     assert!(d.known.iter().any(|k| k.name == "net" && !k.on), "спрятанный виджет остаётся в настройках");
 
     assert!(place.widget(&["new", "mine"]).0);
@@ -96,7 +99,7 @@ fn command_drives_the_strip() {
     assert_eq!(place.widget(&["list"]).1, "build\nmine\n");
     ok(&["remove", "build"]);
     read(&mut w, &mut d);
-    assert_eq!(names(&d), ["mem", "cpu", "mine", CLOCK]);
+    assert_eq!(names(&d), ["mem", "cpu", "storage", "mine", CLOCK]);
 
     // Описание для агентов: чужие записи в AGENTS.md остаются на месте, повтор ничего не копит.
     let share = place.0.join("usr/share/god-terminal");
@@ -146,6 +149,54 @@ fn broken_look_does_not_break_the_others() {
     assert!(w.update(&mut d) && d.epoch > epoch);
 }
 
+/// Своя полоска: порядок, вложенные файлы, высота. Ошибка в ней возвращает обычную.
+#[test]
+fn own_strip_includes_files() {
+    if !Path::new("/system/bin/env").exists() {
+        return;
+    }
+    let place = Place::new("panel");
+    let mut w = place.worker();
+    let mut d = Data::default();
+    let mut read = |w: &mut Worker| {
+        w.read_files();
+        w.update(&mut d);
+        (d.html.clone(), d.height)
+    };
+    let (usual, height) = read(&mut w);
+    assert!(height == 28.0 && usual.contains("default.css") && !usual.contains("<include"));
+    let at = |html: &str, name: &str| html.find(&format!("id=\"chip-{name}\"")).unwrap_or(usize::MAX);
+    assert!(at(&usual, "mem") < at(&usual, "net") && at(&usual, "net") < at(&usual, "clock"));
+
+    let (ok, text) = place.widget(&["panel"]);
+    assert!(ok, "{text}");
+    let file = w.designs.join("panel.html");
+    // Нетронутая копия даёт ту же полоску.
+    assert_eq!(read(&mut w).0.trim_end(), usual.trim_end());
+    assert!(!place.widget(&["panel"]).0);
+
+    let own = |body: &str| format!("<html><head><link rel=\"stylesheet\" href=\"default.css\"></head><body data-model=\"app\">{body}</body></html>");
+    fs::write(&file, own("<!-- <include src=\"net/chip.html\"/> --><include src=\"clock/chip.html\"/><include src=\"sub/logo.html\"></include><include src=\"*/chip.html\"/>")).unwrap();
+    fs::create_dir_all(w.designs.join("sub")).unwrap();
+    fs::write(w.designs.join("sub/logo.html"), "<b>лого</b><include src=\"mem/chip.html\"/>").unwrap();
+    fs::write(w.designs.join("panel.css"), "body { --height: 40px; }").unwrap();
+    let (html, height) = read(&mut w);
+    assert_eq!(height, 40.0);
+    assert!(at(&html, "clock") < at(&html, "mem") && at(&html, "mem") < at(&html, "cpu") && html.contains("лого"), "{html}");
+    assert!(["mem", "cpu", "net", "clock"].iter().all(|n| html.matches(&format!("id=\"chip-{n}\"")).count() == 1));
+
+    // Чужие папки, вход в себя и сломанная разметка.
+    fs::write(w.designs.join("loop.html"), "<include src=\"loop.html\"/>").unwrap();
+    for bad in ["<include src=\"../../secret\"/>", "<include src=\"/etc/hosts\"/>", "<include src=\"loop.html\"/>", "<include src=\"no.html\"/>", "<div>"] {
+        fs::write(&file, own(bad)).unwrap();
+        let (html, _) = read(&mut w);
+        assert!(html.contains("class=\"error\">panel.html:") && at(&html, "clock") != usize::MAX, "{bad}");
+    }
+    assert!(place.widget(&["panel", "reset"]).0 && !file.exists() && w.designs.join("panel.html.bak").is_file());
+    let (html, height) = read(&mut w);
+    assert!(html == usual && height == 28.0);
+}
+
 #[test]
 fn values_keep_their_look() {
     assert_eq!(parse("text", "007"), "007".into());
@@ -166,6 +217,7 @@ impl Filled {
         let one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         let place = Place::new("window");
         let mut w = place.worker();
+        *lock(&DESIGNS) = Some(w.designs.clone());
         w.meter.speed = Some([1_300_000.0, 21_000.0]);
         w.meter.speed_history = (0..48).map(|i| (i * i % 37) as f32 * 40_000.0).collect();
         let mut f = Filled(w, place, one);
@@ -200,8 +252,20 @@ impl Filled {
         off.insert(name.into());
         fs::write(self.0.designs.join("off"), off.into_iter().map(|n| n + "\n").collect::<String>()).unwrap();
     }
+    pub fn designs(&self) -> &Path {
+        &self.0.designs
+    }
+    pub fn design(&self, file: &str, text: &str) {
+        fs::write(self.0.designs.join(file), text).unwrap();
+    }
     pub fn ask(&self, name: &str) {
         fs::write(self.0.live.join(".open"), name).unwrap();
+    }
+}
+
+impl Drop for Filled {
+    fn drop(&mut self) {
+        *lock(&DESIGNS) = None;
     }
 }
 
@@ -218,7 +282,7 @@ fn documents_match_the_app() {
         for key in ["label", "text", "progress", "color", "title", "body", "rows", "history", "button", "tap"] {
             assert!(guide.contains(&format!("| `{key}` |")) && script.contains(&format!("--{key} ")), "{lang} {key}");
         }
-        for command in ["set", "remove", "open", "close", "off", "on", "list", "new", "docs"] {
+        for command in ["set", "remove", "open", "close", "off", "on", "list", "new", "panel", "docs"] {
             assert!(guide.contains(&format!("`widget {command}")), "{lang} {command}");
         }
         for file in ["widgets.md", "widget-design.md", "environment.md"] {

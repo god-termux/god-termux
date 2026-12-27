@@ -1468,6 +1468,10 @@ pub fn render_page(
             if !d.output.is_empty() {
                 docs = docs.child(mono(&p, &d.output));
             }
+            let panel = card(&p)
+                .child(label(tr("Своя полоска", "Your own strip"), 16.0, p.text, true))
+                .child(label(tr("Полоска — это panel.html, в который входят файлы виджетов. Кнопка положит его и panel.css в ~/.config/god-termux/widgets. Меняйте порядок, высоту и цвета, правки видны сразу.", "The strip is panel.html, which includes the files of the widgets. The button puts it and panel.css into ~/.config/god-termux/widgets. Change the order, height and colours, edits show up at once."), 13.0, p.sub, false).pt(px(4.0)))
+                .child(button("wg-panel", tr("Создать panel.html", "Create panel.html"), false, &p, PageCmd::RunCommand("widget panel".into()), on.clone()));
             let mut own = card(&p)
                 .child(label(tr("Свой виджет", "Your own widget"), 16.0, p.text, true))
                 .child(label(tr("Любая программа может добавить свой. Например, в терминале:", "Any program can add one. For example, in the terminal:"), 13.0, p.sub, false).pt(px(4.0)))
@@ -1485,7 +1489,7 @@ pub fn render_page(
                 own = own.child(status_row(&p, &row(key, about, Tone::Sub)));
             }
             own = own.child(button("wg-help", tr("Открыть справку widget", "Open widget help"), false, &p, PageCmd::RunCommand("widget help".into()), on.clone()));
-            col = col.child(all).child(docs).child(own);
+            col = col.child(all).child(docs).child(panel).child(own);
         }
         PageKind::Adb => {
             let mut status = card(&p).child(label(tr("Статус", "Status"), 16.0, p.text, true));

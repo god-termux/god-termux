@@ -15,9 +15,10 @@ usage() {
 widget set NAME [--KEY VALUE]...   create a widget or change some of its values
 widget remove NAME                 remove it
 widget open NAME | close           open or close its card
-widget off NAME | on NAME          hide or show it (also mem, cpu, net, clock)
+widget off NAME | on NAME          hide or show it (also mem, cpu, storage, net, clock)
 widget list                        names of your widgets
 widget new NAME                    make files for your own look in HTML and CSS
+widget panel [reset]               make files for your own strip, or go back to the usual one
 widget docs [DIR] [--lang ru|en]   put AGENTS.md and docs/god-terminal into DIR (here by default)
 
 Keys:
@@ -101,6 +102,26 @@ EOF
 EOF
         echo "Edit the files in $D/$1, changes show up at once."
         echo "Set the values: widget set $1 --text 42" ;;
+    panel)
+        case ${1-} in
+            reset)
+                for f in panel.html panel.css; do [[ ! -e $D/$f ]] || tool mv -f "$D/$f" "$D/$f.bak"; done
+                echo "The usual strip is back, your files are kept as $D/*.bak" ;;
+            '')
+                [[ -r $L/.default/panel.html ]] || die "the strip is turned off: Settings > Widgets"
+                [[ ! -e $D/panel.html ]] || die "$D/panel.html already exists, see 'widget panel reset'"
+                folder "$D"
+                printf '%s\n' "$(<"$L/.default/panel.html")" > "$D/panel.html"
+                [[ -e $D/panel.css ]] || cat_ > "$D/panel.css" <<'EOF'
+/* Rules here win over the built-in style. Remove the marks around a line to try it. */
+/* body { --height: 32px; } */
+/* body, body.dark { --bar: #101820; --accent: #30a46c; } */
+/* .chip { padding: 0 8px; } */
+EOF
+                echo "Edit $D/panel.html and $D/panel.css, changes show up at once."
+                echo "The built-in style and pieces to copy from: $L/.default" ;;
+            *) die "panel [reset]" ;;
+        esac ;;
     docs)
         dir=. lang=
         while (( $# )); do

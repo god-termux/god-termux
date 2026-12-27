@@ -10,9 +10,10 @@ it or Back closes it. The `widget` command works the same in Arch and in Termux.
 | `widget set NAME --KEY VALUE …` | creates a widget or changes its values |
 | `widget remove NAME` | removes it |
 | `widget open NAME`, `widget close` | opens the card, closes it |
-| `widget off NAME`, `widget on NAME` | hides and shows it, also `mem`, `cpu`, `net`, `clock` |
+| `widget off NAME`, `widget on NAME` | hides and shows it, also `mem`, `cpu`, `storage`, `net`, `clock` |
 | `widget list` | names of the widgets added by programs |
 | `widget new NAME` | makes files for your own look, see `widget-design.md` |
+| `widget panel`, `widget panel reset` | makes files for your own strip, brings the usual one back |
 | `widget docs [FOLDER]` | puts `AGENTS.md` and `docs/god-terminal` into the folder |
 
 A name has up to 32 Latin letters, digits, `-` and `_`, and starts with a letter or a digit.
@@ -54,8 +55,8 @@ widget remove load
 A table from a command's output and two buttons:
 
 ```sh
-df -h ~ | awk 'NR == 2 { print "Free=" $4; print "Used=" $5 }' | widget set disk --text disk --rows - \
-    --button "Refresh=garch run bash ~/disk.sh" --button "Remove=widget remove disk"
+df -h ~ | awk 'NR == 2 { print "Free=" $4; print "Used=" $5 }' | widget set space --text disk --rows - \
+    --button "Refresh=garch run bash ~/space.sh" --button "Remove=widget remove space"
 ```
 
 Python without starting a command: values are plain files, the app notices every write.
