@@ -1,13 +1,13 @@
 {
-  "build": 51,
-  "date": "2026-12-26",
-  "ru": "• Обновления прямо из настроек\n• Виджеты над терминалом: память, процессор, сеть, часы и свои из Linux\n• nvim и другие программы больше не падают на старых Android с «Bad system call»",
-  "en": "• Updates right from the settings\n• Widgets above the terminal: memory, processor, network, clock and your own from Linux\n• nvim and other programs no longer crash on older Android with “Bad system call”",
+  "build": 53,
+  "date": "2026-12-27",
+  "ru": "• Видеокарты Snapdragon (Adreno): garch gpu on включает Vulkan и OpenGL для программ Arch. На настоящих Adreno ещё не проверено\n• Команда gpubench: проверяет, верно ли рисует видеокарта, и меряет её скорость\n• Неподходящий драйвер больше не включается, рисовать продолжает процессор",
+  "en": "• Snapdragon GPUs (Adreno): garch gpu on turns on Vulkan and OpenGL for Arch programs. Not yet tested on real Adreno hardware\n• The gpubench command checks that the GPU draws correctly and measures its speed\n• A driver that does not suit the GPU is no longer turned on, the CPU keeps drawing",
   "apk": {
     "aarch64": {
-      "url": "https://github.com/god-termux/god-termux/releases/download/arch-linux-arm-51/God-Terminal-51-aarch64.apk",
-      "size": 60687505,
-      "sha256": "093519c0107a1e445a7d8961ff04ed84b8f9fefbc991f12879940a5319cc3a18"
+      "url": "https://github.com/god-termux/god-termux/releases/download/arch-linux-arm-53/God-Terminal-53-aarch64.apk",
+      "size": 60707985,
+      "sha256": "820f96cebcebfb9af56dac2d2d7ca671efad17942eb3d6818ea323c7db4c4c1c"
     }
   }
 }
