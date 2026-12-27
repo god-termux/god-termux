@@ -67,7 +67,8 @@ const BPF_JEQ: u16 = 0x10;
 const BPF_K: u16 = 0x00;
 const BPF_RET: u16 = 0x06;
 
-const NRS: [u32; 17] = [
+const NRS: [u32; 18] = [
+    SYS_execve as u32,
     SYS_openat as u32,
     SYS_newfstatat as u32,
     SYS_faccessat as u32,
@@ -278,24 +279,6 @@ fn untag(addr: u64) -> u64 {
 }
 
 static VM_OK: AtomicBool = AtomicBool::new(!cfg!(feature = "no_vm_readv"));
-
-fn fmt_u32(mut v: u32, out: &mut [u8]) -> usize {
-    let mut tmp = [0u8; 16];
-    let mut k = 0usize;
-    loop {
-        tmp[k] = b'0' + (v % 10) as u8;
-        k += 1;
-        v /= 10;
-        if v == 0 {
-            break;
-        }
-    }
-    let len = k;
-    for i in 0..len {
-        out[i] = tmp[k - 1 - i];
-    }
-    len
-}
 
 fn fmt_u64(mut v: u64, out: &mut [u8]) -> usize {
     let mut tmp = [0u8; 24];
@@ -770,10 +753,159 @@ unsafe fn handle_sock(fd: c_int, rq: &SeccompNotif) -> bool {
     true
 }
 
+/// Файл, который ядро Android само не запустит: ему нужен загрузчик glibc или интерпретатор из Arch.
+unsafe fn needs_launcher(host: *const c_char) -> bool {
+    let fd = unsafe { syscall4(SYS_openat, AT_FDCWD as c_long, host as c_long, (O_RDONLY | O_CLOEXEC | O_NONBLOCK) as c_long, 0) };
+    if fd < 0 {
+        return false;
+    }
+    let mut head = [0u8; 4096];
+    let n = unsafe { syscall3(SYS_read, fd, head.as_mut_ptr() as c_long, 4095) }.max(0) as usize;
+    let _ = unsafe { syscall1(SYS_close, fd) };
+    let interpreter = if head.starts_with(b"#!") {
+        let start = 2 + head[2..].iter().take_while(|&&b| b == b' ' || b == b'\t').count();
+        let len = head[start..].iter().take_while(|&&b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n' | 0)).count();
+        head[start + len] = 0;
+        start
+    } else if head.starts_with(b"\x7fELF\x02") && n >= 64 {
+        let u16_at = |at: usize| u16::from_le_bytes([head[at], head[at + 1]]) as usize;
+        let u64_at = |at: usize| (0..8).fold(0usize, |v, i| v | (head[at + i] as usize) << (8 * i));
+        let (table, count) = (u64_at(32), u16_at(56).min(64));
+        let found = (0..count).filter_map(|i| table.checked_add(i * 56)).find(|&at| at <= 4095 - 56 && head[at..at + 4] == [3, 0, 0, 0]);
+        match found.map(|at| u64_at(at + 8)) {
+            Some(at) if at < 4000 => at,
+            _ => return false,
+        }
+    } else {
+        return false;
+    };
+    let name = head[interpreter..].as_ptr() as *const c_char;
+    let mut buf = [0 as c_char; PATH_MAX];
+    head[interpreter] == b'/' && !ptr::eq(unsafe { fmap(name, buf.as_mut_ptr()) }, name)
+}
+
+unsafe fn give_fd(fd: c_int, rq: &SeccompNotif, file: c_int, cloexec: bool) -> c_long {
+    let add = SeccompNotifAddfd { id: rq.id, flags: 0, srcfd: file as u32, newfd: 0, newfd_flags: if cloexec { O_CLOEXEC as u32 } else { 0 } };
+    unsafe { syscall3(SYS_ioctl, fd as c_long, SECCOMP_IOCTL_NOTIF_ADDFD as c_long, (&add as *const SeccompNotifAddfd) as c_long) }
+}
+
+/// `/proc/PID/ЧТО`.
+fn proc_path(pid: u32, what: &[u8]) -> [u8; 64] {
+    let mut out = [0u8; 64];
+    out[..6].copy_from_slice(b"/proc/");
+    let at = 6 + fmt_u32(pid, &mut out[6..]);
+    out[at..at + what.len()].copy_from_slice(what);
+    out
+}
+
+/// Программу Arch запускает `arch-launch`. Ядро берёт путь из памяти программы, поэтому на время вызова
+/// там лежит `/dev/fd/N` с этим запускателем, а настоящий путь он читает из соседнего файла.
+unsafe fn handle_exec(fd: c_int, rq: &SeccompNotif) {
+    let (pid, a) = (rq.pid, &rq.data.args);
+    let go = || unsafe { reply(fd, rq, 0, 0, true) };
+    let mut path = [0u8; PATH_MAX];
+    let mut place = [0 as c_char; PATH_MAX];
+    let mut whole = [0u8; PATH_MAX];
+    if unsafe { rdstr(pid, a[0], &mut path) } != 0 || path[0] == 0 {
+        return go();
+    }
+    let name = path.as_ptr() as *const c_char;
+    let host = if path[0] == b'/' { unsafe { fmap(name, place.as_mut_ptr()) } } else { unsafe { absat(pid, AT_FDCWD, name, &mut whole) } };
+    if host.is_null() || !unsafe { needs_launcher(host) } {
+        // Статическая программа Arch: ядро запустит её само, но путь к ней тоже надо подставить.
+        if host.is_null() || ptr::eq(host, name) || path[0] != b'/' || unsafe { syscall4(SYS_faccessat, AT_FDCWD as c_long, host as c_long, X_OK as c_long, 0) } != 0 {
+            return go();
+        }
+    }
+    let length = unsafe { c_slice(name) }.len();
+
+    // Содержимое записки: путь и нулевой аргумент, который программа могла задать сама.
+    let mut arg = [0u8; PATH_MAX];
+    let mut first = [0u8; 8];
+    if a[1] == 0 || unsafe { rdmem(pid, a[1], first.as_mut_ptr(), 8) } != 8 || unsafe { rdstr(pid, u64::from_ne_bytes(first), &mut arg) } != 0 {
+        arg[0] = 0;
+    }
+    let note = unsafe { syscall2(SYS_memfd_create, c"god-exec".as_ptr() as c_long, 1) };
+    if note < 0 {
+        return go();
+    }
+    // Полный путь программа увидит таким, каким его задали.
+    let host = if path[0] == b'/' { name } else { host };
+    let host_len = unsafe { c_slice(host) }.len() + 1;
+    let arg_len = unsafe { c_slice(arg.as_ptr() as *const c_char) }.len() + 1;
+    let mut launcher = [0u8; PATH_MAX];
+    let own = unsafe { syscall4(SYS_readlinkat, AT_FDCWD as c_long, c"/proc/self/exe".as_ptr() as c_long, launcher.as_mut_ptr() as c_long, (PATH_MAX - 32) as c_long) };
+    let tail = b"arch-launch\0";
+    let folder = launcher[..own.max(0) as usize].iter().rposition(|&b| b == b'/').map_or(0, |at| at + 1);
+    launcher[folder..folder + tail.len()].copy_from_slice(tail);
+    let program = unsafe {
+        syscall3(SYS_write, note, host as c_long, host_len as c_long);
+        syscall3(SYS_write, note, arg.as_ptr() as c_long, arg_len as c_long);
+        syscall4(SYS_openat, AT_FDCWD as c_long, launcher.as_ptr() as c_long, (O_RDONLY | O_CLOEXEC) as c_long, 0)
+    };
+    let mut there = -1;
+    if program >= 0 && length >= 9 && unsafe { notif_valid(fd, &rq.id) } && unsafe { give_fd(fd, rq, note as c_int, false) } >= 0 {
+        there = unsafe { give_fd(fd, rq, program as c_int, true) };
+    }
+    for file in [note, program] {
+        let _ = unsafe { syscall1(SYS_close, file) };
+    }
+    let mut short = [0u8; 24];
+    short[..8].copy_from_slice(b"/dev/fd/");
+    if there < 0 || 8 + fmt_u32(there as u32, &mut short[8..]) > length {
+        // Путь короче `/dev/fd/N`: за концом строки лежат чужие данные.
+        return go();
+    }
+
+    // Открытый заранее файл памяти указывает на прежнюю память и после запуска.
+    let at = untag(a[0]) as c_long;
+    let used = unsafe { c_slice(short.as_ptr() as *const c_char) }.len() + 1;
+    let mem = unsafe { syscall4(SYS_openat, AT_FDCWD as c_long, proc_path(pid, b"/mem").as_ptr() as c_long, (O_RDWR | O_CLOEXEC) as c_long, 0) };
+    if mem < 0 {
+        return go();
+    }
+    let exe = |out: &mut [u8; 256]| unsafe {
+        syscall4(SYS_readlinkat, AT_FDCWD as c_long, proc_path(pid, b"/exe").as_ptr() as c_long, out.as_mut_ptr() as c_long, 256)
+    };
+    let (mut before, mut after) = ([0u8; 256], [0u8; 256]);
+    let had = exe(&mut before);
+    let wrote = unsafe { syscall4(SYS_pwrite64, mem, short.as_ptr() as c_long, used as c_long, at) } == used as c_long;
+    go();
+    // Память после vfork общая с родителем: возвращаем путь, как только ядро его прочло.
+    for turn in 0..if wrote { 4000 } else { 0 } {
+        if exe(&mut after) != had || after != before {
+            break;
+        }
+        let mut state = [0u8; 4];
+        let file = unsafe { syscall4(SYS_openat, AT_FDCWD as c_long, proc_path(pid, b"/syscall").as_ptr() as c_long, (O_RDONLY | O_CLOEXEC) as c_long, 0) };
+        if file >= 0 {
+            let _ = unsafe { syscall3(SYS_read, file, state.as_mut_ptr() as c_long, 4) };
+            let _ = unsafe { syscall1(SYS_close, file) };
+            if state[0].is_ascii_digit() && &state != b"221 " {
+                break;
+            }
+        }
+        // Первую миллисекунду без сна: запуск обычно успевает в неё уложиться.
+        if turn > 200 {
+            let pause = [0i64, 50_000];
+            let _ = unsafe { syscall2(SYS_nanosleep, pause.as_ptr() as c_long, 0) };
+        }
+    }
+    if wrote {
+        let _ = unsafe { syscall4(SYS_pwrite64, mem, path.as_ptr() as c_long, used as c_long, at) };
+    }
+    let _ = unsafe { syscall1(SYS_close, mem) };
+}
+
 unsafe fn handle(fd: c_int, rq: &SeccompNotif) {
     let nr = rq.data.nr as c_long;
     let a = &rq.data.args;
     let pid = rq.pid;
+
+    if nr == SYS_execve {
+        unsafe { handle_exec(fd, rq) };
+        return;
+    }
 
     if nr == SYS_bind || nr == SYS_connect {
         if !unsafe { handle_sock(fd, rq) } {
@@ -846,15 +978,19 @@ unsafe fn handle(fd: c_int, rq: &SeccompNotif) {
                     0
                 },
             };
-            let r = unsafe {
-                syscall3(
-                    SYS_ioctl,
-                    fd as c_long,
-                    SECCOMP_IOCTL_NOTIF_ADDFD as c_long,
-                    (&af as *const SeccompNotifAddfd) as c_long,
-                )
+            let add = |af: &SeccompNotifAddfd| unsafe {
+                syscall3(SYS_ioctl, fd as c_long, SECCOMP_IOCTL_NOTIF_ADDFD as c_long, (af as *const SeccompNotifAddfd) as c_long)
             };
-            let add_err = get_errno();
+            let mut r = add(&af);
+            let mut add_err = get_errno();
+            if r < 0 && add_err == EINVAL {
+                // До ядра 5.14 файл и ответ передаются по отдельности.
+                r = add(&SeccompNotifAddfd { flags: 0, ..af });
+                add_err = get_errno();
+                if r >= 0 {
+                    unsafe { reply(fd, rq, r as i64, 0, false) };
+                }
+            }
             let _ = unsafe { syscall1(SYS_close, nf) };
             if r >= 0 {
                 return;
@@ -1077,6 +1213,13 @@ pub unsafe extern "C" fn main(argc: c_int, argv: *mut *mut c_char) -> c_int {
         return 2;
     }
 
+    if !can_supervise() {
+        // Пути не подменяются, зато программа запускается.
+        let _ = unsafe { unsetenv(c"FHS_FAST_ABI".as_ptr()) };
+        let _ = unsafe { setenv(c"FHS_SUP".as_ptr(), c"1".as_ptr(), 1) };
+        return unsafe { run(argv.add(1)) };
+    }
+
     let mut sp = [0 as c_int; 2];
     if unsafe {
         syscall4(
@@ -1097,9 +1240,14 @@ pub unsafe extern "C" fn main(argc: c_int, argv: *mut *mut c_char) -> c_int {
     }
     if p == 0 {
         let _ = unsafe { syscall1(SYS_close, sp[0] as c_long) };
+        // Внук не числится ребёнком программы, и её `wait` без своих детей не ждёт вечно.
+        if unsafe { fork() } != 0 {
+            unsafe { raw_syscall6(SYS_exit_group, 0, 0, 0, 0, 0, 0) };
+        }
         let _ = unsafe { syscall1(SYS_setsid, 0) };
         unsafe { supervisor(sp[1]) };
     }
+    while unsafe { syscall4(SYS_wait4, p as c_long, 0, 0, 0) } < 0 && get_errno() == EINTR {}
 
     let _ = unsafe { syscall1(SYS_close, sp[1] as c_long) };
     let _ = unsafe { syscall5(SYS_prctl, PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) };
@@ -1172,7 +1320,22 @@ pub unsafe extern "C" fn main(argc: c_int, argv: *mut *mut c_char) -> c_int {
     }
     let _ = unsafe { syscall1(SYS_close, sp[0] as c_long) };
 
-    let av = unsafe { argv.add(1) };
+    unsafe { run(argv.add(1)) }
+}
+
+/// Отдавать программе открытый файл ядро умеет с 5.9. Раньше любой её вызов с путём кончался бы ошибкой.
+fn can_supervise() -> bool {
+    let mut name = [0u8; 65 * 6];
+    // SAFETY: буфер равен struct utsname.
+    if unsafe { syscall1(SYS_uname, name.as_mut_ptr() as c_long) } != 0 {
+        return true;
+    }
+    let mut parts = name[65 * 2..65 * 3].split(|b| !b.is_ascii_digit()).map(|n| n.iter().fold(0u32, |v, d| v * 10 + u32::from(d - b'0')));
+    let (major, minor) = (parts.next().unwrap_or(0), parts.next().unwrap_or(0));
+    major == 0 || (major, minor) >= (5, 9)
+}
+
+unsafe fn run(av: *mut *mut c_char) -> c_int {
     let prog_path = unsafe { *av };
     let _ = unsafe { syscall3(SYS_execve, prog_path as c_long, av as c_long, environ as c_long) };
     unsafe { write_stderr(b"fhs-run exec failed\n") };

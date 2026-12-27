@@ -18,10 +18,25 @@
 - `src/fhsmap.rs` — детерминированный маппинг путей FHS (`/usr`, `/bin`, `/sbin`, `/lib`, `/lib64`, `/etc`, `/tmp`, `/var`, `/opt`, плюс `/`, `/run`, `/srv` при `FHS_ARCH=1`) без обращений к диску.
 - `src/fast.rs` — трамплин быстрого пути ABI 2 по фиксированному адресу `0x46480000` (`FHS_FAST_IP = 0x46480008`).
 - `src/cache.rs` — общий межпроцессный `mmap`-кеш классификации ELF (`$PFX/tmp/fhs-elf.v1.cache`, 4096 слотов, lock-free seqlock).
-- `src/arch_loader.rs` — патчер копий `ld-linux-aarch64.so.1` и `libc.so.6` (`set_robust_list` и `rseq` -> `mov x0, #-ENOSYS`).
+- `src/arch_loader.rs` — патчер копий `ld-linux-aarch64.so.1` и `libc.so.6` (`set_robust_list`, `rseq`, `clone3`, `close_range` -> `mov x0, #-ENOSYS`).
 - `src/exec.rs` — перехват семейства `exec*` / `posix_spawn*` / `system`, управление `LD_PRELOAD`, `FHS_EXE`, `FHS_ARCH=1`, `FHS_TERMUX_EXEC=1`.
 - `src/bionic_io.rs` — адаптеры файловых вызовов Bionic для трамплина ABI 2 и `chdir` в режиме Arch.
 - `src/glibc_io.rs` — файловые хуки glibc, `isatty`/`tcgetattr`/`tcsetattr`, `popen`/`pclose`, обработчик `SIGSYS -> ENOSYS`. Заблокировать `SIGSYS` программа не может: иначе Android убивает её, не вызвав обработчик.
+- `src/glibc_fs.rs` — остальные функции с путями, `getcwd`, общая память и именованные семафоры. На запрет жёстких ссылок `link` отвечает `EXDEV`: программы сами копируют файл.
+- `src/glibc_id.rs` — `setuid` и другие для своего пользователя, `getpw*`/`getgr*` из `/etc` Arch (с записью о себе), `getifaddrs` и имена интерфейсов.
+
+- `src/glibc_net.rs` — серверы DNS из `/etc/resolv.conf` и имена из `/etc/hosts` в Arch. Без него glibc спрашивает 127.0.0.1.
+- `src/glibc_shm.rs` — общая память SysV поверх файлов `/tmp/.sysv-*`.
+- `src/bin/fhs_run.rs`, `src/bin/launch.rs` — статическая программа зовёт `execve` с путём Arch; супервизор на время вызова пишет на его место `/dev/fd/N`, где открыт `arch-launch`, а путь передаёт через memfd `god-exec`.
+
+`libfhs-glibc.so` собирается с `-z initfirst`: конструкторы библиотек программы уже работают через неё.
+
+## Чего шим не умеет
+
+- Android и ядро не дают: `chroot`, `mount`, пространства имён, `io_uring`, запуск из `memfd`, настоящую смену пользователя, очереди и семафоры SysV, очереди POSIX.
+- Статические программы на ядрах младше 5.9 запускаются без подмены путей: ядро не умеет передать им открытый файл.
+- Статическая программа не запустит программу Arch по пути короче девяти знаков, кроме `/bin/…` (например, скрипт `./a.sh`): супервизору некуда записать `/dev/fd/N`.
+- `shmctl(IPC_STAT)` показывает чужие подключения как одно. Программам Android эти сегменты не видны.
 - `src/glibc_fs.rs` — остальные функции glibc с путями: `rename*`, `symlink*`, `chmod*`, `mkstemp*`, `realpath`, `eaccess`, `glob`, `statfs`, `shm_open`, сокеты UNIX и другие.
 - `src/bin/fhs_run.rs` — бинарник супервизора `fhs-run`.
 - `src/bin/launch.rs` — статический запускатель `arch-launch`.

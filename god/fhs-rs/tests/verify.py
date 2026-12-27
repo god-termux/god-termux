@@ -4,6 +4,7 @@ from pathlib import Path
 import errno
 import hashlib
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -30,6 +31,11 @@ def test_paths():
     clean_env = {k: v for k, v in os.environ.items() if not k.startswith(("LD_", "FHS_", "GARCH_"))}
 
     def expected_map(prefix, path, arch):
+        given, path = path, re.sub("^/+", "/", path)
+        result = mapped_map(prefix, path, arch)
+        return given if result == path else result
+
+    def mapped_map(prefix, path, arch):
         first = path.split("/")[1:3] if path.startswith("/dev/") else path.split("/")[1:2]
         if not path.startswith("/"):
             return path
@@ -44,7 +50,8 @@ def test_paths():
             head, sep, rest = tail[1:].partition("/")
             head = {"sbin": "bin", "lib64": "lib"}.get(head, head)
             result = prefix + ("/" + head + sep + rest if tail else "")
-        return result if len(result) < 4096 else ""
+        # Too long for the guest: the kernel refuses the path as it is.
+        return result if len(result) < 4096 else path
 
     with tempfile.TemporaryDirectory(prefix="rs-paths-", dir=CACHE_DIR) as tmp:
         root = Path(tmp)
@@ -64,7 +71,7 @@ unsafe extern "C" {{ fn printf(fmt: *const c_char, ...) -> c_int; fn sprintf(s: 
 pub unsafe extern "C" fn main() -> c_int {{
     unsafe {{ fhsmap::fhs_arch_init() }};
     let fixed: &[&[u8]] = &[
-        b"relative\\0", b"\\0", b"/\\0", b"/proc/self/exe\\0", b"/system/bin/sh\\0", b"/data/a\\0", b"/unknown/a\\0",
+        b"relative\\0", b"\\0", b"/\\0", b"//\\0", b"//usr/bin/sh\\0", b"///etc/passwd\\0", b"//data/a\\0", b"//usr\\0", b"/proc/self/exe\\0", b"/system/bin/sh\\0", b"/data/a\\0", b"/unknown/a\\0",
         b"/dev\\0", b"/dev/null\\0", b"/dev/shm\\0", b"/dev/shm/\\0", b"/dev/shm/.org.chromium.x\\0", b"/dev/shmx/a\\0",
         b"/usr/bin/sh\\0", b"/bin/sh\\0", b"/usr/lib/libc.so.6\\0", b"/lib64/libc.so.6\\0", b"/usr/share/mime\\0", b"/etc/passwd\\0",
         b"/tmp\\0", b"/var/lib/dpkg/status\\0", b"/opt/missing-fhs-test\\0", b"/usr/missing-fhs-test\\0",
@@ -592,6 +599,7 @@ int main(int c, char** v) {
 }
 ''')
         (root / "spawn.c").write_text('''
+#define _GNU_SOURCE
 #include <pthread.h>
 #include <spawn.h>
 #include <stdio.h>
@@ -602,7 +610,8 @@ int main(int c, char** v) {
   if (c > 1) return 7;
   pthread_t t; pid_t p; int st = 0; char* a[] = {v[0], "child", 0};
   if (pthread_create(&t, 0, thread, 0) || pthread_join(t, 0)) return 1;
-  if (posix_spawn(&p, v[0], 0, 0, a, environ) || waitpid(p, &st, 0) != p) return 2;
+  posix_spawn_file_actions_t fa; posix_spawn_file_actions_init(&fa); posix_spawn_file_actions_addclosefrom_np(&fa, 3);
+  if (posix_spawn(&p, v[0], &fa, 0, a, environ) || waitpid(p, &st, 0) != p) return 2;
   printf("child %d\\n", WEXITSTATUS(st)); return 0;
 }
 ''')
@@ -703,7 +712,38 @@ def test_files():
         for name in ("usr/share", "etc", "tmp"):
             (root / "arch" / name).mkdir(parents=True)
         exe = root / "files"
-        subprocess.run([str(GCC), "-O1", "-w", "-fuse-ld=bfd", "-o", str(exe), str(HERE / "tests/files.c")], check=True, env=env)
+        # The constructor of a library runs before `main`, and it needs the shim as well.
+        early = root / "libearly.so"
+        early.with_suffix(".c").write_text('''
+#define _GNU_SOURCE
+#include <fcntl.h>
+#include <unistd.h>
+int early = -1;
+__attribute__((constructor)) static void start(void) {
+  if (faccessat(AT_FDCWD, "/usr/share", R_OK, AT_EACCESS)) { early = 1; return; }
+  int fd = open("/etc/passwd", O_RDONLY); early = fd < 0; close(fd);
+}
+''')
+        subprocess.run([str(GCC), "-shared", "-fPIC", "-fuse-ld=bfd", "-o", str(early), str(early.with_suffix(".c"))], check=True, env=env)
+        subprocess.run([str(GCC), "-O1", "-w", "-fuse-ld=bfd", f"-Wl,-rpath,{root}", "-o", str(exe), str(HERE / "tests/files.c"), str(early)], check=True, env=env)
+        (root / "arch/etc/passwd").write_text("root:x:0:0::/root:/bin/sh\nguest:x:1234:7::/srv:/bin/sh\n")
+        (root / "arch/etc/group").write_text("root:x:0:root\npeople:x:7:guest,root\n")
+        # A static program has no loader. `fhs-run`, which is a program of Android, starts it.
+        (root / "arch/srv").mkdir()
+        fhs = root / "libexec/god-fhs"
+        fhs.parent.mkdir()
+        fhs.symlink_to(root / "dist")
+        (root / "static.c").write_text('''
+#include <errno.h>
+#include <stdio.h>
+#include <sys/wait.h>
+#include <unistd.h>
+int main(void) {
+  int st; alarm(5); FILE *f = fopen("/etc/passwd", "r"); if (!f) return 3;
+  return wait(&st) == -1 && errno == ECHILD ? 0 : 4;
+}
+''')
+        subprocess.run([str(GCC), "-static", "-O1", "-fuse-ld=bfd", "-o", str(root / "arch/srv/static"), str(root / "static.c")], check=True, env=env)
         run = subprocess.run(
             ["/system/bin/linker64", str(PREFIX / "bin/env"), f"LD_PRELOAD={root}/dist/libfhs-glibc.so", "FHS_ARCH=1", str(exe)],
             env=env, cwd=root, capture_output=True, text=True, timeout=30)

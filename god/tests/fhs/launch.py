@@ -9,6 +9,21 @@ repo = Path(__file__).resolve().parents[3]
 host = Path(os.environ["PREFIX"])
 glibc = host / "glibc"
 env = {k: v for k, v in os.environ.items() if not k.startswith(("LD_", "FHS_", "GARCH_"))}
+STATIC = r'''
+#include <spawn.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/wait.h>
+extern char **environ;
+int main(int c, char **v) {
+  char path[256]; strcpy(path, v[1]);
+  pid_t p; int st = 99 << 8;
+  /* vfork: the parent must find the path as it was. */
+  if (!posix_spawn(&p, path, 0, 0, v + 2, environ)) waitpid(p, &st, 0);
+  printf("%d %d\n", WEXITSTATUS(st), !strcmp(path, v[1]));
+  return WEXITSTATUS(st);
+}
+'''
 AGENT = r'''
 #include <stdio.h>
 #include <stdlib.h>
@@ -49,6 +64,15 @@ with tempfile.TemporaryDirectory(prefix="fhs-launch-", dir=host.parents[1] / "ca
     for program in (bash, agent):
         subprocess.run(["patchelf", "--remove-rpath", "--set-interpreter", "/lib/ld-linux-aarch64.so.1", program], check=True)
     shutil.copy(bash, bash.with_name("sh"))
+    (prefix / "bin/bash").symlink_to(host / "bin/bash")
+    # A static program has no shim: `fhs-run` puts the launcher in place of the program it starts.
+    (prefix / "static.c").write_text(STATIC)
+    subprocess.run([glibc / "bin/aarch64-linux-gnu-gcc", "-O1", "-static", "-fuse-ld=bfd", prefix / "static.c", "-o", prefix / "arch/usr/bin/static"],
+                   env=env | {"PATH": f"{glibc}/bin:{env['PATH']}"}, check=True)
+    (prefix / "arch/bin").symlink_to("usr/bin")
+    script_file = prefix / "arch/usr/bin/script"
+    script_file.write_text('#!/usr/bin/bash\necho "script $1"\nexit 6\n')
+    script_file.chmod(0o755)
     for name in ("bash", "sh", "git"):
         shutil.copy(shim / "arch-launch", launchers / name)
 
@@ -74,4 +98,15 @@ with tempfile.TemporaryDirectory(prefix="fhs-launch-", dir=host.parents[1] / "ca
     assert run("bash", "-c", script, "x", "", "c  d").stdout == normal.stdout
     missing = run("/usr/bin/agent", launchers / "git", "status")
     assert missing.returncode == 127 and "/usr/bin/git" in missing.stderr, missing
+    for args, code, out in [
+        (("/usr/bin/bash", "bash", "-c", script, "x", "", "c  d"), 7, normal.stdout),
+        (("/bin/sh", "sh", "-c", script, "x", "", "c  d"), 7, normal.stdout),
+        (("/usr/bin/bash", "-other", "-c", 'echo "$0"'), 0, "-other\n"),
+        (("/usr/bin/script", "script", "a b"), 6, "script a b\n"),
+        (("/usr/bin/static", "static", "/usr/bin/bash", "bash", "-c", "exit 4"), 4, "4 1\n"),
+        (("/usr/bin/missing", "missing"), 99, ""),
+    ]:
+        static = run("/usr/bin/static", *args)
+        assert (static.returncode, static.stdout, static.stderr) == (code, f"{out}{code} 1\n", ""), (args, static)
+    print("PASS: static programs start programs and scripts of Arch by their full path")
     print("PASS: programs that bypass libc start Bash of Arch with their arguments and environment")

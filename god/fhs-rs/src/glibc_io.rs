@@ -15,6 +15,8 @@ unsafe extern "C" {
     fn posix_spawn_file_actions_destroy(fa: *mut c_void) -> c_int;
     fn fdopen(fd: c_int, mode: *const c_char) -> *mut c_void;
     fn fclose(stream: *mut c_void) -> c_int;
+    fn fdopendir(fd: c_int) -> *mut c_void;
+    fn dlvsym(from: *mut c_void, name: *const c_char, version: *const c_char) -> *mut c_void;
 }
 
 #[inline(always)]
@@ -83,11 +85,9 @@ pub unsafe extern "C" fn tcgetattr(fd: c_int, t: *mut GlibcTermios) -> c_int {
     if unsafe { syscall3(SYS_ioctl, fd as c_long, TCGETS as c_long, (&mut tmp as *mut _) as c_long) } < 0 {
         return -1;
     }
-    tmp.c_ospeed = tmp.c_cflag & CBAUD;
-    tmp.c_ispeed = (tmp.c_cflag & CIBAUD) >> 16;
-    if tmp.c_ispeed == 0 {
-        tmp.c_ispeed = tmp.c_ospeed;
-    }
+    let (out, inp) = (tmp.c_cflag & CBAUD, (tmp.c_cflag & CIBAUD) >> 16);
+    let inp = if inp == 0 { out } else { inp };
+    (tmp.c_ospeed, tmp.c_ispeed) = if speed_in_bauds() { (baud(out), baud(inp)) } else { (out, inp) };
     unsafe { *t = tmp };
     set_errno(saved);
     0
@@ -117,11 +117,96 @@ pub unsafe extern "C" fn tcsetattr(
             return -1;
         }
     };
-    if unsafe { syscall3(SYS_ioctl, fd as c_long, req as c_long, t as c_long) } < 0 {
+    let mut raw = unsafe { *t };
+    if speed_in_bauds()
+        && let (Some(out), Some(inp)) = (baud_code(raw.c_ospeed), baud_code(raw.c_ispeed))
+    {
+        raw.c_cflag = raw.c_cflag & !(CBAUD | CIBAUD) | out | if inp == out { 0 } else { inp << 16 };
+    }
+    if unsafe { syscall3(SYS_ioctl, fd as c_long, req as c_long, (&raw const raw) as c_long) } < 0 {
         return -1;
     }
     set_errno(saved);
     0
+}
+
+/// С версии 2.42 glibc хранит в `struct termios` саму скорость, а раньше хранила её код.
+fn speed_in_bauds() -> bool {
+    static KNOWN: AtomicI32 = AtomicI32::new(-1);
+    let known = KNOWN.load(Ordering::Relaxed);
+    if known >= 0 {
+        return known == 1;
+    }
+    let new = !unsafe { dlvsym(RTLD_NEXT, c"cfgetospeed".as_ptr(), c"GLIBC_2.42".as_ptr()) }.is_null();
+    KNOWN.store(new.into(), Ordering::Relaxed);
+    new
+}
+
+/// Скорости с кодами 0–15 и 0x1001–0x100f.
+const BAUDS: [u32; 31] = [
+    0, 50, 75, 110, 134, 150, 200, 300, 600, 1200, 1800, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400, 460800,
+    500000, 576000, 921600, 1000000, 1152000, 1500000, 2000000, 2500000, 3000000, 3500000, 4000000,
+];
+
+fn baud(code: u32) -> u32 {
+    let at = if code & 0x1000 == 0 { code } else { (code & 15) + 15 };
+    BAUDS.get(at as usize).copied().unwrap_or(38400)
+}
+
+fn baud_code(speed: u32) -> Option<u32> {
+    let at = BAUDS.iter().position(|&b| b == speed)? as u32;
+    Some(if at < 16 { at } else { 0x1000 | (at - 15) })
+}
+
+// `ttyname` и `tcdrain` внутри glibc зовут закрытые в Android TCGETS2 и TCSBRK.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ttyname_r(fd: c_int, out: *mut c_char, size: usize) -> c_int {
+    let saved = get_errno();
+    if unsafe { isatty(fd) } == 0 {
+        return get_errno();
+    }
+    let mut link = *b"/proc/self/fd/\0\0\0\0\0\0\0\0\0\0\0\0";
+    fmt_u32(fd as u32, &mut link[14..]);
+    let mut name = [0u8; 64];
+    let len = unsafe {
+        syscall4(SYS_readlinkat, AT_FDCWD as c_long, link.as_ptr() as c_long, name.as_mut_ptr() as c_long, name.len() as c_long)
+    };
+    set_errno(saved);
+    if len <= 0 || len as usize == name.len() || !name.starts_with(b"/dev/") {
+        return ENODEV;
+    }
+    if out.is_null() || size <= len as usize {
+        return if out.is_null() { EINVAL } else { ERANGE };
+    }
+    unsafe { ptr::copy_nonoverlapping(name.as_ptr(), out as *mut u8, len as usize + 1) };
+    0
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn __ttyname_r_chk(fd: c_int, out: *mut c_char, size: usize, _room: usize) -> c_int {
+    unsafe { ttyname_r(fd, out, size) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ttyname(fd: c_int) -> *mut c_char {
+    static mut NAME: [c_char; 64] = [0; 64];
+    let r = unsafe { ttyname_r(fd, (&raw mut NAME).cast(), 64) };
+    if r != 0 {
+        set_errno(r);
+        return ptr::null_mut();
+    }
+    (&raw mut NAME).cast()
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tcdrain(fd: c_int) -> c_int {
+    let mut t: GlibcTermios = unsafe { core::mem::zeroed() };
+    let at = (&raw mut t) as c_long;
+    // Запись тех же настроек с TCSETSW тоже ждёт конца вывода.
+    if unsafe { syscall3(SYS_ioctl, fd as c_long, TCGETS as c_long, at) } < 0 {
+        return -1;
+    }
+    unsafe { syscall3(SYS_ioctl, fd as c_long, TCSETSW as c_long, at) as c_int }
 }
 
 // ------------------------------------------------------------------ Filesystem hooks
@@ -490,7 +575,7 @@ unsafe fn guest_link(link: *const c_char, b: *mut c_char, n: usize, read: impl F
         return len;
     }
     let bytes = unsafe { core::slice::from_raw_parts(full.as_ptr() as *const u8, len as usize) };
-    let shown = &bytes[crate::glibc_fs::guest_offset(bytes)..];
+    let shown = crate::glibc_fs::guest_tail(bytes).unwrap_or(bytes);
     let count = shown.len().min(n);
     unsafe { ptr::copy_nonoverlapping(shown.as_ptr(), b as *mut u8, count) };
     count as isize
@@ -861,7 +946,13 @@ pub unsafe extern "C" fn opendir(mut p: *const c_char) -> *mut c_void {
         unsafe { core::mem::transmute(load_sym(&R, c"opendir".as_ptr())) };
     let mut b = [0 as c_char; PATH_MAX];
     p = unsafe { fmap(p, b.as_mut_ptr()) };
-    unsafe { r(p) }
+    let dir = unsafe { r(p) };
+    if !dir.is_null() {
+        return dir;
+    }
+    // glibc открывает папку мимо перехвата `open`.
+    let fd = unsafe { proc::open(p, O_RDONLY | O_DIRECTORY | O_CLOEXEC) };
+    if fd < 0 { ptr::null_mut() } else { unsafe { fdopendir(fd) } }
 }
 
 #[unsafe(no_mangle)]
@@ -1048,7 +1139,13 @@ pub unsafe extern "C" fn sigaction(
         }
         return 0;
     }
-    unsafe { f(sig, act, old) }
+    if act.is_null() || FHS_SIGSYS_ON.load(Ordering::Acquire) == 0 {
+        return unsafe { f(sig, act, old) };
+    }
+    // Обработчик с SIGSYS в маске погиб бы на первом закрытом вызове.
+    let mut mine = unsafe { ptr::read(act as *const GlibcSigaction) };
+    mine.sa_mask[0] &= !(1 << (SIGSYS - 1));
+    unsafe { f(sig, (&raw const mine).cast(), old) }
 }
 
 #[unsafe(no_mangle)]

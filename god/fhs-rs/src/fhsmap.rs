@@ -309,24 +309,55 @@ pub unsafe fn fmap(inp: *const c_char, out: *mut c_char) -> *const c_char {
     r
 }
 
+/// Пути, которые программа Arch видит внутри своего корня.
+#[inline(always)]
+pub unsafe fn arch_scope(p: *const u8) -> bool {
+    unsafe { fhs_scope(p) || *p.add(1) == 0 || pre_ptr(p, b"/run") || pre_ptr(p, b"/srv") || pci_bus(p) || dev_shm(p) }
+}
+
+/// Программа запущена через загрузчик, поэтому `/proc/self/exe` у ядра указывает на него.
+#[cfg(feature = "glibc")]
+#[inline(always)]
+unsafe fn self_exe(p: *const u8, out: *mut c_char) -> bool {
+    unsafe {
+        if *p.add(1) != b'p' || !c_eq(p as *const c_char, b"/proc/self/exe") {
+            return false;
+        }
+        let exe = getenv(c"FHS_EXE".as_ptr());
+        if exe.is_null() || *exe == 0 {
+            return false;
+        }
+        let len = c_strlen(exe);
+        if len >= PATH_MAX {
+            return false;
+        }
+        ptr::copy_nonoverlapping(exe, out, len + 1);
+        true
+    }
+}
+
 #[inline]
 pub unsafe fn fmap_i(inp: *const c_char, out: *mut c_char) -> *const c_char {
     if inp.is_null() {
         return inp;
     }
-    let p = inp as *const u8;
+    let mut p = inp as *const u8;
     if unsafe { *p } != b'/' {
         return inp;
+    }
+    while unsafe { *p.add(1) } == b'/' {
+        p = unsafe { p.add(1) };
+    }
+    #[cfg(feature = "glibc")]
+    if unsafe { self_exe(p, out) } {
+        return out;
     }
 
     let mut root: &[u8] = PFX;
     let mut tail = p;
 
     if fhs_arch_mode() {
-        let in_scope = unsafe {
-            fhs_scope(p) || *p.add(1) == 0 || pre_ptr(p, b"/run") || pre_ptr(p, b"/srv") || pci_bus(p) || dev_shm(p)
-        };
-        if !in_scope {
+        if !unsafe { arch_scope(p) } {
             return inp;
         }
         root = arch_root_bytes();
@@ -351,10 +382,8 @@ pub unsafe fn fmap_i(inp: *const c_char, out: *mut c_char) -> *const c_char {
     let prefix_len = root.len();
     let len = unsafe { c_strlen(tail as *const c_char) };
     if len >= PATH_MAX - prefix_len {
-        unsafe {
-            *out = 0;
-        }
-        return out;
+        // Пустая строка вместе с AT_EMPTY_PATH означала бы чужой файл.
+        return inp;
     }
 
     let dst = out as *mut u8;

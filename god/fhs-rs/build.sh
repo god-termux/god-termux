@@ -49,12 +49,13 @@ FHS_PFX="$PFX" rustc "${COMMON[@]}" --edition=2024 --crate-name=fhs_nolink --cra
   "$HERE/src/nolink.rs" \
   -o "$OUT/libfhs-nolink.so"
 
-# 4. libfhs-glibc.so (Arch/Termux glibc ABI)
+# 4. libfhs-glibc.so (Arch/Termux glibc ABI). initfirst: constructors of other libraries already need the hooks.
 PATH="$(dirname "$GCC"):$PATH" FHS_PFX="$PFX" rustc "${COMMON[@]}" --edition=2024 --crate-name=fhs_glibc --crate-type=cdylib \
   --cfg 'feature="glibc"' \
   -C opt-level=2 -C panic=abort -C codegen-units=1 -C strip=debuginfo \
   -C "linker=$GCC" \
   -C link-arg=-fuse-ld=bfd \
+  -C link-arg=-Wl,-z,initfirst \
   -C link-arg=-lc -C link-arg=-ldl \
   "$HERE/src/lib.rs" \
   -o "$OUT/libfhs-glibc.so"

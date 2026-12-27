@@ -243,9 +243,12 @@ const HIDDEN: [&[u8]; 5] =
 unsafe fn open_empty(path: *const c_char, flags: c_int) -> c_int {
     // SAFETY: путь пришёл от программы, `fmap` пишет не больше PATH_MAX байт.
     unsafe {
+        if path.is_null() || get_errno() != EACCES {
+            return -1;
+        }
         let name = c_slice(path);
         let name = name.strip_suffix(b"/").unwrap_or(name);
-        if get_errno() != EACCES || !HIDDEN.contains(&name) {
+        if !HIDDEN.contains(&name) {
             return -1;
         }
         let mut place = [0 as c_char; PATH_MAX];
@@ -333,17 +336,28 @@ pub unsafe extern "C" fn rewind(stream: *mut c_void) {
     static REAL: core::sync::atomic::AtomicPtr<c_void> = core::sync::atomic::AtomicPtr::new(core::ptr::null_mut());
     // SAFETY: подпись совпадает с rewind из glibc.
     unsafe {
-        rewound(fileno(stream));
+        rewound_stream(stream);
         let real: Real = core::mem::transmute(crate::glibc_io::load_sym(&REAL, c"rewind".as_ptr()));
         real(stream);
     }
+}
+
+/// У потока в памяти нет дескриптора, и `fileno` портит `errno`.
+unsafe fn rewound_stream(stream: *mut c_void) {
+    let saved = get_errno();
+    // SAFETY: поток пришёл от программы.
+    let fd = unsafe { fileno(stream) };
+    if fd >= 0 {
+        rewound(fd);
+    }
+    set_errno(saved);
 }
 
 unsafe fn seek_stream(real: *mut c_void, stream: *mut c_void, offset: c_long, whence: c_int) -> c_int {
     // SAFETY: fseek, fseeko и fseeko64 на AArch64 имеют одну подпись.
     unsafe {
         if offset == 0 && whence == 0 {
-            rewound(fileno(stream));
+            rewound_stream(stream);
         }
         let real: unsafe extern "C" fn(*mut c_void, c_long, c_int) -> c_int = core::mem::transmute(real);
         real(stream, offset, whence)

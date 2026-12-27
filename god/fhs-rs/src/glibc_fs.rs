@@ -2,7 +2,7 @@
 //! `realpath`, `eaccess`, UNIX sockets and others. glibc calls its own internals directly, so each
 //! public name needs a hook; without one the guest path reaches the real Android `/usr` or `/etc`.
 
-use crate::fhsmap::{arch_root_bytes, fhs_arch_mode, fmap};
+use crate::fhsmap::{arch_root_bytes, arch_scope, fhs_arch_mode, fmap};
 use crate::glibc_io::load_sym;
 use crate::sys::*;
 use core::ffi::{c_char, c_int, c_long, c_uint, c_void};
@@ -49,8 +49,6 @@ hooks! {
     rename(@old, @new,) -> c_int;
     renameat(od: c_int, @old, nd: c_int, @new,) -> c_int;
     renameat2(od: c_int, @old, nd: c_int, @new, flags: c_uint,) -> c_int;
-    link(@old, @new,) -> c_int;
-    linkat(od: c_int, @old, nd: c_int, @new, flags: c_int,) -> c_int;
     remove(@path,) -> c_int;
     unlinkat(d: c_int, @path, flags: c_int,) -> c_int;
     mkdirat(d: c_int, @path, mode: mode_t,) -> c_int;
@@ -107,11 +105,11 @@ hooks! {
 
 // ------------------------------------------------------------------ guest view of host paths
 
-/// Length of the Arch root when `path` lies inside it, else 0. Repeated slashes count as one:
+/// The part of `path` after the Arch root, if it lies inside. Repeated slashes count as one:
 /// the APK pads the built-in prefix with them, while the kernel returns clean paths.
-pub fn guest_offset(path: &[u8]) -> usize {
+pub fn guest_tail(path: &[u8]) -> Option<&[u8]> {
     if !fhs_arch_mode() {
-        return 0;
+        return None;
     }
     let root = arch_root_bytes();
     let run = |s: &[u8], mut at: usize| {
@@ -123,19 +121,24 @@ pub fn guest_offset(path: &[u8]) -> usize {
     let (mut r, mut p) = (0, 0);
     while r < root.len() {
         if p == path.len() || path[p] != root[r] {
-            return 0;
+            return None;
         }
         (r, p) = if root[r] == b'/' { (run(root, r), run(path, p)) } else { (r + 1, p + 1) };
     }
-    if p < path.len() && path[p] == b'/' { p } else { 0 }
+    if p == path.len() {
+        return Some(b"/");
+    }
+    (path[p] == b'/').then(|| &path[p..])
 }
 
 /// Turns `$PREFIX/arch/usr/x` into `/usr/x` in place.
 unsafe fn strip_root(path: *mut c_char) {
-    let s = unsafe { c_slice(path) };
-    let (cut, len) = (guest_offset(s), s.len());
-    if cut > 0 {
-        unsafe { ptr::copy(path.add(cut), path, len - cut + 1) };
+    if let Some(tail) = guest_tail(unsafe { c_slice(path) }) {
+        let len = tail.len();
+        unsafe {
+            ptr::copy(tail.as_ptr(), path as *mut u8, len);
+            *path.add(len) = 0;
+        }
     }
 }
 
@@ -159,12 +162,97 @@ pub unsafe extern "C" fn symlinkat(target: Path, d: c_int, path: Path) -> c_int 
     unsafe { real(link_target(target, a.as_mut_ptr()), d, fmap(path, b.as_mut_ptr())) }
 }
 
-/// A guest path in gives a guest path out; anything else is left as glibc returned it.
+/// A guest or relative path in gives a guest path out; anything else is left as glibc returned it.
 unsafe fn resolved(from: Path, mapped: Path, out: *mut c_char) -> *mut c_char {
-    if !out.is_null() && !ptr::eq(from, mapped) {
+    if !out.is_null() && (!ptr::eq(from, mapped) || (unsafe { *from as u8 != b'/' && reachable(out) })) {
         unsafe { strip_root(out) };
     }
     out
+}
+
+/// Без корня Arch путь снова приведёт к тому же файлу: `/home`, например, осталась бы папкой Android.
+unsafe fn reachable(path: Path) -> bool {
+    let mut b = [0u8; PATH_MAX];
+    let Some(tail) = guest_tail(unsafe { c_slice(path) }) else { return false };
+    if tail.len() >= PATH_MAX {
+        return false;
+    }
+    b[..tail.len()].copy_from_slice(tail);
+    unsafe { arch_scope(b.as_ptr()) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn getcwd(out: *mut c_char, size: usize) -> *mut c_char {
+    let real = real!(getcwd: (*mut c_char, usize) -> *mut c_char);
+    let mut full = [0 as c_char; PATH_MAX];
+    let host = full.as_mut_ptr();
+    unsafe {
+        if real(host, PATH_MAX).is_null() || !reachable(host) {
+            return real(out, size);
+        }
+        strip_root(host);
+        let need = c_strlen(host) + 1;
+        if size < need && (size != 0 || !out.is_null()) {
+            set_errno(if size == 0 { EINVAL } else { ERANGE });
+            return ptr::null_mut();
+        }
+        let to = if out.is_null() { malloc(size.max(need)) as *mut c_char } else { out };
+        if !to.is_null() {
+            ptr::copy_nonoverlapping(host, to, need);
+        }
+        to
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn __getcwd_chk(out: *mut c_char, size: usize, _room: usize) -> *mut c_char {
+    unsafe { getcwd(out, size) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn get_current_dir_name() -> *mut c_char {
+    unsafe { getcwd(ptr::null_mut(), 0) }
+}
+
+// Android запрещает жёсткие ссылки и отвечает «нет прав». На «другой диск» программы копируют файл сами.
+unsafe fn no_links(r: c_int, new: Path) -> c_int {
+    if r == 0 || get_errno() != EACCES {
+        return r;
+    }
+    let mut dir = [0u8; PATH_MAX];
+    let path = unsafe { c_slice(new) };
+    let len = path.iter().rposition(|&c| c == b'/').map_or(0, |at| at.max(1));
+    let dir = if len == 0 {
+        c".".as_ptr()
+    } else {
+        dir[..len].copy_from_slice(&path[..len]);
+        dir.as_ptr() as Path
+    };
+    const WRITE_AND_ENTER: c_long = 3;
+    let open = unsafe { syscall4(SYS_faccessat, AT_FDCWD as c_long, dir as c_long, WRITE_AND_ENTER, 0) } == 0;
+    set_errno(if open { EXDEV } else { EACCES });
+    r
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn link(old: Path, new: Path) -> c_int {
+    let real = real!(link: (Path, Path) -> c_int);
+    let (mut a, mut b) = ([0 as c_char; PATH_MAX], [0 as c_char; PATH_MAX]);
+    unsafe {
+        let new = fmap(new, b.as_mut_ptr());
+        no_links(real(fmap(old, a.as_mut_ptr()), new), new)
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn linkat(od: c_int, old: Path, nd: c_int, new: Path, flags: c_int) -> c_int {
+    let real = real!(linkat: (c_int, Path, c_int, Path, c_int) -> c_int);
+    let (mut a, mut b) = ([0 as c_char; PATH_MAX], [0 as c_char; PATH_MAX]);
+    unsafe {
+        let new = fmap(new, b.as_mut_ptr());
+        let r = real(od, fmap(old, a.as_mut_ptr()), nd, new, flags);
+        if nd == AT_FDCWD || (!new.is_null() && *new as u8 == b'/') { no_links(r, new) } else { r }
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -312,11 +400,13 @@ pub unsafe extern "C" fn tmpfile64() -> Any {
 
 // ------------------------------------------------------------------ POSIX shared memory
 
+const SHM: &[u8] = b"/tmp/.shm-";
+const SEM: &[u8] = b"/tmp/.sem-";
+
 /// Android has no `/dev/shm`: objects live in the guest `/tmp` as `.shm-NAME`.
-unsafe fn shm_path(name: Path, out: &mut [u8; 280]) -> bool {
+unsafe fn shm_path(head: &[u8], name: Path, out: &mut [u8; 280]) -> bool {
     let name = if name.is_null() { &[][..] } else { unsafe { c_slice(name) } };
     let name = &name[name.iter().take_while(|&&c| c == b'/').count()..];
-    let head = b"/tmp/.shm-";
     if name.is_empty() || name.contains(&b'/') {
         set_errno(EINVAL);
         return false;
@@ -337,7 +427,7 @@ pub unsafe extern "C" fn shm_open(name: Path, flags: c_int, mode: mode_t) -> c_i
         return unsafe { real(name, flags, mode) };
     }
     let mut path = [0u8; 280];
-    if !unsafe { shm_path(name, &mut path) } {
+    if !unsafe { shm_path(SHM, name, &mut path) } {
         return -1;
     }
     unsafe { crate::glibc_io::open(path.as_ptr() as Path, flags | O_NOFOLLOW | O_CLOEXEC, mode) }
@@ -350,7 +440,100 @@ pub unsafe extern "C" fn shm_unlink(name: Path) -> c_int {
         return unsafe { real(name) };
     }
     let mut path = [0u8; 280];
-    if !unsafe { shm_path(name, &mut path) } {
+    if !unsafe { shm_path(SHM, name, &mut path) } {
+        return -1;
+    }
+    unsafe { crate::glibc_io::unlink(path.as_ptr() as Path) }
+}
+
+/// `sem_t` в glibc для arm64.
+const SEM_SIZE: usize = 32;
+
+/// Именованные семафоры glibc тоже держит в `/dev/shm` и открывает их мимо этой библиотеки.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sem_open(name: Path, flags: c_int, mode: mode_t, value: c_uint) -> *mut c_void {
+    if !fhs_arch_mode() {
+        let real = real!(sem_open: (Path, c_int, mode_t, c_uint) -> *mut c_void);
+        return unsafe { real(name, flags, mode, value) };
+    }
+    let init = real!(sem_init: (*mut u64, c_int, c_uint) -> c_int);
+    let mut path = [0u8; 280];
+    if !unsafe { shm_path(SEM, name, &mut path) } {
+        return ptr::null_mut();
+    }
+    let path = path.as_ptr() as Path;
+    let flags = flags & (O_CREAT | O_EXCL);
+    let mut made = [0u64; SEM_SIZE / 8];
+    if flags & O_CREAT != 0 && unsafe { init(made.as_mut_ptr(), 1, value) } != 0 {
+        return ptr::null_mut();
+    }
+    loop {
+        // Создаёт только один, остальные открывают готовый.
+        if flags & O_CREAT != 0 {
+            let fd = unsafe { crate::glibc_io::open(path, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode) };
+            if fd >= 0 {
+                let wrote = unsafe { syscall3(SYS_write, fd as c_long, made.as_ptr() as c_long, SEM_SIZE as c_long) };
+                return unsafe { sem_map(fd, wrote == SEM_SIZE as c_long) };
+            }
+            if get_errno() != EEXIST || flags & O_EXCL != 0 {
+                return ptr::null_mut();
+            }
+        }
+        let fd = unsafe { crate::glibc_io::open(path, O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0) };
+        if fd >= 0 {
+            // Создатель мог ещё не успеть записать начальное значение.
+            for _ in 0..200 {
+                if unsafe { syscall3(SYS_lseek, fd as c_long, 0, 2) } >= SEM_SIZE as c_long {
+                    return unsafe { sem_map(fd, true) };
+                }
+                let pause = [0i64, 1_000_000];
+                unsafe { syscall4(SYS_nanosleep, pause.as_ptr() as c_long, 0, 0, 0) };
+            }
+            unsafe { syscall1(SYS_close, fd as c_long) };
+            set_errno(EINVAL);
+            return ptr::null_mut();
+        }
+        // Удалили между двумя попытками: создаём заново.
+        if get_errno() != ENOENT || flags & O_CREAT == 0 {
+            return ptr::null_mut();
+        }
+    }
+}
+
+unsafe fn sem_map(fd: c_int, good: bool) -> *mut c_void {
+    const READ_WRITE: c_long = 3;
+    const SHARED: c_long = 1;
+    let at = if good {
+        unsafe { syscall6(SYS_mmap, 0, SEM_SIZE as c_long, READ_WRITE, SHARED, fd as c_long, 0) }
+    } else {
+        -1
+    };
+    let error = get_errno();
+    unsafe { syscall1(SYS_close, fd as c_long) };
+    if at == -1 {
+        set_errno(error);
+        return ptr::null_mut();
+    }
+    at as *mut c_void
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sem_close(sem: *mut c_void) -> c_int {
+    if !fhs_arch_mode() {
+        let real = real!(sem_close: (*mut c_void) -> c_int);
+        return unsafe { real(sem) };
+    }
+    unsafe { syscall3(SYS_munmap, sem as c_long, SEM_SIZE as c_long, 0) as c_int }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sem_unlink(name: Path) -> c_int {
+    if !fhs_arch_mode() {
+        let real = real!(sem_unlink: (Path) -> c_int);
+        return unsafe { real(name) };
+    }
+    let mut path = [0u8; 280];
+    if !unsafe { shm_path(SEM, name, &mut path) } {
         return -1;
     }
     unsafe { crate::glibc_io::unlink(path.as_ptr() as Path) }
@@ -453,4 +636,129 @@ pub unsafe extern "C" fn connect(fd: c_int, addr: *const c_void, len: c_uint) ->
 pub unsafe extern "C" fn bind(fd: c_int, addr: *const c_void, len: c_uint) -> c_int {
     let real = real!(bind: (c_int, *const c_void, c_uint) -> c_int);
     unsafe { unix_socket(real, fd, addr, len) }
+}
+
+// ------------------------------------------------------------------ fts
+
+/// Запись обхода, `FTSENT` в glibc.
+#[repr(C)]
+pub struct FtsEntry {
+    cycle: *mut FtsEntry,
+    parent: *mut FtsEntry,
+    link: *mut FtsEntry,
+    number: c_long,
+    pointer: Any,
+    access: *mut c_char,
+    path: *mut c_char,
+    error: c_int,
+    symfd: c_int,
+    path_len: u16,
+    name_len: u16,
+}
+
+/// Начало `FTS`.
+#[repr(C)]
+pub struct Fts {
+    current: *mut FtsEntry,
+    child: *mut FtsEntry,
+    array: Any,
+    device: u64,
+    path: *mut c_char,
+}
+
+/// Показывает программе пути Arch (`show`) или возвращает glibc её собственные.
+unsafe fn fts_paths(fts: *mut Fts, show: bool) {
+    if fts.is_null() || unsafe { (*fts).path.is_null() } {
+        return;
+    }
+    let whole = unsafe { (*fts).path };
+    let path = unsafe { c_slice(whole) };
+    let Some(tail) = guest_tail(path) else { return };
+    // У самого корня остаётся "/", которого в строке может не быть.
+    let Some(skip) = (tail.as_ptr() as usize).checked_sub(path.as_ptr() as usize).filter(|&skip| skip < path.len()) else { return };
+    let (from, to) = if show { (whole, unsafe { whole.add(skip) }) } else { (unsafe { whole.add(skip) }, whole) };
+    let fix = |entry: *mut FtsEntry| unsafe {
+        if (*entry).path == from {
+            (*entry).path = to;
+            (*entry).path_len = if show { (*entry).path_len.wrapping_sub(skip as u16) } else { (*entry).path_len.wrapping_add(skip as u16) };
+        }
+    };
+    unsafe {
+        if !(*fts).current.is_null() {
+            fix((*fts).current);
+        }
+        let mut entry = (*fts).child;
+        while !entry.is_null() {
+            fix(entry);
+            entry = (*entry).link;
+        }
+    }
+}
+
+macro_rules! fts {
+    ($($open:ident $read:ident $children:ident $close:ident;)+) => {$(
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $open(paths: *const *mut c_char, options: c_int, compare: Any) -> *mut Fts {
+            let real = real!($open: (*const *mut c_char, c_int, Any) -> *mut Fts);
+            if !fhs_arch_mode() || paths.is_null() {
+                return unsafe { real(paths, options, compare) };
+            }
+            unsafe {
+                let mut n = 0;
+                while !(*paths.add(n)).is_null() {
+                    n += 1;
+                }
+                let list = malloc((n + 1) * size_of::<Path>() + n * PATH_MAX) as *mut Path;
+                if list.is_null() {
+                    return ptr::null_mut();
+                }
+                let texts = list.add(n + 1) as *mut c_char;
+                for i in 0..n {
+                    *list.add(i) = fmap(*paths.add(i), texts.add(i * PATH_MAX));
+                }
+                *list.add(n) = ptr::null();
+                let fts = real(list as *const *mut c_char, options, compare);
+                free(list as Any);
+                fts
+            }
+        }
+
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $read(fts: *mut Fts) -> *mut FtsEntry {
+            let real = real!($read: (*mut Fts) -> *mut FtsEntry);
+            unsafe {
+                fts_paths(fts, false);
+                let entry = real(fts);
+                if !entry.is_null() {
+                    fts_paths(fts, true);
+                }
+                entry
+            }
+        }
+
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $children(fts: *mut Fts, options: c_int) -> *mut FtsEntry {
+            let real = real!($children: (*mut Fts, c_int) -> *mut FtsEntry);
+            unsafe {
+                fts_paths(fts, false);
+                let entry = real(fts, options);
+                fts_paths(fts, true);
+                entry
+            }
+        }
+
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $close(fts: *mut Fts) -> c_int {
+            let real = real!($close: (*mut Fts) -> c_int);
+            unsafe {
+                fts_paths(fts, false);
+                real(fts)
+            }
+        }
+    )+};
+}
+
+fts! {
+    fts_open fts_read fts_children fts_close;
+    fts64_open fts64_read fts64_children fts64_close;
 }

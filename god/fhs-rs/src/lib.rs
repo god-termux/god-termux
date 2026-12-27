@@ -29,6 +29,15 @@ pub mod glibc_io;
 #[path = "glibc_fs.rs"]
 pub mod glibc_fs;
 #[cfg(feature = "glibc")]
+#[path = "glibc_id.rs"]
+pub mod glibc_id;
+#[cfg(feature = "glibc")]
+#[path = "glibc_net.rs"]
+pub mod glibc_net;
+#[cfg(feature = "glibc")]
+#[path = "glibc_shm.rs"]
+pub mod glibc_shm;
+#[cfg(feature = "glibc")]
 #[path = "proc.rs"]
 pub mod proc;
 
@@ -44,13 +53,21 @@ fn panic(_info: &core::panic::PanicInfo) -> ! {
 #[unsafe(no_mangle)]
 pub extern "C" fn rust_eh_personality() {}
 
-extern "C" fn fhs_ctor() {
+extern "C" fn fhs_ctor(_argc: core::ffi::c_int, _argv: *const *mut core::ffi::c_char, _envp: *mut *mut core::ffi::c_char) {
     unsafe {
+        // Конструктор идёт раньше, чем сама glibc запишет окружение (-z initfirst в build.sh).
+        #[cfg(feature = "glibc")]
+        if sys::environ.is_null() {
+            sys::environ = _envp;
+        }
         fhsmap::fhs_arch_init();
         fast::fhs_fast_init();
         exec::exec_init();
         #[cfg(not(feature = "glibc"))]
-        bionic_io::bionic_io_init();
+        {
+            bionic_io::bionic_io_init();
+            exec::prefer_arch(_argv, _envp);
+        }
         #[cfg(feature = "glibc")]
         glibc_io::fhs_sigsys_init();
     }
@@ -58,4 +75,4 @@ extern "C" fn fhs_ctor() {
 
 #[unsafe(link_section = ".init_array")]
 #[used]
-static FHS_INIT_ARRAY: extern "C" fn() = fhs_ctor;
+static FHS_INIT_ARRAY: extern "C" fn(core::ffi::c_int, *const *mut core::ffi::c_char, *mut *mut core::ffi::c_char) = fhs_ctor;

@@ -791,8 +791,10 @@ pub unsafe fn prepare(
             }
             *op = fhs_run_cstr();
             *oa = nv;
-            *oe = envp as *mut *mut c_char;
-            return 0;
+            // `fhs-run` собран для Android и с библиотекой для glibc не запустится.
+            let shim = if unsafe { envexact(envp, b"LD_PRELOAD=") } { b"" } else { shim_b_bytes() };
+            *oe = unsafe { envcopy(mem, envp, shim, false, false) };
+            return if (*oe).is_null() { -1 } else { 0 };
         }
 
         // Bionic or unsupervised static target: never inject libfhs into Android system binaries.
@@ -1037,6 +1039,120 @@ pub unsafe extern "C" fn execlp(path: *const c_char, arg: *const c_char, ap: ...
     unsafe { exec_args(path, arg, ap, true, false) }
 }
 
+/// `posix_spawn_file_actions_t` и её записи в glibc для arm64.
+#[cfg(feature = "glibc")]
+#[repr(C)]
+struct SpawnActions {
+    allocated: c_int,
+    used: c_int,
+    list: *const SpawnAction,
+}
+
+#[cfg(feature = "glibc")]
+#[repr(C)]
+struct SpawnAction {
+    tag: c_int,
+    value: *const c_char,
+    rest: [u64; 2],
+}
+
+/// Относительный путь программы считается от папки, в которую дочерний процесс перейдёт перед запуском.
+#[cfg(feature = "glibc")]
+unsafe fn after_chdir(path: *const c_char, fa: *const c_void, out: &mut [c_char; PATH_MAX]) -> *const c_char {
+    const CHDIR: c_int = 3;
+    if path.is_null() || fa.is_null() || unsafe { *path } as u8 == b'/' {
+        return path;
+    }
+    let actions = unsafe { &*(fa as *const SpawnActions) };
+    if actions.used <= 0 || actions.list.is_null() {
+        return path;
+    }
+    let list = unsafe { core::slice::from_raw_parts(actions.list, actions.used as usize) };
+    let Some(last) = list.iter().rev().find(|a| a.tag == CHDIR) else { return path };
+    let (dir, name) = unsafe { (c_slice(last.value), c_slice(path)) };
+    if dir.first() != Some(&b'/') || dir.len() + name.len() + 2 > PATH_MAX {
+        return path;
+    }
+    let to = out.as_mut_ptr() as *mut u8;
+    unsafe {
+        ptr::copy_nonoverlapping(dir.as_ptr(), to, dir.len());
+        *to.add(dir.len()) = b'/';
+        ptr::copy_nonoverlapping(name.as_ptr(), to.add(dir.len() + 1), name.len() + 1);
+    }
+    out.as_ptr()
+}
+
+/// У приложения Android настоящий и действующий пользователь всегда совпадают, а за сам вызов
+/// с заблокированными сигналами система убивает дочерний процесс.
+#[cfg(feature = "glibc")]
+unsafe fn without_reset_ids(at: *const c_void, copy: &mut [u64; 42]) -> *const c_void {
+    const RESET_IDS: u16 = 1;
+    if at.is_null() || unsafe { *(at as *const u16) } & RESET_IDS == 0 {
+        return at;
+    }
+    unsafe {
+        ptr::copy_nonoverlapping(at as *const u64, copy.as_mut_ptr(), copy.len());
+        *(copy.as_mut_ptr() as *mut u16) &= !RESET_IDS;
+    }
+    copy.as_ptr() as *const c_void
+}
+
+/// Ядро само загрузчик Arch не найдёт, поэтому открытый файл запускается по его пути.
+#[cfg(feature = "glibc")]
+unsafe fn exec_fd(fd: c_int, argv: *const *mut c_char, envp: *const *mut c_char) -> Option<c_int> {
+    let mut link = *b"/proc/self/fd/\0\0\0\0\0\0\0\0\0\0\0\0";
+    if fd < 0 {
+        return None;
+    }
+    fmt_u32(fd as u32, &mut link[14..]);
+    let mut path = [0 as c_char; PATH_MAX];
+    let len = unsafe {
+        syscall4(SYS_readlinkat, AT_FDCWD as c_long, link.as_ptr() as c_long, path.as_mut_ptr() as c_long, (PATH_MAX - 1) as c_long)
+    };
+    // У memfd и удалённых файлов пути нет.
+    if len <= 0 || path[0] as u8 != b'/' || !unsafe { rexists(path.as_ptr()) } {
+        return None;
+    }
+    Some(unsafe { execve(path.as_ptr(), argv, envp) })
+}
+
+#[cfg(feature = "glibc")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fexecve(fd: c_int, argv: *const *mut c_char, envp: *const *mut c_char) -> c_int {
+    if let Some(r) = unsafe { exec_fd(fd, argv, envp) } {
+        return r;
+    }
+    let f: unsafe extern "C" fn(c_int, *const *mut c_char, *const *mut c_char) -> c_int =
+        unsafe { core::mem::transmute(dlsym(RTLD_NEXT, c"fexecve".as_ptr())) };
+    unsafe { f(fd, argv, envp) }
+}
+
+#[cfg(feature = "glibc")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn execveat(
+    dir: c_int,
+    path: *const c_char,
+    argv: *const *mut c_char,
+    envp: *const *mut c_char,
+    flags: c_int,
+) -> c_int {
+    if !path.is_null() {
+        let first = unsafe { *path } as u8;
+        if flags == 0 && (first == b'/' || (dir == AT_FDCWD && first != 0)) {
+            return unsafe { execve(path, argv, envp) };
+        }
+        if first == 0
+            && flags == AT_EMPTY_PATH
+            && let Some(r) = unsafe { exec_fd(dir, argv, envp) }
+        {
+            return r;
+        }
+    }
+    let f: unsafe extern "C" fn(c_int, *const c_char, *const *mut c_char, *const *mut c_char, c_int) -> c_int =
+        unsafe { core::mem::transmute(dlsym(RTLD_NEXT, c"execveat".as_ptr())) };
+    unsafe { f(dir, path, argv, envp, flags) }
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn posix_spawn(
     pid: *mut pid_t,
@@ -1051,6 +1167,10 @@ pub unsafe extern "C" fn posix_spawn(
         sp = unsafe { dlsym(RTLD_NEXT, c"posix_spawn".as_ptr()) };
         REAL_SPAWN.store(sp, Ordering::Relaxed);
     }
+    #[cfg(feature = "glibc")]
+    let (mut moved, mut plain) = ([0 as c_char; PATH_MAX], [0u64; 42]);
+    #[cfg(feature = "glibc")]
+    let (path, at) = unsafe { (after_chdir(path, fa, &mut moved), without_reset_ids(at, &mut plain)) };
     let mut mem = PrepMem::new();
     let mut p: *const c_char = ptr::null();
     let mut a: *mut *mut c_char = ptr::null_mut();
@@ -1128,5 +1248,24 @@ pub unsafe extern "C" fn system(cmd: *const c_char) -> c_int {
         if get_errno() != EINTR {
             return -1;
         }
+    }
+}
+
+/// Статическая программа запускает `/bin/ls` прямым вызовом, и в Android это другой, настоящий файл.
+/// Он загружает эту библиотеку, и здесь его место занимает программа Arch.
+#[cfg(not(feature = "glibc"))]
+pub unsafe fn prefer_arch(argv: *const *mut c_char, envp: *const *mut c_char) {
+    const AT_EXECFN: core::ffi::c_ulong = 31;
+    unsafe extern "C" {
+        fn getauxval(kind: core::ffi::c_ulong) -> core::ffi::c_ulong;
+    }
+    let name = unsafe { getauxval(AT_EXECFN) } as *const c_char;
+    if !fhs_arch_mode() || name.is_null() || !unsafe { c_slice(name) }.starts_with(b"/bin/") {
+        return;
+    }
+    let mut buf = [0 as c_char; PATH_MAX];
+    let real = unsafe { fmap(name, buf.as_mut_ptr()) };
+    if !ptr::eq(real, name) && unsafe { syscall4(SYS_faccessat, AT_FDCWD as c_long, real as c_long, X_OK as c_long, 0) } == 0 {
+        unsafe { execve(name, argv, envp) };
     }
 }

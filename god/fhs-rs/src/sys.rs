@@ -39,6 +39,17 @@ pub const S_IFMT: u32 = 0o170000;
 pub const S_IFREG: u32 = 0o100000;
 pub const S_IFDIR: u32 = 0o040000;
 
+pub const ENODEV: c_int = 19;
+pub const ERANGE: c_int = 34;
+pub const EXDEV: c_int = 18;
+pub const AT_EMPTY_PATH: c_int = 0x1000;
+pub const SYS_flock: c_long = 32;
+pub const SYS_fcntl: c_long = 25;
+pub const SYS_getpid: c_long = 172;
+pub const SYS_getuid: c_long = 174;
+pub const SYS_getgid: c_long = 176;
+pub const SYS_clock_gettime: c_long = 113;
+pub const SYS_memfd_create: c_long = 279;
 pub const RTLD_NEXT: *mut c_void = (-1isize) as *mut c_void;
 
 // Errno constants (Linux AArch64)
@@ -77,6 +88,9 @@ pub const SYS_close: c_long = 57;
 pub const SYS_pipe2: c_long = 59;
 pub const SYS_read: c_long = 63;
 pub const SYS_getdents64: c_long = 61;
+pub const SYS_lseek: c_long = 62;
+pub const SYS_nanosleep: c_long = 101;
+pub const SYS_uname: c_long = 160;
 pub const SYS_write: c_long = 64;
 pub const SYS_pread64: c_long = 67;
 pub const SYS_pwrite64: c_long = 68;
@@ -363,4 +377,22 @@ pub unsafe fn write_stderr(buf: &[u8]) {
     let saved = get_errno();
     let _ = unsafe { raw_syscall6(SYS_write, 2, buf.as_ptr() as c_long, buf.len() as c_long, 0, 0, 0) };
     set_errno(saved);
+}
+
+pub fn fmt_u32(mut v: u32, out: &mut [u8]) -> usize {
+    let mut tmp = [0u8; 16];
+    let mut k = 0usize;
+    loop {
+        tmp[k] = b'0' + (v % 10) as u8;
+        k += 1;
+        v /= 10;
+        if v == 0 {
+            break;
+        }
+    }
+    let len = k;
+    for i in 0..len {
+        out[i] = tmp[k - 1 - i];
+    }
+    len
 }

@@ -1,7 +1,7 @@
 //! Arch Linux ARM `ld.so` and `libc.so.6` binary adapter for Android app seccomp filters.
 //!
 //! Android sends `SIGSYS` before any `LD_PRELOAD` constructor can run, or while signals are blocked
-//! during `_Fork`, `posix_spawn` and `pthread` startup. Replaces optional `set_robust_list`, `rseq` and `clone3` `svc #0`
+//! during `_Fork`, `posix_spawn` and `pthread` startup. Replaces optional `set_robust_list`, `rseq`, `clone3` and `close_range` `svc #0`
 //! instructions with `mov x0, #-ENOSYS` (`0x928004a0`) in private copies under `$PFX/var/lib/garch/runtime`.
 
 #![allow(dead_code)]
@@ -110,6 +110,10 @@ const SITES: [Site; 6] = [
 ];
 /// В старых glibc для arm64 этого вызова нет, его отсутствие не ошибка.
 const CLONE3: usize = 5;
+/// `mov x8, #436`. `posix_spawn` зовёт `close_range`, когда сигналы заблокированы, а обработчики сняты, и старый
+/// Android убивает дочерний процесс (так запускает программы Python 3.14). С ENOSYS glibc закрывает файлы по списку.
+const CLOSE_RANGE: u32 = 0xd280_3688;
+const NO_SYSCALL: u32 = 0x9280_04a0; // mov x0, #-ENOSYS
 
 pub unsafe fn adapt_arch_elf(data: *mut u8, size: usize, is_libc: bool) -> i32 {
     if size < core::mem::size_of::<Elf64Ehdr>() {
@@ -149,6 +153,10 @@ pub unsafe fn adapt_arch_elf(data: *mut u8, size: usize, is_libc: bool) -> i32 {
             if unsafe { *cur } != 0xd400_0001 {
                 continue; // svc #0
             }
+            if is_libc && (1..=3).any(|back| unsafe { *words.add(j - back) } == CLOSE_RANGE) {
+                unsafe { *cur = NO_SYSCALL };
+                continue;
+            }
             for (k, site) in SITES.iter().enumerate() {
                 let n = site.count;
                 if site.libc != is_libc || j < n {
@@ -187,7 +195,7 @@ pub unsafe fn adapt_arch_elf(data: *mut u8, size: usize, is_libc: bool) -> i32 {
             return -1;
         }
         unsafe {
-            *found[k] = 0x9280_04a0; // mov x0, #-ENOSYS
+            *found[k] = NO_SYSCALL;
         }
     }
     0
