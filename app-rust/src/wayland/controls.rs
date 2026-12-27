@@ -109,7 +109,7 @@ impl Root {
                 }
             }
             if was.is_some() != fullscreen.is_some() {
-                jni_bridge::set_fullscreen(fullscreen.is_some());
+                self.sync_bars();
             }
         }
         fullscreen.is_some()

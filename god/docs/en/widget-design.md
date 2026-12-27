@@ -47,8 +47,12 @@ through `<include src="…"/>` lines. `widget panel reset` brings the usual stri
 
 `--height` in `panel.css` sets the height of the strip, for example `body { --height: 32px; }`, from 16 to 200 pixels. Change
 colours of both themes with `body, body.dark { --bar: #1b2a41; }`, of the dark one only with `body.dark { … }`. Pieces to copy from
-are in `$PREFIX/var/run/god-widgets/.default`: `default.css`, `chip.html`, `pill.html`, `card.html`. If `panel.html` has an error, the
+are in `$PREFIX/var/run/god-widgets/.default`: `default.css`, `camera.html`, `chip.html`, `pill.html`, `card.html`. If `panel.html` has an error, the
 usual strip works and shows the text of the error.
+
+When the Android status bar is turned off in the settings, the strip takes its place and goes around the camera. For your own strip to do the
+same, link `camera.css` after the styles and put `<div class="camera"></div>` where the gap belongs. A ready sample is `.default/camera.html`.
+Without it your own strip stays below the camera.
 
 ## Data
 

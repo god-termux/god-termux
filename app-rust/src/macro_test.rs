@@ -750,7 +750,7 @@ fn widget_cards_open_and_close() {
         (0..3).for_each(|_| s.draw());
         s.shot("w8-own-strip");
         assert!(at("chip-clock").0 < 60. && at("chip-storage").0 > 200. && !shown("chip-mem") && shown("card-storage"));
-        assert_eq!(widget_view::height(), px(40.));
+        assert_eq!(widget_view::place(px(10.)), (px(10.), px(50.)));
         widget_view::close();
         data.design("panel.html", "<html><body><div></body></html>");
         data.refresh();
@@ -761,6 +761,36 @@ fn widget_cards_open_and_close() {
         std::fs::remove_file(data.designs().join("panel.css")).unwrap();
         data.refresh();
         s.draw();
+
+        // Строка состояния выключена: полоска на её месте, значки по обе стороны от камеры.
+        crate::jni_bridge::set_camera_px(Some([330, 390, 90]));
+        s.root(|r, cx| r.handle(UiCommand::ToggleStatusBar, cx));
+        s.draw();
+        data.ask("storage");
+        data.refresh();
+        (0..3).for_each(|_| s.draw());
+        s.shot("w8-camera");
+        assert_eq!(widget_view::place(px(45.)), (px(0.), px(45.)));
+        assert!(at("chip-cpu").0 < 161. && at("chip-storage").0 > 199. && at("chip-storage").0 < at("chip-net").0 && at("chip-net").0 < at("chip-clock").0);
+        assert!(at("chip-clock").0 < 360. && shown("card-storage"));
+        widget_view::close();
+        // Камера в углу, потом своя полоска без места для камеры: она остаётся ниже.
+        crate::jni_bridge::set_camera_px(Some([20, 80, 90]));
+        s.draw();
+        data.refresh();
+        (0..2).for_each(|_| s.draw());
+        s.shot("w8-camera-corner");
+        assert!(at("chip-mem").0 > 44. && at("chip-clock").0 < 360.);
+        data.design("panel.html", "<html><body data-model=\"app\"><include src=\"*/chip.html\"/></body></html>");
+        data.refresh();
+        s.draw();
+        assert_eq!(widget_view::place(px(45.)).0, px(45.));
+        std::fs::remove_file(data.designs().join("panel.html")).unwrap();
+        s.root(|r, cx| r.handle(UiCommand::ToggleStatusBar, cx));
+        s.draw();
+        data.refresh();
+        s.draw();
+        assert_eq!(widget_view::place(px(45.)), (px(45.), px(73.)));
 
         s.root(|r, _| r.dark = false);
         data.ask("cpu");

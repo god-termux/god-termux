@@ -3,16 +3,19 @@
 //!
 //! `<include src="ИМЯ/chip.html"/>` вставляет значок виджета, `card.html` — карточку, `style.css` — стиль.
 //! `*` вместо имени — все виджеты, которые не названы отдельно. Другой файл входит как есть.
-use super::{check, escape, read_limited, CARD, CHIP, MAX_PAGE, PILL, STYLE};
+use super::{check, escape, read_limited, Camera, CARD, CHIP, MAX_PAGE, PILL, STYLE};
 use std::{collections::BTreeMap, fmt::Write, fs, io, path::Path};
 
 const PAGE: &str = include_str!("panel.html");
+/// Та же полоска, разделённая камерой посередине.
+const SPLIT: &str = include_str!("camera.html");
 const NESTED: usize = 8;
 /// Вид виджета: значок и карточка.
 pub type Looks = BTreeMap<String, [Option<String>; 2]>;
 
 pub struct Panel {
-    template: String,
+    /// Своя разметка. Без неё работает вшитая.
+    template: Option<String>,
     /// Почему свой файл не подошёл.
     error: Option<String>,
     pub height: f32,
@@ -85,17 +88,23 @@ impl Panel {
             if read.is_some() && bad.is_none() { Ok(html) } else { Err(bad.map_or("HTML".into(), |d| d.message)) }
         });
         let (template, error) = match own {
-            Some(Ok(html)) => (html, None),
-            Some(Err(e)) => (PAGE.into(), Some(e)),
-            None => (PAGE.into(), None),
+            Some(Ok(html)) => (Some(html), None),
+            Some(Err(e)) => (None, Some(e)),
+            None => (None, None),
         };
         let css = read_limited(&dir.join("panel.css"), MAX_PAGE).unwrap_or_default();
         Panel { template, error, height: height(&css).or_else(|| height(STYLE)).unwrap_or(28.0) }
     }
 
+    /// Своя полоска обходит камеру, только если в ней есть для этого место.
+    pub fn avoids_camera(&self) -> bool {
+        self.template.as_ref().is_none_or(|t| t.contains("class=\"camera\""))
+    }
+
     /// Собирает документ. Чужой вид с ошибкой не должен ломать остальные, поэтому каждый проверяется отдельно.
-    pub fn page(&self, names: &[&str], looks: &Looks) -> String {
-        let pieces = split(&self.template);
+    pub fn page(&self, names: &[&str], looks: &Looks, camera: Option<&Camera>) -> String {
+        let plain = if camera.is_some_and(Camera::splits) { SPLIT } else { PAGE };
+        let pieces = split(self.template.as_deref().unwrap_or(plain));
         let named: Vec<_> = pieces.iter().filter_map(|p| widget(p.1?)).collect();
         let mut out = String::new();
         for (text, src) in &pieces {
@@ -140,7 +149,7 @@ fn piece(out: &mut String, name: &str, part: usize, looks: &Looks) {
 /// Образцы, с которых `widget panel` начинает свою полоску.
 pub fn samples(dir: &Path) -> io::Result<()> {
     fs::create_dir_all(dir)?;
-    for (name, text) in [("panel.html", PAGE), ("default.css", STYLE), ("chip.html", CHIP), ("pill.html", PILL), ("card.html", CARD)] {
+    for (name, text) in [("panel.html", PAGE), ("camera.html", SPLIT), ("default.css", STYLE), ("chip.html", CHIP), ("pill.html", PILL), ("card.html", CARD)] {
         fs::write(dir.join(name), text)?;
     }
     Ok(())

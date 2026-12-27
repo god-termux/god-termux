@@ -164,6 +164,8 @@ pub enum UiCommand {
     ToggleDarkTheme,
     ReloadConfig,
     ToggleKeepScreenOn,
+    ToggleStatusBar,
+    ToggleNavBar,
     ToggleWakeLock,
     OpenStyle,
     OpenHelp,

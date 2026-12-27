@@ -12,9 +12,11 @@ use rakit::{
 };
 use std::{cell::RefCell, rc::Rc};
 
-/// Высота полоски: `--height` из `panel.css` или вшитого стиля.
-pub fn height() -> Pixels {
-    px(crate::java::lock(&DATA).height.max(16.0))
+/// Где полоска начинается и где под ней терминал. `top` — высота строки состояния и выреза.
+pub fn place(top: Pixels) -> (Pixels, Pixels) {
+    let d = crate::java::lock(&DATA);
+    let height = px(d.height.max(16.0));
+    if d.camera.is_some() { (px(0.), height.max(top)) } else { (top, top + height) }
 }
 
 pub(crate) struct State {
@@ -53,6 +55,9 @@ fn load(path: &str) -> std::io::Result<Vec<u8>> {
     }
     if path == file("default.css") {
         return Ok(widgets::STYLE.into());
+    }
+    if path == file("camera.css") {
+        return Ok(crate::java::lock(&DATA).camera.map(|c| c.css()).unwrap_or_default().into());
     }
     match std::fs::read(path) {
         // Свой вид бывает и без стиля.
@@ -193,7 +198,7 @@ pub fn hide(window: &mut Window, cx: &mut App) {
     }
 }
 
-pub fn render(core: &crate::Shared, dark: bool, top: Pixels, bottom: Pixels, on: PageSink) -> AnyElement {
+pub fn render(core: &crate::Shared, dark: bool, edges: Edges<Pixels>, on: PageSink) -> AnyElement {
     widgets::shown(core);
     STATE.with(|s| {
         s.borrow_mut().get_or_insert_with(State::new);
@@ -213,8 +218,9 @@ pub fn render(core: &crate::Shared, dark: bool, top: Pixels, bottom: Pixels, on:
         // Место под карточку даёт следующий кадр.
         was != is_open() || is_open() != open
     });
-    let place = div().absolute().left_0().right_0().top(top).occlude();
-    let place = if open { place.bottom(bottom) } else { place.h(height()) };
+    let (top, end) = place(edges.top);
+    let place = div().absolute().left(edges.left).right(edges.right).top(top).occlude();
+    let place = if open { place.bottom(edges.bottom) } else { place.h(end - top) };
     place.child(surface.size_full()).into_any_element()
 }
 

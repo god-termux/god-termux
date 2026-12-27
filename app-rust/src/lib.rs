@@ -668,6 +668,8 @@ struct Root {
     font_gen: u64,
     custom_font: Option<Arc<Vec<u8>>>,
     keep_screen_on: bool,
+    status_bar: bool,
+    nav_bar: bool,
     keyboard_shown: bool,
     blink_on: bool,
     radial: Option<RadialState>,
@@ -732,6 +734,8 @@ impl Root {
             font_gen: 1,
             custom_font,
             keep_screen_on: ui.keep_screen_on,
+            status_bar: ui.status_bar,
+            nav_bar: ui.nav_bar,
             keyboard_shown: false,
             blink_on: true,
             radial: None,
@@ -762,6 +766,8 @@ impl Root {
             toolbar_nav: self.nav_visible,
             pane_titles: self.show_pane_titles,
             keep_screen_on: self.keep_screen_on,
+            status_bar: self.status_bar,
+            nav_bar: self.nav_bar,
             ..c.ui
         };
         drop(c);
@@ -778,10 +784,19 @@ impl Root {
         .detach();
     }
 
+    /// Панели Android: окно программы на весь экран прячет обе, иначе решают настройки.
+    fn sync_bars(&self) {
+        let full = self.window_full.is_some();
+        jni_bridge::set_bars(self.status_bar && !full, self.nav_bar && !full);
+    }
+
     /// Сеансы запущены: применяет сохранённое и один раз просит не ограничивать работу в фоне.
     fn started(&mut self) {
         if self.keep_screen_on {
             jni_bridge::set_keep_screen_on(true);
+        }
+        if !(self.status_bar && self.nav_bar) {
+            self.sync_bars();
         }
         let mut c = lock(&self.core);
         if paths::paths().standalone() && !std::mem::replace(&mut c.ui.asked_background, true) {
@@ -1530,6 +1545,14 @@ impl Root {
                 self.keep_screen_on = !self.keep_screen_on;
                 jni_bridge::set_keep_screen_on(self.keep_screen_on);
             }
+            UiCommand::ToggleStatusBar => {
+                self.status_bar = !self.status_bar;
+                self.sync_bars();
+            }
+            UiCommand::ToggleNavBar => {
+                self.nav_bar = !self.nav_bar;
+                self.sync_bars();
+            }
             UiCommand::ToggleWakeLock => {
                 let mut c = lock(&self.core);
                 c.wake_lock = jni_bridge::toggle_wake_lock();
@@ -1942,6 +1965,8 @@ impl Render for Root {
                 dark: self.dark,
                 wake_lock: c.wake_lock,
                 keep_screen: self.keep_screen_on,
+                status_bar: self.status_bar,
+                nav_bar: self.nav_bar,
                 toolbar_nav: self.nav_visible,
                 show_pane_titles: self.show_pane_titles,
                 profiler: self.hud,
@@ -1969,7 +1994,14 @@ impl Render for Root {
             news_view::free(window, cx);
         }
         let widgets = widgets::enabled() && !page_open && !full;
-        if !widgets {
+        if widgets {
+            let scale = window.scale_factor().max(0.01);
+            let hole = jni_bridge::camera_px().filter(|_| !self.status_bar);
+            widgets::set_camera(hole.and_then(|h| {
+                let [start, end, height] = h.map(|v| v as f32 / scale);
+                widgets::Camera::new(start, end, height, vp.width.as_f32())
+            }));
+        } else {
             widget_view::hide(window, cx);
         }
         // All pages cover the viewport with an opaque background and occlude input.
@@ -2131,14 +2163,14 @@ impl Render for Root {
 
                 let hidden_window = lock(&self.core).hidden_window();
                 let margin = if full { 0.0 } else { 3.0 };
-                let strip = if widgets { widget_view::height() } else { px(0.) };
+                let content_top = if widgets { widget_view::place(ins.safe_area.top).1 } else { ins.safe_area.top };
                 root.bg(rgb(bg))
                     .child(
                         div()
                             .size_full()
                             .flex()
                             .flex_col()
-                            .pt(ins.safe_area.top + strip)
+                            .pt(content_top)
                             .pb(eff.bottom)
                             .pl(eff.left.max(px(margin)))
                             .pr(eff.right.max(px(margin)))
@@ -2155,7 +2187,7 @@ impl Render for Root {
                     .when(!props.drawer_open && !props.has_selection && hidden_window, |d| {
                         d.child(render_window_handle(&theme, ins.safe_area.top, eff.bottom, on_cmd.clone()))
                     })
-                    .when(widgets, |d| d.child(widget_view::render(&self.core, self.dark, ins.safe_area.top, eff.bottom, on_page.clone())))
+                    .when(widgets, |d| d.child(widget_view::render(&self.core, self.dark, gpui::Edges { top: ins.safe_area.top, ..eff }, on_page.clone())))
                     .child(render_drawer(
                         &props,
                         &theme,

@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="default.css">
+  <include src="*/style.css"/>
+  <link rel="stylesheet" href="camera.css">
+  <link rel="stylesheet" href="panel.css">
+</head>
+<body data-model="app" data-class-dark="dark" data-on-back="shut()">
+  <div class="bar">
+    <div class="left" id="left"><include src="*/chip.html"/></div>
+    <div class="camera"></div>
+    <div class="right">
+      <div class="scroll"><include src="storage/chip.html"/><include src="net/chip.html"/></div>
+      <include src="clock/chip.html"/>
+    </div>
+  </div>
+  <div class="shade" data-if="opened" data-on-click="shut()"></div>
+  <include src="*/card.html"/>
+</body>
+</html>

@@ -10,6 +10,10 @@ pub(crate) struct Ui {
     pub toolbar_nav: bool,
     pub pane_titles: bool,
     pub keep_screen_on: bool,
+    /// Строка состояния Android над терминалом.
+    pub status_bar: bool,
+    /// Кнопки навигации Android под терминалом.
+    pub nav_bar: bool,
     pub windows: crate::wayland::Settings,
     /// Драйвер PanVK вместо системного, см. `gpu_driver`. Пусто, пока не решено, подходит ли он.
     pub gpu_driver: Option<bool>,
@@ -30,6 +34,8 @@ impl Default for Ui {
             toolbar_nav: true,
             pane_titles: true,
             keep_screen_on: false,
+            status_bar: true,
+            nav_bar: true,
             windows: Default::default(),
             gpu_driver: None,
             language: Default::default(),

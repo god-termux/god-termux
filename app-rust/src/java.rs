@@ -97,8 +97,11 @@ android! {
             fn get_decor_view() -> View,
             fn add_flags(flags: jint),
             fn clear_flags(flags: jint),
+            fn get_attributes() -> WindowParams,
+            fn set_attributes(params: WindowParams),
         },
     }
+    WindowParams => "android.view.WindowManager$LayoutParams" { fields { cutout_mode { sig = jint, name = "layoutInDisplayCutoutMode" } } }
     LayoutParams => "android.view.ViewGroup$LayoutParams" { constructors { fn new(width: jint, height: jint) } }
     IBinder => "android.os.IBinder" {}
     InsetsListener => "android.view.View$OnApplyWindowInsetsListener" {}
@@ -166,15 +169,23 @@ android! {
             fn show(types: jint),
         },
     }
-    WindowInsets30 => "android.view.WindowInsets" { methods { fn get_insets(types: jint) -> Insets } }
+    WindowInsets30 => "android.view.WindowInsets" {
+        methods {
+            fn get_insets(types: jint) -> Insets,
+            fn get_display_cutout() -> Cutout,
+        },
+    }
+    Cutout => "android.view.DisplayCutout" { methods { fn get_bounding_rect_top() -> Rect } }
     InsetsType => "android.view.WindowInsets$Type" {
         methods {
             static fn system_bars() -> jint,
+            static fn status_bars() -> jint,
+            static fn navigation_bars() -> jint,
             static fn display_cutout() -> jint,
             static fn ime() -> jint,
         },
     }
-    Insets => "android.graphics.Insets" { fields { top: jint, bottom: jint } }
+    Insets => "android.graphics.Insets" { fields { left: jint, top: jint, right: jint, bottom: jint } }
 
     // Клавиатура.
     EditorInfo => "android.view.inputmethod.EditorInfo" { constructors { fn new() } }
@@ -313,7 +324,10 @@ android! {
             fn to_bundle() -> Bundle,
         },
     }
-    Rect => "android.graphics.Rect" { constructors { fn new(left: jint, top: jint, right: jint, bottom: jint) } }
+    Rect => "android.graphics.Rect" {
+        constructors { fn new(left: jint, top: jint, right: jint, bottom: jint) },
+        fields { left: jint, right: jint, bottom: jint },
+    }
     NsdManager => "android.net.nsd.NsdManager" {
         methods {
             fn discover_services(kind: JString, protocol: jint, listener: DiscoveryListener),

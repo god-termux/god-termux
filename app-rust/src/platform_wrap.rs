@@ -662,6 +662,10 @@ impl PlatformWindow for TerminalWindow {
         if bottom_dp > ins.safe_area.bottom {
             ins.safe_area.bottom = bottom_dp;
         }
+        // Вырез сбоку: телефон повёрнут, а окно занимает и его.
+        let [left, right] = jni_bridge::side_insets_px().map(|v| px(v as f32 / scale));
+        ins.safe_area.left = ins.safe_area.left.max(left);
+        ins.safe_area.right = ins.safe_area.right.max(right);
         if ime_dp > ins.ime.bottom {
             ins.ime.bottom = ime_dp;
         }

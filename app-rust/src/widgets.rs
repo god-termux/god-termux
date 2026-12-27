@@ -44,6 +44,58 @@ const MAX_PAGE: u64 = 256 * 1024;
 
 pub type Values = BTreeMap<String, Value>;
 
+/// Вырез камеры в пустой строке состояния, в точках интерфейса.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Camera {
+    pub start: f32,
+    pub end: f32,
+    /// Высота освободившейся строки.
+    pub height: f32,
+    /// Ширина экрана.
+    pub width: f32,
+}
+impl Camera {
+    /// `None` для широкой чёлки: рядом с ней значкам не хватит места.
+    pub fn new(start: f32, end: f32, height: f32, width: f32) -> Option<Camera> {
+        const GAP: f32 = 4.0;
+        let c = Camera { start: (start - GAP).max(0.0).floor(), end: (end + GAP).min(width).ceil(), height: height.ceil(), width };
+        (end > start && height > 0.0 && c.end - c.start < width * 0.3).then_some(c)
+    }
+    /// Камера не у края: значки стоят по обе стороны.
+    fn splits(&self) -> bool {
+        self.start > self.width * 0.25 && self.end < self.width * 0.75
+    }
+    pub fn css(&self) -> String {
+        let place = if self.splits() {
+            // 4 точки — отступ полоски слева.
+            format!(".left {{ flex: none; width: {}px; }} .camera {{ width: {}px; }} .chip {{ margin: 0 1px; padding: 0 4px; }} .pill {{ gap: 4px; padding: 0 7px; }}", self.start - 4.0, self.end - self.start)
+        } else if self.start <= self.width * 0.25 {
+            format!(".bar {{ padding-left: {}px; }}", self.end)
+        } else {
+            format!(".bar {{ padding-right: {}px; }}", self.width - self.start)
+        };
+        format!("body, body.dark {{ --height: {}px; }} {place}", self.height)
+    }
+}
+#[cfg(not(test))]
+fn camera_now() -> &'static Mutex<Option<Camera>> {
+    static CAMERA: Mutex<Option<Camera>> = Mutex::new(None);
+    &CAMERA
+}
+/// Проверки идут рядом, у каждой свой экран.
+#[cfg(test)]
+fn camera_now() -> &'static Mutex<Option<Camera>> {
+    thread_local!(static CAMERA: &'static Mutex<Option<Camera>> = Box::leak(Box::default()));
+    CAMERA.with(|c| *c)
+}
+
+/// Сообщает, что строка состояния спрятана и полоска может занять её место.
+pub fn set_camera(camera: Option<Camera>) {
+    if std::mem::replace(&mut *lock(camera_now()), camera) != camera {
+        wake();
+    }
+}
+
 /// Снимок для рисования.
 #[derive(Default)]
 pub struct Data {
@@ -51,6 +103,8 @@ pub struct Data {
     pub html: String,
     /// Высота полоски в точках интерфейса.
     pub height: f32,
+    /// Полоска стоит на месте строки состояния.
+    pub camera: Option<Camera>,
     /// Меняется, когда документ надо прочесть заново.
     pub epoch: u64,
     /// Меняется вместе со значениями.
@@ -73,6 +127,7 @@ pub struct Known {
 pub static DATA: Mutex<Data> = Mutex::new(Data {
     html: String::new(),
     height: 28.0,
+    camera: None,
     epoch: 0,
     version: 0,
     items: Vec::new(),
@@ -401,10 +456,12 @@ impl Worker {
             }
         }
         let shown: Vec<&str> = items.iter().map(|(n, _)| n.as_str()).collect();
-        let html = self.panel.page(&shown, &self.own);
+        let camera = lock(camera_now()).filter(|_| self.panel.avoids_camera());
+        let html = self.panel.page(&shown, &self.own, camera.as_ref());
         d.known = known;
-        d.height = self.panel.height;
-        let (fresh, ask) = (std::mem::take(&mut self.fresh) | (d.html != html), self.ask.take());
+        d.height = camera.map_or(self.panel.height, |c| c.height.max(self.panel.height));
+        let moved = std::mem::replace(&mut d.camera, camera) != camera;
+        let (fresh, ask) = (std::mem::take(&mut self.fresh) | moved | (d.html != html), self.ask.take());
         if !fresh && d.items == items && ask.is_none() {
             return false;
         }

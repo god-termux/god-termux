@@ -58,3 +58,7 @@ button { flex-grow: 1; padding: 11px 14px; border: none; border-radius: 12px; ba
 button:active { opacity: 0.6; }
 .error { margin: 0; color: #e5484d; font-size: 12px; }
 .left > .error { flex-shrink: 0; margin: 0; padding: 0 6px; white-space: nowrap; line-height: 22px; }
+/* Полоска на месте строки состояния: значки по обе стороны от камеры. Размеры даёт camera.css. */
+.camera { flex-shrink: 0; }
+.right { display: flex; flex-grow: 1; flex-basis: 0; min-width: 0; justify-content: flex-end; }
+.scroll { display: flex; min-width: 0; overflow-x: auto; }

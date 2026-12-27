@@ -47,8 +47,12 @@ widget set server --text работает --errors 2 --rows "Порт=8080"
 
 Высоту полоски задаёт `--height` в `panel.css`, например `body { --height: 32px; }`, от 16 до 200 пикселей. Цвета для обеих тем
 меняйте правилом `body, body.dark { --bar: #1b2a41; }`, только для тёмной — `body.dark { … }`. Образцы для копирования
-лежат в `$PREFIX/var/run/god-widgets/.default`: `default.css`, `chip.html`, `pill.html`, `card.html`. Если в `panel.html` ошибка,
+лежат в `$PREFIX/var/run/god-widgets/.default`: `default.css`, `camera.html`, `chip.html`, `pill.html`, `card.html`. Если в `panel.html` ошибка,
 работает обычная полоска, а текст ошибки виден в ней.
+
+Когда строка состояния Android выключена в настройках, полоска встаёт на её место и обходит камеру. Чтобы так умела и своя полоска, подключите
+`camera.css` после стилей и поставьте `<div class="camera"></div>` туда, где нужен просвет. Готовый образец: `.default/camera.html`. Без этого
+своя полоска остаётся ниже камеры.
 
 ## Данные
 

@@ -28,6 +28,9 @@ const WRITE_STORAGE: &str = "android.permission.WRITE_EXTERNAL_STORAGE";
 const STORAGE_REQUEST: i32 = 7;
 
 static INSET_TOP_PX: AtomicI32 = AtomicI32::new(0);
+static INSET_SIDES_PX: Mutex<[i32; 2]> = Mutex::new([0; 2]);
+/// Вырез камеры у верхнего края: левый и правый край и высота выреза.
+static CAMERA_PX: Mutex<Option<[i32; 3]>> = Mutex::new(None);
 static INSET_BOTTOM_PX: AtomicI32 = AtomicI32::new(0);
 static INSET_IME_BOTTOM_PX: AtomicI32 = AtomicI32::new(0);
 
@@ -73,6 +76,18 @@ pub fn insets_px() -> (i32, i32, i32) {
         INSET_BOTTOM_PX.load(Ordering::Relaxed),
         INSET_IME_BOTTOM_PX.load(Ordering::Relaxed),
     )
+}
+
+/// Отступы слева и справа.
+pub fn side_insets_px() -> [i32; 2] {
+    *lock(&INSET_SIDES_PX)
+}
+pub fn camera_px() -> Option<[i32; 3]> {
+    *lock(&CAMERA_PX)
+}
+#[cfg(test)]
+pub fn set_camera_px(camera: Option<[i32; 3]>) {
+    *lock(&CAMERA_PX) = camera;
 }
 
 type Window = Arc<Global<Activity<'static>>>;
@@ -267,16 +282,28 @@ fn insets(env: &mut Env, insets: &JObject) -> Result<()> {
     if insets.is_null() {
         return Ok(());
     }
+    let (mut sides, mut camera) = ([0; 2], None);
     let (top, bottom, ime) = if java::android_11(env)? {
         let insets = env.as_cast::<WindowInsets30>(insets)?;
+        let cutout = insets.get_display_cutout(env)?;
+        if !cutout.is_null() {
+            let hole = cutout.get_bounding_rect_top(env)?;
+            let edges = [hole.left(env)?, hole.right(env)?];
+            let kind = InsetsType::display_cutout(env)?;
+            let height = insets.get_insets(env, kind)?.top(env)?;
+            camera = (edges[1] > edges[0] && height > 0).then_some([edges[0], edges[1], height]);
+        }
         // Вырез камеры нужен отдельно: в полном экране строки состояния нет.
         let (bars, ime) = (InsetsType::system_bars(env)? | InsetsType::display_cutout(env)?, InsetsType::ime(env)?);
         let (bars, ime): (Insets, Insets) = (insets.get_insets(env, bars)?, insets.get_insets(env, ime)?);
+        sides = [bars.left(env)?.max(0), bars.right(env)?.max(0)];
         (bars.top(env)?, bars.bottom(env)?, ime.bottom(env)?)
     } else {
         let insets = env.as_cast::<WindowInsets>(insets)?;
-        let stable = insets.get_stable_inset_bottom(env)?;
-        (insets.get_system_window_inset_top(env)?, stable, insets.get_system_window_inset_bottom(env)? - stable)
+        // Спрятанные кнопки навигации места не занимают, хотя `stable` их помнит.
+        let all = insets.get_system_window_inset_bottom(env)?;
+        let bars = insets.get_stable_inset_bottom(env)?.min(all);
+        (insets.get_system_window_inset_top(env)?, bars, all - bars)
     };
     let new = (top.max(0), bottom.max(0), ime.max(0));
     let old = (
@@ -284,7 +311,9 @@ fn insets(env: &mut Env, insets: &JObject) -> Result<()> {
         INSET_BOTTOM_PX.swap(new.1, Ordering::Relaxed),
         INSET_IME_BOTTOM_PX.swap(new.2, Ordering::Relaxed),
     );
-    if old != new {
+    let turned = std::mem::replace(&mut *lock(&INSET_SIDES_PX), sides) != sides;
+    let moved = std::mem::replace(&mut *lock(&CAMERA_PX), camera) != camera;
+    if old != new || turned || moved {
         if let Some(slot) = CALLBACKS.get() {
             if let Some(callbacks) = lock(slot).as_ref() {
                 callbacks.0();
@@ -351,27 +380,34 @@ pub fn leave() {
     on_window(|env, act| act.move_task_to_back(env, true).map(drop));
 }
 
-/// Прячет строку состояния и кнопки навигации. Свайп от края показывает их ненадолго.
-pub fn set_fullscreen(on: bool) {
-    // IMMERSIVE_STICKY, FULLSCREEN, HIDE_NAVIGATION
-    const OLD_FLAGS: i32 = 0x1000 | 4 | 2;
+/// Показывает или прячет строку состояния и кнопки навигации. Спрятанные ненадолго открывает свайп от края.
+pub fn set_bars(status: bool, nav: bool) {
+    const STICKY: i32 = 0x1000; // IMMERSIVE_STICKY
+    const HIDE_STATUS: i32 = 4; // FULLSCREEN
+    const HIDE_NAV: i32 = 2; // HIDE_NAVIGATION
     on_window(move |env, act| {
-        let decor = act.get_window(env)?.get_decor_view(env)?;
+        let window = act.get_window(env)?;
+        let decor = window.get_decor_view(env)?;
         if java::android_11(env)? {
+            // Без строки состояния окно занимает и вырез камеры, иначе Android оставит там чёрную полосу.
+            let params = window.get_attributes(env)?;
+            let mode = if status { 0 } else { 1 }; // DEFAULT, SHORT_EDGES
+            if params.cutout_mode(env)? != mode {
+                params.set_cutout_mode(env, mode)?;
+                window.set_attributes(env, &params)?;
+            }
             let bars = env.as_cast::<View30>(&decor)?.get_window_insets_controller(env)?;
             if bars.is_null() {
                 return Ok(());
             }
-            let types = InsetsType::system_bars(env)?;
-            if on {
-                bars.set_system_bars_behavior(env, 2)?; // SHOW_TRANSIENT_BARS_BY_SWIPE
-                bars.hide(env, types)?;
-            } else {
-                bars.show(env, types)?;
+            bars.set_system_bars_behavior(env, 2)?; // SHOW_TRANSIENT_BARS_BY_SWIPE
+            for (on, kind) in [(status, InsetsType::status_bars(env)?), (nav, InsetsType::navigation_bars(env)?)] {
+                if on { bars.show(env, kind)? } else { bars.hide(env, kind)? }
             }
         } else {
-            let now = decor.get_system_ui_visibility(env)?;
-            decor.set_system_ui_visibility(env, if on { now | OLD_FLAGS } else { now & !OLD_FLAGS })?;
+            let now = decor.get_system_ui_visibility(env)? & !(STICKY | HIDE_STATUS | HIDE_NAV);
+            let hide = if status { 0 } else { STICKY | HIDE_STATUS } | if nav { 0 } else { STICKY | HIDE_NAV };
+            decor.set_system_ui_visibility(env, now | hide)?;
         }
         decor.request_apply_insets(env)
     });

@@ -77,6 +77,8 @@ pub struct SettingsInfo {
     pub dark: bool,
     pub wake_lock: bool,
     pub keep_screen: bool,
+    pub status_bar: bool,
+    pub nav_bar: bool,
     pub toolbar_nav: bool,
     pub show_pane_titles: bool,
     pub profiler: bool,
@@ -1137,6 +1139,12 @@ const ENTRIES: &[Entry] = &[
         ("Android может закрывать сеансы. Нажмите, чтобы разрешить", "Android may close sessions. Tap to allow"), "батарея разрешение battery permission"),
     entry("st-lang", LOOK, ("Язык", "Language"), ("Язык интерфейса", "Interface language"), "русский английский локализация перевод russian english locale translation"),
     entry("st-dark", LOOK, ("Тёмная тема", "Dark theme"), ("Оформление шторки, меню и страниц", "Style of the drawer, menus and pages"), "светлая ночная цвет light night color colour"),
+    entry("st-status-bar", LOOK, ("Строка состояния Android", "Android status bar"),
+        ("Время, связь и заряд сверху. Без неё виджеты встают на её место, свайп от края показывает её ненадолго", "Time, signal and battery at the top. Without it the widgets take its place, swipe from the edge to see it for a moment"),
+        "панель верхняя полный экран спрятать скрыть часы батарея hide top panel full screen clock battery"),
+    entry("st-nav-bar", LOOK, ("Кнопки навигации Android", "Android navigation bar"),
+        ("«Назад», «Домой» и «Недавние» снизу. Без них есть свайп от нижнего края", "Back, Home and Recents at the bottom. Without them swipe up from the bottom edge"),
+        "панель нижняя полный экран спрятать скрыть hide bottom panel full screen gestures"),
     entry("st-nav", LOOK, ("Панель навигации тулбара", "Toolbar navigation"), ("Стрелки переключения страниц тулбара", "Arrows that switch toolbar pages"), "кнопки клавиши buttons keys"),
     entry("st-pane-titles", LOOK, ("Заголовки сплит-панелей", "Split pane titles"),
         ("Названия сеансов в мини-шапке панелей", "Session names in the small pane headers"), "разделение экрана окна window"),
@@ -1263,6 +1271,8 @@ fn settings(p: &Pal, d: &PageData, mut col: gpui::Div, on: PageSink) -> gpui::Di
                 row.into_any_element()
             }
             "st-dark" => toggle(st.dark, UiCommand::ToggleDarkTheme),
+            "st-status-bar" => toggle(st.status_bar, UiCommand::ToggleStatusBar),
+            "st-nav-bar" => toggle(st.nav_bar, UiCommand::ToggleNavBar),
             "st-nav" => toggle(st.toolbar_nav, UiCommand::ToggleToolbarNav),
             "st-pane-titles" => toggle(st.show_pane_titles, UiCommand::TogglePaneTitles),
             "st-font" => {
