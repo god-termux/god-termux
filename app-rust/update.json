@@ -1,13 +1,13 @@
 {
-  "build": 56,
+  "build": 58,
   "date": "2026-12-27",
-  "ru": "• Страница обновления и окно при запуске переделаны: что нового, кто это сделал, коммиты и прошлые сборки\n• Описания можно перевести на 12 языков прямо на странице\n• Своя иконка вместо стандартного робота\n• Программы Arch находят сайты и там, где раньше не работал DNS\n• Статические программы видят файлы Arch и запускают другие программы (нужно ядро 5.9 или новее)\n• Общая память, список сетей и пользователей работают на старых Android, Python multiprocessing тоже",
-  "en": "• The update page and the launch dialog are redesigned: what’s new, who made it, commits and earlier builds\n• The notes can be translated into 12 languages right on the page\n• The app has its own icon instead of the stock robot\n• Arch programs find sites on phones where DNS did not work before\n• Static programs see Arch files and start other programs (kernel 5.9 or newer is needed)\n• Shared memory, the lists of networks and users work on older Android, and so does Python multiprocessing",
+  "ru": "• Мышь: колесо, правая и средняя кнопки, наведение — в терминале и в окнах программ\n• Мышью можно выделять текст: двойной щелчок берёт слово, тройной строку, правая кнопка копирует или вставляет\n• Программы вроде htop и mc получают щелчки и колесо мыши, с Shift работает обычное выделение\n• Новый вид виджетов: подпись и проценты в одной капсуле, спокойные цвета, карточки без рамок\n• Полоска сверху: память телефона, а по касанию — сколько занимает Arch, домашняя папка и кэш\n• Полоска целиком собирается из panel.html, его можно заменить своим: команда widget panel\n• Физическая клавиатура: Esc, стрелки вверх и вниз, F1–F12, сочетания с Ctrl и Alt не доходили до терминала\n• В окнах программ клавиши удерживаются по-настоящему, работают одиночные Ctrl, Alt и Win",
+  "en": "• Mouse: wheel, right and middle buttons and hover work in the terminal and in program windows\n• Select text with the mouse: double click takes a word, triple click a line, right button copies or pastes\n• Programs such as htop and mc receive mouse clicks and the wheel, hold Shift for normal selection\n• New look of the widgets: caption and percent in one capsule, calmer colours, cards without borders\n• Strip at the top: phone storage, tap it to see how much Arch, the home folder and the cache take\n• The whole strip is built from panel.html, which you can replace with your own: run widget panel\n• Physical keyboard: Esc, up and down arrows, F1–F12 and Ctrl or Alt combinations did not reach the terminal\n• Keys are really held down in program windows, and Ctrl, Alt and Win work on their own",
   "apk": {
     "aarch64": {
-      "url": "https://github.com/god-termux/god-termux/releases/download/arch-linux-arm-56/God-Terminal-56-aarch64.apk",
-      "size": 60851429,
-      "sha256": "4ee4437500313c998f93c3e8b0981defcb5cc426733a08514bdb915355f841f4"
+      "url": "https://github.com/god-termux/god-termux/releases/download/arch-linux-arm-58/God-Termux-58-aarch64.apk",
+      "size": 60871909,
+      "sha256": "0e22df5f7782a00838444c34153e6f814d42155f490c5ae4aa0f9d4cc6d7c2cb"
     }
   }
 }

@@ -1,6 +1,41 @@
 {
  "builds": [
   {
+   "build": 58,
+   "date": "2026-12-27",
+   "ru": "+ Мышь: колесо, правая и средняя кнопки, наведение — в терминале и в окнах программ\n+ Мышью можно выделять текст: двойной щелчок берёт слово, тройной строку, правая кнопка копирует или вставляет\n+ Программы вроде htop и mc получают щелчки и колесо мыши, с Shift работает обычное выделение\n+ Новый вид виджетов: подпись и проценты в одной капсуле, спокойные цвета, карточки без рамок\n+ Полоска сверху: память телефона, а по касанию — сколько занимает Arch, домашняя папка и кэш\n+ Полоска целиком собирается из panel.html, его можно заменить своим: команда widget panel\n! Физическая клавиатура: Esc, стрелки вверх и вниз, F1–F12, сочетания с Ctrl и Alt не доходили до терминала\n! В окнах программ клавиши удерживаются по-настоящему, работают одиночные Ctrl, Alt и Win",
+   "en": "+ Mouse: wheel, right and middle buttons and hover work in the terminal and in program windows\n+ Select text with the mouse: double click takes a word, triple click a line, right button copies or pastes\n+ Programs such as htop and mc receive mouse clicks and the wheel, hold Shift for normal selection\n+ New look of the widgets: caption and percent in one capsule, calmer colours, cards without borders\n+ Strip at the top: phone storage, tap it to see how much Arch, the home folder and the cache take\n+ The whole strip is built from panel.html, which you can replace with your own: run widget panel\n! Physical keyboard: Esc, up and down arrows, F1–F12 and Ctrl or Alt combinations did not reach the terminal\n! Keys are really held down in program windows, and Ctrl, Alt and Win work on their own",
+   "commits": [
+    {
+     "id": "7c049812",
+     "date": "2026-12-27",
+     "title": "Сборка 58, релизы называются God-Termux",
+     "by": [
+      "CrafterMinecrafter",
+      "Claude Opus 5.6"
+     ]
+    },
+    {
+     "id": "e1241074",
+     "date": "2026-12-27",
+     "title": "Виджеты: новый вид, память телефона и своя полоска из panel.html",
+     "by": [
+      "CrafterMinecrafter",
+      "Claude Opus 5.6"
+     ]
+    },
+    {
+     "id": "9c66c65b",
+     "date": "2026-12-27",
+     "title": "Мышь и физическая клавиатура в терминале и окнах программ",
+     "by": [
+      "CrafterMinecrafter",
+      "Claude Opus 5.6"
+     ]
+    }
+   ]
+  },
+  {
    "build": 56,
    "date": "2026-12-27",
    "ru": "+ Страница обновления и окно при запуске переделаны: что нового, кто это сделал, коммиты и прошлые сборки\n+ Описания можно перевести на 12 языков прямо на странице\n+ Своя иконка вместо стандартного робота\n! Программы Arch находят сайты и там, где раньше не работал DNS\n! Статические программы видят файлы Arch и запускают другие программы (нужно ядро 5.9 или новее)\n! Общая память, список сетей и пользователей работают на старых Android, Python multiprocessing тоже",
