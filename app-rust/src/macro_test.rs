@@ -341,6 +341,17 @@ fn update_page_shows_every_step() {
             let shown: Vec<_> = ["#check", "#load", "#stop", "#install"].into_iter().filter(|b| news_has(b)).collect();
             assert_eq!(shown, [button], "{name}");
         }
+        // С adb рядом есть установка без вопроса Android.
+        crate::update::pretend_dsu(true);
+        pretend(Step::Ready, true);
+        (0..2).for_each(|_| s.draw());
+        s.shot("u4-dsu");
+        assert!(news_has("#dsu") && news_has("#install"));
+        pretend(Step::Installing, true);
+        (0..2).for_each(|_| s.draw());
+        s.shot("u4-installing");
+        assert!(!["#check", "#load", "#stop", "#install", "#dsu"].into_iter().any(news_has));
+        crate::update::pretend_dsu(false);
         pretend(Step::Found, true);
         s.draw();
         assert!(news_has("img.face"), "аватарки вшиты");
@@ -496,6 +507,17 @@ fn settings_speak_two_languages_and_are_searched_in_both() {
         }
         s.draw();
         s.shot("s6-adb");
+        {
+            let mut c = lock(&s.core);
+            c.pages.no_adb = false;
+            c.pages.apks = ["God-Termux-59.apk · 59 МБ", "f-droid.apk · 12 МБ"].map(|n| ("/x.apk".to_string(), n.to_string())).into();
+        }
+        s.draw();
+        let e = gpui::ScrollEvent { position: point(px(180.), px(500.)), delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-9000.))), ..Default::default() };
+        s.w.dispatch_event(PlatformInput::Scroll(e), s.cx);
+        s.draw();
+        s.shot("s6-apks");
+        s.root(|r, _| r.page_scroll.set_offset(Default::default()));
         lock(&s.core).pages.kind = Some(pages::PageKind::Settings);
         i18n::set(i18n::Lang::En);
         s.draw();

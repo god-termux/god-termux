@@ -40,6 +40,7 @@ dsu $DSU_VERSION: команды от имени Android shell (uid 2000) чер
   dsu [ОПЦИИ] [--] КОМАНДА [АРГ…]  выполнить команду; аргументы экранируются (printf %q)
   dsu [ОПЦИИ]                      интерактивный shell от uid 2000 (нужен терминал; канал adb)
   dsu push ФАЙЛ…                   скопировать файлы в /data/local/tmp/dsu/bin (chmod 755)
+  dsu install ФАЙЛ.apk             поставить приложение без вопроса Android (канал adb)
   dsu status                       канал, endpoint, uid удалённой стороны
   dsu pair КОД [--pair-ep ХОСТ:ПОРТ]   сопряжение Беспроводной отладки
   dsu --settings                   открыть «Для разработчиков»
@@ -442,6 +443,26 @@ cmd_push() {
   done
 }
 
+# dsu install [--open КОМПОНЕНТ] ФАЙЛ.apk. The install is detached from the connection: when the app that runs dsu
+# updates itself, Android kills it together with dsu, and the install still has to finish (and reopen the app).
+cmd_install() {
+  local open=""
+  if [ "${1:-}" = --open ]; then
+    open=${2:-}; shift 2 || exit 2
+    [[ $open =~ ^[A-Za-z0-9_.]+/[A-Za-z0-9_.]+$ ]] || { echo "dsu: неверный компонент $open" >&2; exit 2; }
+  fi
+  [ $# -eq 1 ] || { echo "usage: dsu install [--open ПАКЕТ/АКТИВНОСТЬ] ФАЙЛ.apk" >&2; exit 2; }
+  [ -f "$1" ] && [ -r "$1" ] || { echo "dsu: не могу прочитать $1" >&2; exit 2; }
+  FORCE_CH=adb; choose_channel
+  local d=$RD/install.$$ out start=:
+  [ -n "$open" ] && start="[ \$c != 0 ] || am start -n $open"
+  remote "mkdir -p $RD" </dev/null || exit 125
+  out=$(adb -s "$EP" push "$1" "$d.apk" 2>&1) || { echo "dsu: не удалось передать файл: $out" >&2; remote "rm -f $d.apk" </dev/null; exit 1; }
+  remote "setsid sh -c 'pm install -r $d.apk >$d.log 2>&1; c=\$?; rm -f $d.apk; echo exit=\$c >>$d.log; $start; sleep 20; rm -f $d.log' </dev/null >/dev/null 2>&1 &
+    i=0; while [ \$i -lt 600 ] && ! grep -q '^exit=' $d.log 2>/dev/null; do sleep 0.5; i=\$((i + 1)); done
+    grep -vE '^exit=|^[[:space:]]+(at |[.][.][.] )' $d.log; c=\$(sed -n 's/^exit=//p' $d.log); exit \${c:-1}" </dev/null
+}
+
 # dsu --tab [ОПЦИИ]: open interactive dsu in a new Termux tab (RunCommandService; the session only starts once it is shown)
 cmd_tab() {
   local a joined=""
@@ -495,6 +516,7 @@ if [ -z "$RAW" ] && [ $# -gt 0 ]; then
     status) shift; cmd_status; exit $? ;;
     pair) shift; cmd_pair "$@"; exit $? ;;
     push) shift; cmd_push "$@"; exit $? ;;
+    install) shift; cmd_install "$@"; exit $? ;;
   esac
 fi
 

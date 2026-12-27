@@ -21,12 +21,15 @@
       </div>
       <div class="error" data-if="error">{{error}}</div>
       <div data-if="loading"><div class="track"><div class="done" style="width: {{percent}}%"></div></div><div class="small">{{progress}}</div></div>
+      <div class="small wait" data-if="installing">{{t.installing}}</div>
       <div class="acts" data-if="!sheet">
         <button id="load" data-if="can_load" data-on-click="load()">{{t.load}}</button>
         <button id="install" data-if="ready" data-on-click="install()">{{t.install}}</button>
+        <button id="dsu" class="ghost" data-if="can_dsu" data-on-click="dsu()">{{t.dsu}}</button>
         <button id="stop" class="ghost" data-if="loading" data-on-click="stop()">{{t.stop}}</button>
         <button id="check" class="ghost" data-if="can_check" data-on-click="check()">{{t.check}}</button>
       </div>
+      <div class="small hint" data-if="can_dsu && !sheet">{{t.dsu_hint}}</div>
     </div>
 
     <div class="card" data-if="has_notes">

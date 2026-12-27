@@ -105,6 +105,8 @@ pub struct PageData {
     pub changed: HashSet<String>,
     pub shim_off: bool,
     pub no_adb: bool,
+    /// Свежие APK из Загрузок: путь и подпись.
+    pub apks: Vec<(String, String)>,
     /// Папка, в которой стоит активный сеанс, если это не домашняя.
     pub folder: Option<String>,
 }
@@ -129,6 +131,7 @@ pub enum PageCmd {
     UpdateLoad,
     UpdateStop,
     UpdateInstall,
+    UpdateDsu,
     /// Проверять обновления при запуске.
     UpdateAuto(bool),
     OpenMod(PageKind),
@@ -143,6 +146,8 @@ pub enum PageCmd {
     AdbOpenTerminal,
     AdbDevSettings,
     AdbInstall,
+    /// Поставить APK через `dsu`.
+    ApkInstall(String),
     GlibcToggleShim,
     TermuxShell,
     /// Новый сеанс с командой, которую вызвала страница пользователя.
@@ -531,7 +536,10 @@ pub fn refresh(core: &Shared) {
         match kind {
             PageKind::Prefix => {}
             // Номер сборки узнаётся здесь, чтобы не спрашивать Android при рисовании.
-            PageKind::Update => _ = crate::update::installed(),
+            PageKind::Update => {
+                crate::update::installed();
+                crate::update::look_for_dsu();
+            }
             PageKind::Widgets => {
                 let pid = lock(&core).sessions.active().map(|s| s.pid);
                 let dir = pid.filter(|p| *p > 0).and_then(crate::state::cwd).and_then(|d| d.into_os_string().into_string().ok());
@@ -561,14 +569,50 @@ pub fn refresh(core: &Shared) {
                 c.pages.shim_off = off;
             }
             PageKind::Adb => {
-                let rows = adb_status();
+                let apks = apks(&[Path::new("/storage/emulated/0/Download"), &home_file("downloads")]);
+                lock(&core).pages.apks = apks;
+                let (rows, storage) = (adb_status(), crate::state::storage_ready());
                 let mut c = lock(&core);
                 c.pages.status = rows;
-                c.pages.no_adb = !termux_file("bin/adb").exists();
+                c.pages.no_adb = !has_adb();
+                c.pages.settings.storage = storage;
             }
         }
         lock(&core).repaint();
     });
+}
+
+pub fn has_adb() -> bool {
+    termux_file("bin/adb").exists()
+}
+
+/// Свежие APK из этих папок, новые первыми.
+fn apks(dirs: &[&Path]) -> Vec<(String, String)> {
+    let mut all = vec![];
+    for f in dirs.iter().filter_map(|d| fs::read_dir(d).ok()).flatten().flatten() {
+        let path = f.path();
+        if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("apk")) {
+            // `metadata` идёт по ссылке, сломанная сюда не попадёт.
+            if let Some((m, name)) = fs::metadata(&path).ok().filter(|m| m.is_file()).zip(path.to_str()) {
+                all.push((m.modified().ok(), m.len(), name.to_string()));
+            }
+        }
+    }
+    all.sort_by(|a, b| b.0.cmp(&a.0));
+    all.truncate(6);
+    all.into_iter().map(|(_, size, path)| {
+        let name = path.rsplit('/').next().unwrap_or_default();
+        let label = trf!("{name} · {} МБ", "{name} · {} MB", size.div_ceil(1 << 20));
+        (path.clone(), label)
+    }).collect()
+}
+
+/// Ждёт команду из `$PREFIX/bin`. Ошибка содержит весь её вывод.
+pub fn output(argv: &[&str]) -> Result<String, String> {
+    let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
+    let out = termux_command(&argv).stdin(Stdio::null()).output().map_err(|e| e.to_string())?;
+    let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    if out.status.success() { Ok(text) } else { Err(text) }
 }
 
 fn append_output(core: &Shared, text: &str) {
@@ -650,6 +694,21 @@ fn valid_arch_package(name: &str) -> bool {
 
 #[cfg(test)]
 #[test]
+fn fresh_apks_come_first() {
+    let dir = std::env::temp_dir().join(format!("god-apks-{}", std::process::id()));
+    fs::create_dir_all(dir.join("folder.apk")).unwrap();
+    for (name, age) in [("old.apk", 50), ("новый файл.APK", 5), ("notes.txt", 1)] {
+        let f = fs::File::create(dir.join(name)).unwrap();
+        f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(age)).unwrap();
+    }
+    let found = apks(&[&dir, Path::new("/no/such")]);
+    let _ = fs::remove_dir_all(&dir);
+    let names: Vec<_> = found.iter().map(|(p, _)| p.rsplit('/').next().unwrap()).collect();
+    assert_eq!(names, ["новый файл.APK", "old.apk"]);
+}
+
+#[cfg(test)]
+#[test]
 fn arch_package_is_one_literal_argument() {
     for name in ["jq", "gcc-libs", "python-zope.interface", "libc++", "foo_bar"] {
         assert!(valid_arch_package(name));
@@ -699,9 +758,10 @@ pub fn handle(core: &Shared, cmd: PageCmd) -> PageEffect {
             run_command(core, format!("widget docs {dir}"), ["widget", "docs", &dir, "--lang", lang].map(String::from).into());
         }
         PageCmd::UpdateCheck => crate::update::check(core, true),
-        PageCmd::UpdateLoad => crate::update::download(core),
+        PageCmd::UpdateLoad => crate::update::download(core, false),
         PageCmd::UpdateStop => crate::update::stop(),
         PageCmd::UpdateInstall => crate::update::install(),
+        PageCmd::UpdateDsu => crate::update::download(core, true),
         PageCmd::UpdateAuto(on) => lock(core).ui.updates = on,
         PageCmd::OpenMod(kind) => open(core, kind),
         PageCmd::SavePrefix | PageCmd::ResetPrefix => {
@@ -733,6 +793,10 @@ pub fn handle(core: &Shared, cmd: PageCmd) -> PageEffect {
             } else {
                 run_command(core, format!("adb connect {ep}"), vec!["adb".into(), "connect".into(), ep]);
             }
+        }
+        PageCmd::ApkInstall(path) => {
+            let name = path.rsplit('/').next().unwrap_or_default().to_string();
+            run_command(core, format!("dsu install {name}"), vec!["dsu".into(), "install".into(), path]);
         }
         PageCmd::AdbTest => run_command(core, "dsu -c id".to_string(), vec!["dsu".into(), "-c".into(), "id".into()]),
         PageCmd::AdbOpenTerminal => {
@@ -1357,6 +1421,7 @@ pub fn render_page(
                 Act::Load | Act::Update | Act::Skip => PageCmd::UpdateLoad,
                 Act::Stop => PageCmd::UpdateStop,
                 Act::Install => PageCmd::UpdateInstall,
+                Act::Dsu => PageCmd::UpdateDsu,
                 Act::Auto => PageCmd::UpdateAuto(!auto),
             };
             on(cmd, w, cx)
@@ -1537,6 +1602,20 @@ pub fn render_page(
                     .child(button("adb-term", tr("Открыть привилегированный терминал", "Open a privileged terminal"), true, &p, PageCmd::AdbOpenTerminal, on.clone()))
                     .when(!d.output.is_empty(), |c| c.child(mono(&p, &d.output))),
             );
+            if !d.no_adb {
+                let mut apks = card(&p)
+                    .child(label(tr("Поставить APK через dsu", "Install an APK through dsu"), 16.0, p.text, true))
+                    .child(label(tr("Ставит сразу, без вопроса Android: выбирайте только те файлы, которым доверяете. Здесь свежие APK из Загрузок и ~/downloads.", "Installs at once, without a question from Android: pick only files you trust. These are the latest APKs from Downloads and ~/downloads."), 13.0, p.sub, false).pt(px(4.0)));
+                for (i, (path, name)) in d.apks.iter().enumerate() {
+                    apks = apks.child(button(SharedString::from(format!("apk-{i}")), name, false, &p, PageCmd::ApkInstall(path.clone()), on.clone()));
+                }
+                if !d.settings.storage {
+                    apks = apks.child(button("apk-storage", tr("Открыть доступ к Загрузкам", "Allow access to Downloads"), false, &p, PageCmd::RequestStorage, on.clone()));
+                } else if d.apks.is_empty() {
+                    apks = apks.child(label(tr("Файлов APK там пока нет.", "There are no APK files there yet."), 13.0, p.sub, false).pt(px(8.0)));
+                }
+                col = col.child(apks);
+            }
         }
         PageKind::Arch => {
             let mut status = card(&p);

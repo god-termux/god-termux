@@ -1461,7 +1461,7 @@ impl Root {
             UiCommand::Update => {
                 self.modal = ModalState::None;
                 self.handle_page(PageCmd::OpenMod(pages::PageKind::Update), cx);
-                update::download(&self.core);
+                update::download(&self.core, false);
             }
             UiCommand::SkipUpdate(build) => {
                 self.modal = ModalState::None;

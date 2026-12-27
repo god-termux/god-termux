@@ -202,6 +202,8 @@ pub enum Step {
     Loading(u64),
     /// APK скачан и проверен.
     Ready,
+    /// Ставится через `dsu`, без вопроса Android.
+    Installing,
     Failed(String),
 }
 
@@ -283,7 +285,7 @@ fn set(core: &Shared, step: Step) {
 fn begin(step: Step) -> bool {
     let mut state = own();
     let state = state.get_or_insert_default();
-    if matches!(state.step, Step::Checking | Step::Loading(_)) {
+    if matches!(state.step, Step::Checking | Step::Loading(_) | Step::Installing) {
         return false;
     }
     state.step = step;
@@ -366,8 +368,8 @@ pub fn stop() {
     STOP.store(true, Ordering::Relaxed);
 }
 
-/// Скачивает APK и открывает установку.
-pub fn download(core: &Shared) {
+/// Скачивает APK и открывает установку: `dsu` — сразу, без вопроса Android.
+pub fn download(core: &Shared, dsu: bool) {
     let Some(news) = state().news else { return };
     if !begin(Step::Loading(0)) {
         return;
@@ -388,12 +390,63 @@ pub fn download(core: &Shared) {
         match done {
             Ok(()) => {
                 set(&core, Step::Ready);
-                install();
+                if dsu { install_dsu(&core) } else { install() }
             }
             Err(_) if STOP.load(Ordering::Relaxed) => set(&core, Step::Found),
             Err(e) => set(&core, Step::Failed(e)),
         }
     });
+}
+
+/// Без adb кнопка `dsu` не работает, поэтому её и не видно. Узнаётся при открытии страницы.
+static DSU: AtomicBool = AtomicBool::new(false);
+pub fn look_for_dsu() {
+    DSU.store(crate::pages::has_adb(), Ordering::Relaxed);
+}
+pub fn has_dsu() -> bool {
+    DSU.load(Ordering::Relaxed)
+}
+#[cfg(test)]
+pub fn pretend_dsu(on: bool) {
+    DSU.store(on, Ordering::Relaxed);
+}
+
+/// Ставит скачанное через `dsu`. Android закроет приложение, `dsu` откроет его снова.
+fn install_dsu(core: &Shared) {
+    let Some(news) = state().news else { return };
+    if !begin(Step::Installing) {
+        return;
+    }
+    lock(core).repaint();
+    let open = format!("{}/{}", paths().package, crate::jni_bridge::CLASS);
+    let apk = file(news.build).to_string_lossy().into_owned();
+    let result = crate::pages::output(&["dsu", "install", "--open", &open, &apk]);
+    // Сюда доходит только неудача: после установки этого процесса уже нет.
+    set(core, match result {
+        Ok(_) => Step::Latest,
+        Err(why) => Step::Failed(dsu_error(&why)),
+    });
+}
+
+/// Ответ `pm` и `dsu` словами.
+fn dsu_error(raw: &str) -> String {
+    let has = |s: &str| raw.contains(s);
+    if has("USER_RESTRICTED") {
+        tr("Телефон запретил установку. Включите «Установка через USB» в «Для разработчиков»", "The phone refused. Turn on “Install via USB” in Developer options").into()
+    } else if has("UPDATE_INCOMPATIBLE") {
+        tr("Стоит сборка с другой подписью, поверх неё эта не встанет", "The installed build has another signature, this one cannot replace it").into()
+    } else if has("INSUFFICIENT_STORAGE") {
+        tr("На телефоне не хватает места", "Not enough space on the phone").into()
+    } else if let Some(at) = raw.find("INSTALL_") {
+        let code: String = raw[at..].chars().take_while(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || *c == '_').collect();
+        trf!("Android отказал: {code}", "Android refused: {code}")
+    } else if has("Failed to parse") {
+        tr("Файл повреждён или это не APK", "The file is damaged or is not an APK").into()
+    } else if !raw.trim_start().starts_with("dsu:") && !raw.trim().is_empty() {
+        raw.trim().chars().take(200).collect()
+    } else {
+        tr("dsu не подключился. Включите беспроводную отладку, она настраивается в «Привилегированном шелле»", "dsu could not connect. Turn on wireless debugging, see “Privileged shell” in the settings").into()
+    }
 }
 
 /// Открывает установщик Android, решает пользователь.
@@ -558,6 +611,16 @@ mod tests {
         assert_eq!(all.iter().map(|r| r.build).collect::<Vec<_>>(), [3, 2, 1]);
         assert_eq!((all[0].notes(false), all[1].notes(false)), (vec![(Kind::New, "в")], vec![(Kind::Fix, "г")]));
         assert!(read_log(b"<html>").builds.is_empty());
+    }
+
+    #[test]
+    fn dsu_failures_are_explained() {
+        crate::i18n::set(crate::i18n::Lang::Ru);
+        assert!(dsu_error("Failure [INSTALL_FAILED_USER_RESTRICTED: Install canceled by user]").contains("через USB"));
+        assert_eq!(dsu_error("Failure [INSTALL_PARSE_FAILED_NOT_APK: Failed to parse]"), "Android отказал: INSTALL_PARSE_FAILED_NOT_APK");
+        assert!(dsu_error("Exception occurred\nError: Failed to parse APK file: /x").contains("не APK"));
+        assert_eq!(dsu_error("Error: no space\n"), "Error: no space");
+        assert!(dsu_error("dsu: Нет подключённого ADB.").contains("беспроводную отладку"));
     }
 
     #[test]

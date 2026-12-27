@@ -27,6 +27,8 @@ pub enum Act {
     Load,
     Stop,
     Install,
+    /// Скачать, если надо, и поставить без вопроса Android.
+    Dsu,
     Auto,
     Skip,
     Update,
@@ -36,6 +38,7 @@ pub type Sink = Rc<dyn Fn(Act, &mut Window, &mut App)>;
 /// Из чего собрана страница. Пока это не меняется, модель не трогаем.
 #[derive(Clone, PartialEq)]
 struct Seen {
+    dsu: bool,
     step: Step,
     news: Option<News>,
     history: Arc<Log>,
@@ -192,10 +195,12 @@ fn model(seen: &Seen) -> Map {
     let bytes = if let Step::Loading(bytes) = seen.step { bytes } else { 0 };
     let loading = matches!(seen.step, Step::Loading(_));
     let ready = has_news && seen.step == Step::Ready;
-    let busy = loading || seen.step == Step::Checking;
+    let installing = seen.step == Step::Installing;
+    let busy = loading || installing || seen.step == Step::Checking;
     let kicker = match (&seen.step, has_news) {
         (Step::Checking, _) => tr("Проверяю GitHub…", "Checking GitHub…"),
         (Step::Ready, true) => tr("Скачано и проверено", "Downloaded and verified"),
+        (Step::Installing, _) => tr("Устанавливаю…", "Installing…"),
         (Step::Loading(_), true) => tr("Скачиваю", "Downloading"),
         (_, true) => tr("Вышло обновление", "An update is out"),
         (Step::Latest, _) => tr("Новее ничего нет", "Nothing newer"),
@@ -220,6 +225,9 @@ fn model(seen: &Seen) -> Map {
         ("back", tr("‹ Назад", "‹ Back").into()),
         ("load", trf!("Скачать, {} МБ", "Download, {} MB", mib(size)).into()),
         ("install", tr("Установить", "Install").into()),
+        ("dsu", tr("Поставить через dsu", "Install through dsu").into()),
+        ("dsu_hint", tr("Без вопросов Android, через беспроводную отладку. God Terminal закроется и откроется сам", "No questions from Android, through wireless debugging. God Terminal closes and opens again by itself").into()),
+        ("installing", tr("Сейчас God Terminal закроется и откроется уже новым", "God Terminal is about to close and open again, already updated").into()),
         ("stop", tr("Остановить", "Stop").into()),
         ("check", tr("Проверить сейчас", "Check now").into()),
         ("notes", if has_news { tr("Что нового", "What’s new") } else { tr("Что в этой сборке", "What’s in this build") }.into()),
@@ -265,6 +273,8 @@ fn model(seen: &Seen) -> Map {
         ("percent", ((bytes * 100 / size).min(100) as f64).into()),
         ("progress", trf!("Скачано {} из {} МБ", "{} of {} MB downloaded", bytes >> 20, mib(size)).into()),
         ("ready", ready.into()),
+        ("installing", installing.into()),
+        ("can_dsu", (has_news && !busy && seen.dsu).into()),
         ("can_load", (has_news && !busy && !ready).into()),
         ("can_check", (!has_news && !busy).into()),
         ("has_notes", note_list_filled(&note_list).into()),
@@ -306,7 +316,7 @@ impl State {
         let state = update::state();
         let news = sheet.cloned().or(state.news);
         let step = if sheet.is_some() { Step::Found } else { state.step };
-        let mut seen = Seen { step, news, history: update::history(), open: self.open, sheet: sheet.is_some(), dark, auto, english: english(), lang: self.lang, picking: self.picking, words: translate::state() };
+        let mut seen = Seen { dsu: update::has_dsu(), step, news, history: update::history(), open: self.open, sheet: sheet.is_some(), dark, auto, english: english(), lang: self.lang, picking: self.picking, words: translate::state() };
         self.show(&seen);
         if self.doc.is_none() {
             self.doc = self.view.ui.load("news/page.html");
@@ -322,6 +332,7 @@ impl State {
                 "load" => Act::Load,
                 "stop" => Act::Stop,
                 "install" => Act::Install,
+                "dsu" => Act::Dsu,
                 "auto" => Act::Auto,
                 "skip" => Act::Skip,
                 "update" => Act::Update,
