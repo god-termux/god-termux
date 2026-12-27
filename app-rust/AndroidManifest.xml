@@ -15,6 +15,7 @@
 
     <application
         android:label="GPUI Terminal Demo"
+        android:icon="@mipmap/ic_launcher"
         android:theme="@android:style/Theme.Material.NoActionBar"
         android:allowBackup="false"
         android:extractNativeLibs="true"
