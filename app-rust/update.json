@@ -1,13 +1,13 @@
 {
-  "build": 54,
+  "build": 55,
   "date": "2026-12-27",
-  "ru": "• Chromium в Arch работает на видеокарте сразу после установки, без флагов вручную: на Mali-G57 анимация 49 кадров в секунду вместо 9\n• Вместе с chromium ставится libatomic, без которой он не запускался\n• Окно с предложением обновиться при запуске приложения. Раньше проверка срабатывала только при повторном открытии окна\n• Приветствие и сообщения Arch на английском, если в приложении выбран английский",
-  "en": "• Chromium in Arch uses the GPU right after installation, no flags needed: 49 fps instead of 9 in an animation on Mali-G57\n• chromium now brings libatomic along, it did not start without it\n• The app offers a new build in a dialog at launch. The check used to run only when the window was opened again\n• The Arch greeting and messages are in English when the app is in English",
+  "ru": "• Chromium запускается на старых версиях Android и ядра: у программ Arch появилась папка /dev/shm",
+  "en": "• Chromium starts on older Android versions and kernels: Arch programs now have /dev/shm",
   "apk": {
     "aarch64": {
-      "url": "https://github.com/god-termux/god-termux/releases/download/arch-linux-arm-54/God-Terminal-54-aarch64.apk",
+      "url": "https://github.com/god-termux/god-termux/releases/download/arch-linux-arm-55/God-Terminal-55-aarch64.apk",
       "size": 60707985,
-      "sha256": "44a0a44fd59b27e4bbb3a3450389c0f0ab3512b0b53fd5e1e44104452f14db57"
+      "sha256": "596fb773f6a039d2610424b1da574bf2a3ade5534b2bf874863e4aefcf4f92c0"
     }
   }
 }
