@@ -1,4 +1,4 @@
-# The God Terminal environment
+# The God Termux environment
 
 ## Two environments
 
@@ -51,4 +51,4 @@ Percentages and the score are relative to Mali-G57, which has 100. It also works
 | `termux-open --send FILE` | Share |
 | `widget …` | widgets above the terminal, see `widgets.md` |
 
-Files shared to God Terminal land in `~/downloads`.
+Files shared to God Termux land in `~/downloads`.

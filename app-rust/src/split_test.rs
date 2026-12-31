@@ -599,6 +599,7 @@ fn split_touch_survives_redraw_and_cancel() {
                 );
                 root.update(cx, |r, cx| r.handle(UiCommand::CancelModal, cx));
                 assert_eq!(root.read(cx).props().pane_count, 1);
+                root.update(cx, |r, _| r.own_keyboard = true);
                 assert_eq!(lock(&core).sessions.active().unwrap().id, left);
                 root.update(cx, |r, cx| {
                     r.handle(
@@ -678,6 +679,11 @@ fn split_touch_survives_redraw_and_cancel() {
                         assert_eq!(right_rx.recv_timeout(Duration::from_secs(2)).unwrap(), [3]);
                     }
                 }
+                // The taps opened our own keyboard: with a split it pushes the panes up instead of hiding the lower one.
+                w.draw(cx).clear(cx);
+                assert!(crate::softkeys::shown());
+                assert!(bounds.lock().unwrap().bottom() <= b.bottom() - crate::softkeys::height(false) + 1.);
+                root.update(cx, |r, _| r.set_keyboard(false));
                 // A just-executed macro can still be highlighted in the last scene.
                 root.update(cx, |r, cx| r.handle(UiCommand::StopMacros, cx));
                 w.draw(cx).clear(cx);

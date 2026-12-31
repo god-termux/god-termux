@@ -10,7 +10,7 @@ use crate::paint::{bullet, can_select, debug_box, debug_line, glyph_bases, Item,
 use crate::style::{Cursor, Display, Nav, Overflow, UserSelect, Visibility};
 use crate::token::dir_of;
 use crate::ui::{is_page, EventKind, Ui};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 /// Кнопка указателя.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,8 +38,19 @@ pub enum Key {
 
 /// Палец дальше этого от места нажатия прокручивает.
 const SLOP: f32 = 10.0;
-/// Во сколько раз скорость прокрутки падает за секунду.
-const FRICTION: f32 = 0.05;
+/// Скорость считается по последнему отрезку пути такой длины, в секундах.
+const TRAIL: f64 = 0.06;
+/// Палец, стоявший дольше, уже остановился: лететь нечему.
+const STOPPED: f64 = 0.06;
+/// Быстрее страница не летит, медленнее не начинает. Пикселей в секунду.
+const FASTEST: f32 = 8000.0;
+const SLOWEST: f32 = 50.0;
+/// Торможение как у списков Android (`OverScroller`): с этой скоростью
+/// полёт длится секунду, а `RATE` задаёт, как круто он затихает.
+const SECOND: f32 = 0.015 * 9.80665 * 39.37 * 160.0 * 0.84 / 0.35;
+const RATE: f32 = 2.358_2;
+/// Второй взмах вдогонку в ту же сторону прибавляет скорость, если успел за это время.
+const AGAIN: f64 = 0.4;
 
 #[derive(Clone, Debug, Default)]
 pub struct Pointer {
@@ -57,9 +68,12 @@ pub struct Pointer {
     page: bool,
     touch: bool,
     start: (f32, f32),
-    /// Палец прокручивает: скорость в пикселях за секунду.
-    pan: Option<(f32, f32)>,
-    moved: (f32, f32),
+    /// Палец прокручивает.
+    pan: bool,
+    /// Последние места пальца и когда он там был.
+    trail: VecDeque<(f64, f32, f32)>,
+    /// Скорость полёта, который остановило это касание, и когда.
+    caught: Option<(f64, (f32, f32))>,
     /// Оси, по которым идёт прокрутка пальцем.
     axes: (f32, f32),
 }
@@ -90,7 +104,55 @@ pub struct PageSelection {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Fling {
     at: ElementId,
+    /// Начальная скорость.
     v: (f32, f32),
+    /// Сколько длится полёт и сколько уже прошло.
+    whole: f32,
+    past: f32,
+}
+impl Fling {
+    fn new(at: ElementId, v: (f32, f32)) -> Option<Fling> {
+        let speed = v.0.hypot(v.1);
+        let k = (FASTEST / speed).min(1.0);
+        let whole = (speed * k / SECOND).powf(1.0 / (RATE - 1.0));
+        (speed >= SLOWEST).then_some(Fling { at, v: (v.0 * k, v.1 * k), whole, past: 0.0 })
+    }
+    fn left(&self) -> f32 {
+        (1.0 - self.past / self.whole).max(0.0)
+    }
+    fn speed(&self) -> (f32, f32) {
+        let k = self.left().powf(RATE - 1.0);
+        (self.v.0 * k, self.v.1 * k)
+    }
+    /// Путь за `dt`. От частоты кадров он не зависит.
+    fn step(&mut self, dt: f32) -> (f32, f32) {
+        let from = self.left().powf(RATE);
+        self.past += dt;
+        let k = (from - self.left().powf(RATE)) * self.whole / RATE;
+        (self.v.0 * k, self.v.1 * k)
+    }
+}
+
+impl Pointer {
+    fn mark(&mut self, now: f64) {
+        if self.trail.len() >= 20 {
+            self.trail.pop_front();
+        }
+        self.trail.push_back((now, self.x, self.y));
+    }
+    /// Скорость пальца, который отпустили в `now`: прямая по последним местам.
+    fn speed(&self, now: f64) -> (f32, f32) {
+        let Some(last) = self.trail.back().filter(|l| now - l.0 <= STOPPED) else { return (0.0, 0.0) };
+        // Кадр мог затянуться, поэтому два последних места берутся всегда.
+        let near = || self.trail.iter().rev().enumerate().take_while(|(i, p)| *i < 2 || last.0 - p.0 <= TRAIL).map(|(_, p)| (p.0 - last.0, (p.1 - last.1) as f64, (p.2 - last.2) as f64));
+        let n = near().count() as f64;
+        let (t, x, y) = near().fold((0.0, 0.0, 0.0), |a, p| (a.0 + p.0 / n, a.1 + p.1 / n, a.2 + p.2 / n));
+        let (tt, tx, ty) = near().fold((0.0, 0.0, 0.0), |a, p| {
+            let d = p.0 - t;
+            (a.0 + d * d, a.1 + d * (p.1 - x), a.2 + d * (p.2 - y))
+        });
+        if tt < 1e-6 { (0.0, 0.0) } else { ((tx / tt) as f32, (ty / tt) as f32) }
+    }
 }
 
 impl Ui {
@@ -132,7 +194,7 @@ impl Ui {
             if let Some(h) = self.alive(p.hover).filter(|_| !(p.touch && p.buttons == 0)) {
                 dom.chain(h).for_each(|i| want.entry(i).or_default().hover = true);
             }
-            if let Some(h) = self.alive(p.press).filter(|_| p.pan.is_none()) {
+            if let Some(h) = self.alive(p.press).filter(|_| !p.pan) {
                 dom.chain(h).for_each(|i| want.entry(i).or_default().active = true);
             }
         }
@@ -191,7 +253,7 @@ impl Ui {
                 }
             }
             for i in 0..self.pointers.len() {
-                if self.pointers[i].inside && self.pointers[i].pan.is_none() {
+                if self.pointers[i].inside && !self.pointers[i].pan {
                     self.find_hover(i);
                 }
             }
@@ -255,12 +317,16 @@ impl Ui {
 
     /// `true`, если указатель над интерфейсом, а не над тем, что под ним.
     pub fn pointer_move(&mut self, x: f32, y: f32) -> bool {
-        let n = self.pointer;
+        let (n, now) = (self.pointer, self.now);
         let p = &mut self.pointers[n];
         let (dx, dy) = ((x - p.x) * p.axes.0, (y - p.y) * p.axes.1);
+        // Отпускание повторяет последнее место, скорость от него бы упала.
+        let new = (x, y) != (p.x, p.y);
         (p.x, p.y, p.inside) = (x, y, true);
-        if p.pan.is_some() {
-            p.moved = (p.moved.0 - dx, p.moved.1 - dy);
+        if new && p.touch && p.buttons != 0 {
+            p.mark(now);
+        }
+        if p.pan {
             if let Some(at) = self.alive(self.pointers[n].press) {
                 self.scroll_chain(at, -dx, -dy);
             }
@@ -283,7 +349,7 @@ impl Ui {
                 let step = (far.0 * k * axes.0, far.1 * k * axes.1);
                 if self.scroll_chain(at, -step.0, -step.1) {
                     let p = &mut self.pointers[n];
-                    (p.pan, p.moved, p.axes) = (Some((0.0, 0.0)), (-step.0, -step.1), axes);
+                    (p.pan, p.axes) = (true, axes);
                     (p.click, p.select) = (None, None);
                     self.sync_states();
                     return true;
@@ -312,7 +378,8 @@ impl Ui {
     /// Система отобрала касание: ни щелчка, ни полёта.
     pub fn pointer_cancel(&mut self) {
         let p = &mut self.pointers[self.pointer];
-        (p.pan, p.click, p.select, p.press) = (None, None, None, None);
+        (p.pan, p.caught) = (false, None);
+        (p.click, p.select, p.press) = (None, None, None);
         self.pointer_leave();
         self.pointer_button(Button::Primary, false);
     }
@@ -320,7 +387,7 @@ impl Ui {
     /// `true`, если палец или мышь сейчас тянет ползунок, выделение или прокрутку.
     pub fn pointer_drags(&self) -> bool {
         let p = &self.pointers[self.pointer];
-        p.slide.is_some() || p.page || p.pan.is_some() || self.alive(p.select).is_some_and(|i| self.is_text(i))
+        p.slide.is_some() || p.page || p.pan || self.alive(p.select).is_some_and(|i| self.is_text(i))
     }
 
     /// Нажата ли у указателя хоть одна кнопка.
@@ -341,14 +408,19 @@ impl Ui {
             self.focus.visible = false;
             self.focus.accept = None;
             // Касание летящей страницы только останавливает её.
-            let caught = self.fling.take().is_some() && self.pointers[n].touch;
+            let flying = self.fling.take().filter(|_| self.pointers[n].touch);
+            let caught = flying.is_some();
+            let now = self.now;
             let hover = self.pointers[n].hover;
             if button == Button::Primary {
                 let alone = self.pointers.iter().all(|p| p.buttons == 0);
                 let p = &mut self.pointers[n];
                 // Палец по полю не выделяет: каретка встанет, когда он отпущен.
                 let select = hover.filter(|_| !p.touch);
-                (p.click, p.select, p.start, p.moved) = (hover, select, (p.x, p.y), (0.0, 0.0));
+                (p.click, p.select, p.start) = (hover, select, (p.x, p.y));
+                p.caught = flying.map(|f| (now, f.speed()));
+                p.trail.clear();
+                p.mark(now);
                 let at = self.alive(hover);
                 if alone && !self.pointers[n].touch {
                     self.focus_on_press(at);
@@ -380,7 +452,7 @@ impl Ui {
             return self.pointer_used();
         }
         if !pressed && held {
-            let used = self.pointer_used();
+            let (used, now) = (self.pointer_used(), self.now);
             let p = &mut self.pointers[n];
             p.buttons &= !bit;
             let press = p.press.take();
@@ -389,11 +461,15 @@ impl Ui {
                 (p.select, p.page) = (None, false);
                 let touch = p.touch;
                 let still = (p.x - p.start.0).hypot(p.y - p.start.1) <= SLOP;
-                p.axes = (1.0, 1.0);
-                if let Some(v) = p.pan.take() {
-                    if let Some(at) = press.filter(|_| v.0.hypot(v.1) > 50.0) {
-                        self.fling = Some(Fling { at, v });
+                let axes = std::mem::replace(&mut p.axes, (1.0, 1.0));
+                let before = p.caught.take().filter(|c| now - c.0 < AGAIN);
+                if std::mem::take(&mut p.pan) {
+                    let v = p.speed(now);
+                    let mut v = (-v.0 * axes.0, -v.1 * axes.1);
+                    if let Some((_, b)) = before.filter(|(_, b)| v.0 * b.0 + v.1 * b.1 > 0.0 && v.0.hypot(v.1) >= SLOWEST) {
+                        v = (v.0 + b.0 * axes.0, v.1 + b.1 * axes.1);
                     }
+                    self.fling = press.and_then(|at| Fling::new(at, v));
                 }
                 self.end_slide();
                 self.sync_states();
@@ -442,7 +518,7 @@ impl Ui {
     pub fn long_press(&mut self) -> bool {
         let n = self.pointer;
         let p = &self.pointers[n];
-        if !p.touch || p.buttons == 0 || p.pan.is_some() || p.slide.is_some() {
+        if !p.touch || p.buttons == 0 || p.pan || p.slide.is_some() {
             return false;
         }
         let Some(id) = self.alive(p.press) else { return false };
@@ -700,19 +776,17 @@ impl Ui {
         }
         false
     }
-    /// Скорость пальца и движение по инерции. `true`, если что-то сдвинулось.
+    /// Когда случились следующие события указателя, в секундах от любого начала.
+    /// Без этого время идёт только в `update`, и скорость пальца грубее.
+    pub fn set_time(&mut self, now: f64) {
+        self.now = now;
+    }
+    /// Движение по инерции. `true`, если что-то сдвинулось.
     pub(crate) fn advance_input(&mut self, dt: f32) -> bool {
         if dt <= 0.0 {
             return false;
         }
-        for p in &mut self.pointers {
-            let moved = std::mem::take(&mut p.moved);
-            if let Some(v) = &mut p.pan {
-                let k = (dt / 0.05).min(1.0);
-                v.0 += (moved.0 / dt - v.0) * k;
-                v.1 += (moved.1 / dt - v.1) * k;
-            }
-        }
+        self.now += dt as f64;
         if let Some((dir, wait)) = self.focus.held {
             if wait <= dt {
                 self.focus.held = Some((dir, 0.12));
@@ -723,10 +797,9 @@ impl Ui {
         }
         let Some(mut f) = self.fling.take() else { return false };
         let Some(at) = self.alive(Some(f.at)) else { return false };
-        let moved = self.scroll_chain(at, f.v.0 * dt, f.v.1 * dt);
-        let k = FRICTION.powf(dt);
-        f.v = (f.v.0 * k, f.v.1 * k);
-        if moved && f.v.0.hypot(f.v.1) > 20.0 {
+        let step = f.step(dt);
+        let moved = self.scroll_chain(at, step.0, step.1);
+        if moved && f.past < f.whole {
             self.fling = Some(f);
         }
         moved
@@ -736,7 +809,7 @@ impl Ui {
         self.input_running()
     }
     pub(crate) fn input_running(&self) -> bool {
-        self.fling.is_some() || self.focus.held.is_some() || self.pointers.iter().any(|p| p.pan.is_some())
+        self.fling.is_some() || self.focus.held.is_some() || self.pointers.iter().any(|p| p.pan)
     }
 
     /// Прокручивает области вокруг элемента, чтобы он стал виден.

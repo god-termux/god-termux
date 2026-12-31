@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 const CLASS: &str = "dev.gpui.mobile.TerminalService";
 const ID: i32 = 1337;
 const CHANNEL: &str = "god_termux_rust_session";
-const TITLE: &str = "god-termux (GPUI)";
+const TITLE: &str = "God Termux";
 const STOP: &str = "dev.godtermux.rust.STOP_SERVICE";
 const WAKE_LOCK: &str = "dev.godtermux.rust.WAKE_LOCK";
 const WAKE_UNLOCK: &str = "dev.godtermux.rust.WAKE_UNLOCK";

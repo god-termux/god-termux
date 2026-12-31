@@ -79,8 +79,15 @@ pub fn insets_px() -> (i32, i32, i32) {
 }
 
 /// Отступы слева и справа.
+#[cfg(not(test))]
 pub fn side_insets_px() -> [i32; 2] {
     *lock(&INSET_SIDES_PX)
+}
+#[cfg(test)]
+thread_local!(pub static TEST_SIDES: std::cell::Cell<[i32; 2]> = const { std::cell::Cell::new([0; 2]) });
+#[cfg(test)]
+pub fn side_insets_px() -> [i32; 2] {
+    TEST_SIDES.get()
 }
 pub fn camera_px() -> Option<[i32; 3]> {
     *lock(&CAMERA_PX)

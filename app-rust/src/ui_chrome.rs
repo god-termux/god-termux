@@ -132,6 +132,8 @@ pub enum UiCommand {
     ToggleKeyboard,
     Window(crate::wayland::WindowCommand),
     ToggleToolbarNav,
+    ToggleGlassKeys,
+    ToggleOwnKeyboard,
     ShowToolbar,
     SetToolbarPage(ToolbarPage),
     PressExtraKey {
@@ -198,6 +200,7 @@ pub struct ChromeProps {
     pub sessions: Vec<SessionEntryView>,
     pub toolbar_visible: bool,
     pub toolbar_nav_visible: bool,
+    pub glass_keys: bool,
     pub toolbar_page: ToolbarPage,
     pub extra_keys: Vec<Vec<UiExtraKey>>,
     pub macros: Vec<UiMacroItem>,
@@ -227,6 +230,7 @@ pub fn render_drawer_handle(
     theme: &ThemePalette,
     safe_top: Pixels,
     safe_bottom: Pixels,
+    safe_left: Pixels,
     on_cmd: CommandSink,
 ) -> impl IntoElement {
     let _p = crate::prof::scope("chrome.handle");
@@ -252,7 +256,7 @@ pub fn render_drawer_handle(
     // Внешний контейнер без occlude/обработчиков не перехватывает клики по терминалу.
     div()
         .absolute()
-        .left_0()
+        .left(safe_left)
         .top(safe_top)
         .bottom(safe_bottom)
         .flex()
@@ -266,6 +270,7 @@ pub fn render_window_handle(
     theme: &ThemePalette,
     safe_top: Pixels,
     safe_bottom: Pixels,
+    safe_right: Pixels,
     on_cmd: CommandSink,
 ) -> impl IntoElement {
     let handle = div()
@@ -288,7 +293,7 @@ pub fn render_window_handle(
         .child(crate::icons::icon_control(crate::icons::Control::Window, 18., theme.accent));
     div()
         .absolute()
-        .right_0()
+        .right(safe_right)
         .top(safe_top)
         .bottom(safe_bottom)
         .flex()
@@ -303,6 +308,7 @@ pub fn render_drawer(
     theme: &ThemePalette,
     safe_top: Pixels,
     safe_bottom: Pixels,
+    safe_left: Pixels,
     on_cmd: CommandSink,
 ) -> impl IntoElement {
     let _p = crate::prof::scope("chrome.drawer");
@@ -532,7 +538,7 @@ pub fn render_drawer(
                 .absolute()
                 .top(safe_top)
                 .bottom(safe_bottom)
-                .left(px(shift_x))
+                .left(px(shift_x) + safe_left * openness)
                 .w(px(DRAWER_SPAN_DP))
                 .p(px(DRAWER_MARGIN_DP))
                 .child(panel),
@@ -850,10 +856,23 @@ pub fn render_show_strip(label: &'static str, command: UiCommand, theme: &ThemeP
         .child(label)
 }
 
+/// Высота панели клавиш, см. `render_toolbar`.
+pub fn toolbar_height(props: &ChromeProps, low: bool) -> f32 {
+    match (props.toolbar_visible, low) {
+        (false, _) => 0.0,
+        (true, true) => TOOLBAR_ROW_HEIGHT_DP,
+        (true, false) => TOOLBAR_ROW_HEIGHT_DP * props.extra_keys.len().max(1) as f32 + if props.toolbar_nav_visible { 34.0 } else { 0.0 },
+    }
+}
+pub const SHOW_STRIP: f32 = 32.0;
+
 /// Нижний тулбар: полоса навигации `toolbar_nav` (`34dp`) и страницы (`Macros` / `ExtraKeys` / `TextInput`).
+/// `low` — телефон боком: всё в одном ряду. Фон доходит до краёв экрана, `sides` — отступы слева и справа.
 pub fn render_toolbar(
     props: &ChromeProps,
     theme: &ThemePalette,
+    low: bool,
+    sides: (Pixels, Pixels),
     on_cmd: CommandSink,
 ) -> impl IntoElement {
     let _p = crate::prof::scope("chrome.toolbar");
@@ -861,13 +880,13 @@ pub fn render_toolbar(
         return div().w_0().h_0().into_any_element();
     }
 
-    let rows_count = props.extra_keys.len().max(1);
+    let rows_count = if low { 1 } else { props.extra_keys.len().max(1) };
     let pager_height = TOOLBAR_ROW_HEIGHT_DP * (rows_count as f32);
 
     let page_view = match props.toolbar_page {
         ToolbarPage::Macros => render_macros_page(props, theme, pager_height, on_cmd.clone()),
         ToolbarPage::ExtraKeys => {
-            render_extra_keys_page(props, theme, pager_height, on_cmd.clone())
+            render_extra_keys_page(props, theme, pager_height, low, on_cmd.clone())
         }
         ToolbarPage::TextInput => {
             let (text, sel) = (&props.text_input_buffer, props.text_input_sel);
@@ -884,14 +903,17 @@ pub fn render_toolbar(
         .flex_shrink_0()
         .occlude()
         .on_click(|_, _, cx| cx.stop_propagation())
-        .when(props.toolbar_nav_visible, |el| {
-            el.child(render_toolbar_nav(
-                props.toolbar_page,
-                theme,
-                on_cmd.clone(),
-            ))
+        .ml(-sides.0)
+        .mr(-sides.1)
+        .w_auto()
+        .pl(sides.0)
+        .pr(sides.1)
+        .bg(if props.toolbar_nav_visible && !low { theme.bg } else { theme.toolbar_bg })
+        .map(|el| match (props.toolbar_nav_visible, low) {
+            (true, false) => el.child(render_toolbar_nav(props.toolbar_page, theme, None, props.glass_keys, on_cmd.clone())).child(page_view),
+            (true, true) => el.child(render_toolbar_nav(props.toolbar_page, theme, Some(page_view), props.glass_keys, on_cmd.clone())),
+            (false, _) => el.child(page_view),
         })
-        .child(page_view)
         .when(props.text_input_menu, |el| el.child(render_draft_menu(props, theme, on_cmd.clone())))
         .when(props.has_selection && !props.text_input_menu, |el| {
             // Полоса высотой ~34dp: поднята целиком над строкой переключения страниц.
@@ -900,9 +922,12 @@ pub fn render_toolbar(
         .into_any_element()
 }
 
+/// Стрелки и «Меню». Боком между ними стоит сама страница `inside`, а не её название.
 fn render_toolbar_nav(
     page: ToolbarPage,
     theme: &ThemePalette,
+    inside: Option<AnyElement>,
+    glass: bool,
     on_cmd: CommandSink,
 ) -> impl IntoElement {
     let (label_text, prev_page, next_page) = match page {
@@ -917,6 +942,7 @@ fn render_toolbar_nav(
 
     let cmd_prev = on_cmd.clone();
     let cmd_next = on_cmd.clone();
+    let cmd_glass = on_cmd.clone();
     let cmd_menu = on_cmd;
 
     let left_btn = div()
@@ -963,6 +989,21 @@ fn render_toolbar_nav(
         })
         .child(icon_chevron_right(20.0, 2.0, theme.text));
 
+    let low = inside.is_some();
+    let center = inside.map_or_else(
+        || {
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .text_center()
+                .text_size(px(12.0))
+                .text_color(theme.text2)
+                .truncate()
+                .child(label_text)
+                .into_any_element()
+        },
+        |page| div().flex_1().min_w(px(0.0)).child(page).into_any_element(),
+    );
     let center_strip = div()
         .flex_1()
         .min_w(px(0.0))
@@ -971,15 +1012,31 @@ fn render_toolbar_nav(
         .items_center()
         .justify_center()
         .gap(px(6.0))
+        .child(center)
         .child(
             div()
-                .flex_1()
-                .min_w(px(0.0))
-                .text_center()
-                .text_size(px(12.0))
-                .text_color(theme.text2)
-                .truncate()
-                .child(label_text),
+                .id("toolbar-nav-glass")
+                .size(px(24.0))
+                .rounded(px(8.0))
+                .bg(theme.surface2)
+                .flex()
+                .items_center()
+                .justify_center()
+                .flex_shrink_0()
+                .active(|s| s.opacity(0.72))
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    cmd_glass(UiCommand::ToggleGlassKeys, window, cx);
+                })
+                // Полукруг: закрашен целиком, пока панель непрозрачная.
+                .child(
+                    div()
+                        .size(px(13.0))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(if glass { theme.accent } else { theme.text2 })
+                        .child(div().h_full().w(gpui::relative(if glass { 0.5 } else { 1.0 })).rounded_l_full().when(!glass, |d| d.rounded_r_full()).bg(if glass { theme.accent } else { theme.text2 })),
+                ),
         )
         .child(
             div()
@@ -1004,12 +1061,9 @@ fn render_toolbar_nav(
 
     div()
         .w_full()
-        .h(px(34.0))
-        .py(px(2.0))
+        .h(px(if low { TOOLBAR_ROW_HEIGHT_DP } else { 34.0 }))
+        .when(!low, |d| d.py(px(2.0)).bg(theme.bg).border_t_1().border_color(theme.outline))
         .px(px(4.0))
-        .bg(theme.bg)
-        .border_t_1()
-        .border_color(theme.outline)
         .flex()
         .flex_row()
         .items_center()
@@ -1022,6 +1076,7 @@ fn render_extra_keys_page(
     props: &ChromeProps,
     theme: &ThemePalette,
     pager_height: f32,
+    one_row: bool,
     on_cmd: CommandSink,
 ) -> AnyElement {
     div()
@@ -1030,12 +1085,13 @@ fn render_extra_keys_page(
         .p(px(2.0))
         .bg(theme.toolbar_bg)
         .flex()
-        .flex_col()
+        .when(!one_row, |d| d.flex_col())
         .gap(px(3.0))
         .children(props.extra_keys.iter().enumerate().map(|(row_idx, row)| {
             div()
-                .w_full()
+                .when(!one_row, |d| d.w_full())
                 .flex_1()
+                .when(one_row, |d| d.h_full().min_w(px(0.0)).flex_grow(row.len() as f32))
                 .min_h(px(0.0))
                 .flex()
                 .flex_row()

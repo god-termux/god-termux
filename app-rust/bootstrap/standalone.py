@@ -13,7 +13,7 @@ PERMISSIONS = ("READ_EXTERNAL_STORAGE", "WRITE_EXTERNAL_STORAGE", "REQUEST_IGNOR
 COMPONENTS = """
         <activity
             android:name="dev.gpui.mobile.ShareActivity"
-            android:label="God Terminal"
+            android:label="God Termux"
             android:exported="true"
             android:excludeFromRecents="true"
             android:taskAffinity=""
@@ -75,7 +75,7 @@ def manifest(name):
     result = result.replace("    </application>", components.replace("{id}", name) + "    </application>")
     if 'sharedUserId' in result or f'package="{name}"' not in result:
         raise ValueError("Unexpected companion manifest")
-    return result.replace("GPUI Terminal Demo", "God Terminal")
+    return result.replace("GPUI Terminal Demo", "God Termux")
 
 
 if __name__ == "__main__":

@@ -116,6 +116,8 @@ pub struct Ui {
     /// Элементы под `:hover`, `:active` и `:focus`.
     pub(crate) stated: Vec<Id>,
     pub(crate) fling: Option<crate::input::Fling>,
+    /// Время событий указателя.
+    pub(crate) now: f64,
     /// Рисовать и то, что за краем экрана: тест сверяет так отсечение.
     #[doc(hidden)]
     pub paint_hidden: bool,
@@ -151,6 +153,7 @@ impl Ui {
             pointer: 0,
             focus: Focus::default(),
             fling: None,
+            now: 0.0,
             paint_hidden: false,
             models_dirty: false,
             dirty: true,
@@ -786,7 +789,7 @@ impl Ui {
     }
     fn locate(&mut self, index: u32) {
         if let Some(d) = self.slots.get_mut(index as usize).and_then(|s| s.doc.as_mut()) {
-            d.layout.locate(&mut self.world.dom);
+            d.layout.locate(&mut self.world.dom, self.screen.ratio);
         }
     }
 
@@ -897,7 +900,7 @@ impl Ui {
                 let size = |src: &str| images.get(&*join_path(&dir, src)).copied().flatten();
                 let input = Input { dom: &self.world.dom, root: d.root, width: self.screen.width, height: self.screen.height, image_size: &size };
                 d.layout = run(&input, &mut self.shaper);
-                d.layout.locate(&mut self.world.dom);
+                d.layout.locate(&mut self.world.dom, self.screen.ratio);
                 d.layout.measure_ink();
                 self.stats.layouts += 1;
                 self.stats.laid += 1;

@@ -16,7 +16,7 @@ use std::{cell::RefCell, rc::Rc};
 pub fn place(top: Pixels) -> (Pixels, Pixels) {
     let d = crate::java::lock(&DATA);
     let height = px(d.height.max(16.0));
-    if d.camera.is_some() { (px(0.), height.max(top)) } else { (top, top + height) }
+    if d.screen.camera.is_some() { (px(0.), height.max(top)) } else { (top, top + height) }
 }
 
 pub(crate) struct State {
@@ -57,7 +57,7 @@ fn load(path: &str) -> std::io::Result<Vec<u8>> {
         return Ok(widgets::STYLE.into());
     }
     if path == file("camera.css") {
-        return Ok(crate::java::lock(&DATA).camera.map(|c| c.css()).unwrap_or_default().into());
+        return Ok(crate::java::lock(&DATA).screen.css().into());
     }
     match std::fs::read(path) {
         // Свой вид бывает и без стиля.
@@ -219,7 +219,9 @@ pub fn render(core: &crate::Shared, dark: bool, edges: Edges<Pixels>, on: PageSi
         was != is_open() || is_open() != open
     });
     let (top, end) = place(edges.top);
-    let place = div().absolute().left(edges.left).right(edges.right).top(top).occlude();
+    let wide = crate::java::lock(&DATA).screen.sides != [0.0; 2];
+    let (left, right) = if wide { Default::default() } else { (edges.left, edges.right) };
+    let place = div().absolute().left(left).right(right).top(top).occlude();
     let place = if open { place.bottom(edges.bottom) } else { place.h(end - top) };
     place.child(surface.size_full()).into_any_element()
 }

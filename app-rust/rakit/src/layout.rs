@@ -1167,7 +1167,9 @@ impl Layout {
     }
 
     /// Ставит коробки на места: позиции родителей, прокрутка и sticky.
-    pub fn locate(&mut self, dom: &mut Dom) {
+    /// `ratio` — точек экрана в пикселе. Прокрутка рисуется целыми точками:
+    /// иначе каждый элемент округлялся бы сам и соседи дрожали бы вразнобой.
+    pub fn locate(&mut self, dom: &mut Dom, ratio: f32) {
         if self.is_empty() {
             return;
         }
@@ -1178,7 +1180,7 @@ impl Layout {
         }
         let steps = std::mem::take(&mut self.steps);
         for s in &steps {
-            self.place(dom, s);
+            self.place(dom, s, ratio);
         }
         self.steps = steps;
     }
@@ -1199,7 +1201,7 @@ impl Layout {
         }
     }
 
-    fn place(&mut self, dom: &mut Dom, s: &Step) {
+    fn place(&mut self, dom: &mut Dom, s: &Step, ratio: f32) {
         let (b, anchor) = (s.b, s.anchor);
         let (ox, oy) = if anchor == NO_BOX { (0.0, 0.0) } else { self.boxes[anchor].inner };
         let (mut x, mut y) = (ox + s.at.0, oy + s.at.1);
@@ -1218,7 +1220,8 @@ impl Layout {
             if let Some(e) = dom.elem_mut(self.boxes[b].node) {
                 e.scroll.0 = e.scroll.0.clamp(0.0, (w - p.w).max(0.0));
                 e.scroll.1 = e.scroll.1.clamp(0.0, (h - p.h).max(0.0));
-                scroll = e.scroll;
+                let whole = |v: f32| (v * ratio).round() / ratio;
+                scroll = (whole(e.scroll.0), whole(e.scroll.1));
             }
         }
         self.boxes[b].inner = (x - scroll.0, y - scroll.1);

@@ -265,7 +265,7 @@ fn run(
             size: (0, 0).into(),
             subpixel: Subpixel::Unknown,
             make: "Android".into(),
-            model: "God Terminal".into(),
+            model: "God Termux".into(),
             serial_number: String::new(),
         },
     );

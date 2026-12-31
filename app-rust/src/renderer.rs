@@ -228,6 +228,10 @@ pub struct TerminalPaintInput {
     pub drawer_open: bool,
     pub modal_open: bool,
     pub theme: ThemePalette,
+    /// Отсюда вниз поверх терминала лежат прозрачные клавиши.
+    pub cover: Option<Pixels>,
+    /// Терминал под ними остаётся на месте, а строка с курсором повторяется на самом верху.
+    pub glass: bool,
 }
 
 /// Строит интерактивный GPUI-холст терминала со всеми жестами (`tap`, `double-tap`, `long-press`,
@@ -276,28 +280,44 @@ pub fn render_terminal_canvas(
             };
 
             // 1. Обновление размеров сетки и GPU-отрисовка активного сеанса.
+            let (mut shift, mut echo) = (0.0, None);
             if let Ok(mut guard) = session_arc.lock() {
                 if let Some(target) = guard.as_mut() {
                     target.with_active_session(|session| {
                         if !input.defer_resize && session.parser.screen().size() != (rows, cols) {
                             session.resize(rows, cols);
                         }
-                        paint_session_grid(
-                            window,
-                            cx,
-                            bounds,
-                            session,
-                            &input,
-                            &font_family,
-                            &mut lines,
-                            cw,
-                            ch,
-                        );
+                        if let Some(top) = input.cover.filter(|_| input.focused) {
+                            let up = lift(session, (top - bounds.origin.y).as_f32(), ch);
+                            if !input.glass {
+                                shift = up;
+                            } else if up > 0.0 && session.scrollback_metrics().0 == 0 && !session.parser.screen().hide_cursor() {
+                                echo = Some(f32::from(session.parser.screen().cursor_position().0) * ch);
+                            }
+                        }
+                        let moved = bounds - point(px(0.), px(shift));
+                        window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+                            paint_session_grid(window, cx, moved, bounds, session, &input, &font_family, &mut lines, cw, ch);
+                        });
+                        if let Some(up) = echo {
+                            let line = Bounds::new(bounds.origin, size(bounds.size.width, px(ch)));
+                            window.with_content_mask(Some(gpui::ContentMask { bounds: line }), |window| {
+                                window.paint_quad(fill(line, rgb(input.palette.bg)));
+                                window.paint_quad(fill(line, input.theme.accent.opacity(0.18)));
+                                paint_session_grid(window, cx, bounds - point(px(0.), px(up)), bounds, session, &input, &font_family, &mut lines, cw, ch);
+                            });
+                        }
                     });
                 }
             }
 
-            cache_arc.lock().unwrap_or_else(|e| e.into_inner()).lines = lines;
+            // Касания считают клетки по тому, что видно.
+            let bounds = bounds - point(px(0.), px(shift));
+            {
+                let mut cache = cache_arc.lock().unwrap_or_else(|e| e.into_inner());
+                cache.lines = lines;
+                cache.origin_y = bounds.origin.y.as_f32();
+            }
 
             // Когда открыто модальное окно или шторка полностью открыта, жесты холста не перехватываются.
             if !input.focused || input.modal_open || input.drawer_open {
@@ -344,11 +364,21 @@ impl SessionSnapshotTarget {
     }
 }
 
+/// На сколько поднять картинку, чтобы строка с курсором не попала под клавиши: они начинаются на высоте `room`.
+/// Прокрутка вверх сначала возвращает спрятанные этим строки.
+fn lift(session: &mut Session, room: f32, ch: f32) -> f32 {
+    let scrolled = session.scrollback_metrics().0 as f32;
+    let row = f32::from(session.parser.screen().cursor_position().0);
+    ((row + 1.0 - scrolled) * ch - room).max(0.0)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn paint_session_grid(
     window: &mut Window,
     cx: &mut gpui::App,
     bounds: Bounds<Pixels>,
+    // Место терминала без сдвига, для полосы прокрутки.
+    frame: Bounds<Pixels>,
     session: &mut Session,
     input: &TerminalPaintInput,
     font_family: &SharedString,
@@ -375,8 +405,12 @@ fn paint_session_grid(
     let mut runs: Vec<TextRun> = Vec::with_capacity(16);
     let mut seg_text = String::with_capacity(cols as usize * 4);
 
+    let seen = window.content_mask().bounds;
     for r in 0..rows {
         let y = origin_y + f32::from(r) * ch;
+        if px(y + ch) <= seen.top() || px(y) >= seen.bottom() {
+            continue;
+        }
 
         // Проход A: пакетная заливка фоновых прямоугольников строки.
         let mut bg_run_start: u16 = 0;
@@ -641,11 +675,12 @@ fn paint_session_grid(
     // Полоса прокрутки `4dp` `#66FFFFFF` справа (показывается, когда в буфере есть история).
     if max_scroll > 0 {
         let total_lines = max_scroll as f32 + f32::from(rows);
-        let track_h = bounds.size.height.as_f32();
+        let bottom = input.cover.map_or(frame.bottom(), |top| top.clamp(frame.top(), frame.bottom()));
+        let track_h = (bottom - frame.top()).as_f32();
         let thumb_h = ((f32::from(rows) / total_lines) * track_h)
             .clamp(24.0_f32.min(track_h), track_h);
         let progress_from_top = 1.0 - (scroll_off as f32 / max_scroll as f32).clamp(0.0, 1.0);
-        let thumb_y = origin_y + progress_from_top * (track_h - thumb_h);
+        let thumb_y = frame.top().as_f32() + progress_from_top * (track_h - thumb_h);
         let thumb_x = bounds.right().as_f32() - SCROLLBAR_WIDTH_DP - 1.0;
 
         window.paint_quad(quad(

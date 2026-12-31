@@ -14,6 +14,12 @@ pub(crate) struct Ui {
     pub status_bar: bool,
     /// Кнопки навигации Android под терминалом.
     pub nav_bar: bool,
+    /// Сквозь клавиши внизу виден терминал.
+    pub glass_keys: bool,
+    /// Вместо клавиатуры Android своя, поверх терминала.
+    pub own_keyboard: bool,
+    /// Вид её прозрачных клавиш.
+    pub keys_look: crate::softkeys::Look,
     pub windows: crate::wayland::Settings,
     /// Драйвер PanVK вместо системного, см. `gpu_driver`. Пусто, пока не решено, подходит ли он.
     pub gpu_driver: Option<bool>,
@@ -36,6 +42,9 @@ impl Default for Ui {
             keep_screen_on: false,
             status_bar: true,
             nav_bar: true,
+            glass_keys: true,
+            own_keyboard: false,
+            keys_look: Default::default(),
             windows: Default::default(),
             gpu_driver: None,
             language: Default::default(),

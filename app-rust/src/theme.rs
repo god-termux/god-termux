@@ -90,6 +90,21 @@ impl ThemePalette {
         }
     }
 
+    /// Прозрачные клавиши поверх терминала с этими цветами фона и текста.
+    pub fn glass(mut self, bg: u32, fg: u32) -> Self {
+        let mix = |k: f32| {
+            let part = |shift: u32| ((bg >> shift & 255) as f32 * (1.0 - k) + (fg >> shift & 255) as f32 * k) as u32;
+            argb(0xFF00_0000 | part(16) << 16 | part(8) << 8 | part(0))
+        };
+        let ink = argb(0xFF00_0000 | fg);
+        // Затемнение под клавишами: иначе подписи сливаются со строками терминала.
+        (self.bg, self.toolbar_bg) = (ink.opacity(0.0), ink.opacity(0.0));
+        self.scrim = argb(0xFF00_0000 | bg).opacity(0.4);
+        (self.surface, self.surface2, self.glass2) = (mix(0.17).opacity(0.5), mix(0.17).opacity(0.5), mix(0.17).opacity(0.5));
+        (self.text, self.text2, self.outline) = (ink, ink.opacity(0.7), ink.opacity(0.14));
+        self
+    }
+
     /// Возвращает тёмную или светлую палитру по флагу `dark`.
     pub fn for_mode(dark: bool) -> Self {
         if dark {

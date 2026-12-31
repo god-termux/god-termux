@@ -49,6 +49,10 @@ impl PinchFilter {
         let PlatformInput::Touch(ev) = input else {
             return emit(input);
         };
+        // Своя клавиатура берёт каждый палец отдельно, щипка на ней нет.
+        if crate::softkeys::touch(&ev) {
+            return DispatchEventResult::default();
+        }
 
         self.update_contact(ev.id, ev.phase, ev.position);
         let active = self.active_count();

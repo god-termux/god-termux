@@ -391,6 +391,41 @@ pub enum Control {
     Hold,
     Star,
     Grip,
+    Enter,
+    Backspace,
+    Space,
+    Globe,
+    Back,
+    Next,
+    Half,
+    Full,
+}
+
+/// Shift как в HeliBoard: контур, закрашенный, с чертой снизу, когда заглавные закреплены.
+pub fn icon_shift(size_px: f32, color: Hsla, filled: bool, locked: bool) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let mut builder = if filled { PathBuilder::fill() } else { PathBuilder::stroke(px(1.6)) };
+            let Some(mut pen) = SvgPen::new(&mut builder, bounds) else { return };
+            let low = if locked { 17. } else { 20. };
+            pen.m_abs(9., low);
+            for (x, y) in [(9., 12.), (4.5, 12.), (12., 3.5), (19.5, 12.), (15., 12.), (15., low), (9., low), (9., low - 1.)] {
+                pen.l_abs(x, y);
+            }
+            if locked {
+                pen.m_abs(5., 20.);
+                for (x, y) in [(19., 20.), (19., 22.), (5., 22.), (5., 20.)] {
+                    pen.l_abs(x, y);
+                }
+            }
+            if let Ok(path) = builder.build() {
+                window.paint_path(path, color);
+            }
+        },
+    )
+    .size(px(size_px))
+    .flex_shrink_0()
 }
 
 pub fn icon_control(icon: Control, size_px: f32, color: Hsla) -> impl IntoElement {
@@ -435,6 +470,44 @@ pub fn icon_control(icon: Control, size_px: f32, color: Hsla) -> impl IntoElemen
                     &[(13., 4.), (20., 4.), (20., 11.)],
                 ]),
                 Control::Macro => lines(&[&[(13., 3.), (5., 13.), (12., 13.), (11., 21.), (19., 11.), (12., 11.), (13., 3.)]]),
+                Control::Enter => lines(&[&[(20., 7.), (20., 12.), (4., 12.)], &[(9., 7.), (4., 12.), (9., 17.)]]),
+                Control::Backspace => lines(&[
+                    &[(7., 4.), (23., 4.), (23., 20.), (7., 20.), (1.5, 12.), (7., 4.), (10., 4.)],
+                    &[(10., 8.), (18., 16.)],
+                    &[(18., 8.), (10., 16.)],
+                ]),
+                Control::Space => lines(&[&[(4., 10.), (4., 15.), (20., 15.), (20., 10.)]]),
+                Control::Back => lines(&[&[(15., 5.), (8., 12.), (15., 19.)]]),
+                Control::Next => lines(&[&[(9., 5.), (16., 12.), (9., 19.)]]),
+                Control::Globe | Control::Half | Control::Full => {
+                    let mut round = |wide: f32| {
+                        let k = wide * 0.5523;
+                        pen.m_abs(12., 3.);
+                        pen.c_abs(12. + k, 3., 12. + wide, 7.03, 12. + wide, 12.);
+                        pen.c_abs(12. + wide, 16.97, 12. + k, 21., 12., 21.);
+                        pen.c_abs(12. - k, 21., 12. - wide, 16.97, 12. - wide, 12.);
+                        pen.c_abs(12. - wide, 7.03, 12. - k, 3., 12., 3.);
+                    };
+                    round(9.);
+                    match icon {
+                        Control::Globe => {
+                            round(4.);
+                            for y in [9., 15.] {
+                                pen.m_abs(3.6, y);
+                                pen.l_abs(20.4, y);
+                            }
+                        }
+                        // Прозрачное — кружок наполовину, непрозрачное — целиком.
+                        _ => {
+                            let right = if matches!(icon, Control::Half) { 12 } else { 19 };
+                            for x in 5..=right {
+                                let half = (81.0 - (x as f32 - 12.0).powi(2)).sqrt() - 1.0;
+                                pen.m_abs(x as f32, 12.0 - half);
+                                pen.l_abs(x as f32, 12.0 + half);
+                            }
+                        }
+                    }
+                }
                 Control::Hide => lines(&[&[(5., 6.), (12., 13.), (19., 6.)], &[(5., 19.), (19., 19.)]]),
                 Control::Play => lines(&[&[(8., 5.), (19., 12.), (8., 19.), (8., 5.), (19., 12.)]]),
                 Control::Stop => lines(&[&[(6., 6.), (18., 6.), (18., 18.), (6., 18.), (6., 5.2)]]),

@@ -77,21 +77,38 @@ impl Camera {
         format!("body, body.dark {{ --height: {}px; }} {place}", self.height)
     }
 }
+/// Что полоске надо обойти.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Screen {
+    pub camera: Option<Camera>,
+    /// Слева и справа: телефон боком, там камера или кнопки Android.
+    pub sides: [f32; 2],
+}
+impl Screen {
+    /// Фон полоски идёт от края до края, отступают только значки и карточка.
+    pub fn css(&self) -> String {
+        let [left, right] = self.sides;
+        let sides = if self.sides == [0.0; 2] { String::new() } else {
+            format!(".bar {{ padding-left: {}px; padding-right: {}px; }} .card {{ left: {}px; right: {}px; }} ", left + 4.0, right + 4.0, left + 8.0, right + 8.0)
+        };
+        sides + &self.camera.map(|c| c.css()).unwrap_or_default()
+    }
+}
 #[cfg(not(test))]
-fn camera_now() -> &'static Mutex<Option<Camera>> {
-    static CAMERA: Mutex<Option<Camera>> = Mutex::new(None);
+fn camera_now() -> &'static Mutex<Screen> {
+    static CAMERA: Mutex<Screen> = Mutex::new(Screen { camera: None, sides: [0.0; 2] });
     &CAMERA
 }
 /// Проверки идут рядом, у каждой свой экран.
 #[cfg(test)]
-fn camera_now() -> &'static Mutex<Option<Camera>> {
-    thread_local!(static CAMERA: &'static Mutex<Option<Camera>> = Box::leak(Box::default()));
+fn camera_now() -> &'static Mutex<Screen> {
+    thread_local!(static CAMERA: &'static Mutex<Screen> = Box::leak(Box::default()));
     CAMERA.with(|c| *c)
 }
 
-/// Сообщает, что строка состояния спрятана и полоска может занять её место.
-pub fn set_camera(camera: Option<Camera>) {
-    if std::mem::replace(&mut *lock(camera_now()), camera) != camera {
+/// Камера есть, когда строка состояния спрятана и полоска может занять её место.
+pub fn set_screen(screen: Screen) {
+    if std::mem::replace(&mut *lock(camera_now()), screen) != screen {
         wake();
     }
 }
@@ -103,8 +120,8 @@ pub struct Data {
     pub html: String,
     /// Высота полоски в точках интерфейса.
     pub height: f32,
-    /// Полоска стоит на месте строки состояния.
-    pub camera: Option<Camera>,
+    /// С камерой полоска стоит на месте строки состояния.
+    pub screen: Screen,
     /// Меняется, когда документ надо прочесть заново.
     pub epoch: u64,
     /// Меняется вместе со значениями.
@@ -127,7 +144,7 @@ pub struct Known {
 pub static DATA: Mutex<Data> = Mutex::new(Data {
     html: String::new(),
     height: 28.0,
-    camera: None,
+    screen: Screen { camera: None, sides: [0.0; 2] },
     epoch: 0,
     version: 0,
     items: Vec::new(),
@@ -456,11 +473,16 @@ impl Worker {
             }
         }
         let shown: Vec<&str> = items.iter().map(|(n, _)| n.as_str()).collect();
-        let camera = lock(camera_now()).filter(|_| self.panel.avoids_camera());
+        let mut screen = *lock(camera_now());
+        screen.camera = screen.camera.filter(|_| self.panel.avoids_camera());
+        if !self.panel.avoids_sides() {
+            screen.sides = [0.0; 2];
+        }
+        let camera = screen.camera;
         let html = self.panel.page(&shown, &self.own, camera.as_ref());
         d.known = known;
         d.height = camera.map_or(self.panel.height, |c| c.height.max(self.panel.height));
-        let moved = std::mem::replace(&mut d.camera, camera) != camera;
+        let moved = std::mem::replace(&mut d.screen, screen) != screen;
         let (fresh, ask) = (std::mem::take(&mut self.fresh) | moved | (d.html != html), self.ask.take());
         if !fresh && d.items == items && ask.is_none() {
             return false;

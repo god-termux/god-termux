@@ -101,6 +101,11 @@ impl Panel {
         self.template.as_ref().is_none_or(|t| t.contains("class=\"camera\""))
     }
 
+    /// Своя полоска без нашего стиля сама не отступит от краёв, тогда она уже экрана.
+    pub fn avoids_sides(&self) -> bool {
+        self.template.as_ref().is_none_or(|t| t.contains("class=\"bar\"") && t.contains("camera.css"))
+    }
+
     /// Собирает документ. Чужой вид с ошибкой не должен ломать остальные, поэтому каждый проверяется отдельно.
     pub fn page(&self, names: &[&str], looks: &Looks, camera: Option<&Camera>) -> String {
         let plain = if camera.is_some_and(Camera::splits) { SPLIT } else { PAGE };

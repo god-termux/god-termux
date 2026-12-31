@@ -83,6 +83,10 @@ fn screen(f: impl FnOnce(&mut Screen) + 'static) {
 }
 
 fn screen_then(f: impl FnOnce(&mut Screen) + 'static, after: impl FnOnce(AnyWindowHandle, gpui::AsyncApp, Shared) + 'static) {
+    screen_sized(360., 760., f, after);
+}
+
+fn screen_sized(width: f32, height: f32, f: impl FnOnce(&mut Screen) + 'static, after: impl FnOnce(AnyWindowHandle, gpui::AsyncApp, Shared) + 'static) {
     let mut sessions = SessionManager::new();
     let sid = sessions.add_session(24, 80, 100).unwrap();
     let bounds = Arc::new(Mutex::new(SplitRect::new(0., 0., 360., 760.)));
@@ -96,7 +100,7 @@ fn screen_then(f: impl FnOnce(&mut Screen) + 'static, after: impl FnOnce(AnyWind
     let platform = gpui::bench_platform(Some(Box::new(move || Ok(Some(Box::new(Lent(lent.clone())) as _)))), Arc::new(text));
     Application::with_platform(platform_wrap::TerminalPlatform::wrap(platform)).run(move |cx| {
         let model = core.clone();
-        let area = gpui::Bounds { origin: point(px(0.), px(0.)), size: gpui::size(px(360.), px(760.)) };
+        let area = gpui::Bounds { origin: point(px(0.), px(0.)), size: gpui::size(px(width), px(height)) };
         let options = WindowOptions { window_bounds: Some(gpui::WindowBounds::Windowed(area)), ..Default::default() };
         let window: AnyWindowHandle = cx
             .open_window(options, move |_, cx| {
@@ -112,6 +116,376 @@ fn screen_then(f: impl FnOnce(&mut Screen) + 'static, after: impl FnOnce(AnyWind
         window.update(cx, |_, w, cx| f(&mut Screen { w, cx, gpu, core })).unwrap();
         let app = cx.to_async();
         later(move || after(window, app, shared));
+    });
+}
+
+/// Телефон боком: клавиши в один ряд, под камеру и кнопки Android ничего не заезжает,
+/// своя клавиатура прозрачна, а строка с курсором всегда над ней.
+#[test]
+fn sideways_keeps_room_for_the_terminal() {
+    screen_sized(850., 384., |s| {
+        i18n::set(i18n::Lang::Ru);
+        let mut data = widgets::test::Filled::new();
+        widgets::set_enabled(true);
+        let k = s.w.scale_factor();
+        jni_bridge::TEST_SIDES.set([46., 47.].map(|v: f32| (v * k) as i32));
+        let (tx, typed) = std::sync::mpsc::channel();
+        {
+            let mut c = lock(&s.core);
+            let session = c.sessions.active_mut().unwrap();
+            (session.running, session.writer_tx) = (true, Some(tx));
+            for i in 0..60 {
+                session.feed(format!("\x1b[3{}m{i:>3}\x1b[0m  drwxr-xr-x  2 user user  3452  /usr/share/doc/package-{i}\r\n", i % 7 + 1).as_bytes());
+            }
+            session.feed(b"user@arch ~ > ");
+        }
+        s.root(|r, _| r.page = ToolbarPage::ExtraKeys);
+        s.draw();
+        data.refresh();
+        (0..3).for_each(|_| s.draw());
+        s.shot("l1-keys");
+        let chip = |name: &str| widget_view::probe(|ui, d, at| {
+            let r = ui.find(d, &format!("chip-{name}")).and_then(|e| ui.bounds(e)).unwrap();
+            (r.x + at.x.as_f32(), r.x + r.w + at.x.as_f32())
+        });
+        assert!(chip("mem").0 >= 46. && chip("clock").1 <= 803.);
+        let size = |s: &Screen| lock(&s.core).sessions.active().unwrap().parser.screen().size();
+        let full = size(s);
+        assert!(full.0 >= 16, "строк {}", full.0);
+        for (page, name) in [(ToolbarPage::Macros, "l2-macros"), (ToolbarPage::TextInput, "l3-text"), (ToolbarPage::ExtraKeys, "l1-again")] {
+            s.root(|r, _| { r.page = page; r.sync_route() });
+            s.draw();
+            s.shot(name);
+        }
+
+        // Своя клавиатура ложится поверх: размер терминала прежний. Под непрозрачной строка с курсором
+        // поднимается, а под прозрачной терминал остаётся на месте.
+        s.root(|r, _| { r.own_keyboard = true; r.set_keyboard(true) });
+        (0..2).for_each(|_| s.draw());
+        s.shot("l4-keyboard");
+        assert!(softkeys::shown() && size(s) == full);
+        let top = 384. - softkeys::height(true);
+        let cursor = |s: &mut Screen| {
+            let row = f32::from(lock(&s.core).sessions.active().unwrap().parser.screen().cursor_position().0);
+            s.root(|r, _| {
+                let id = lock(&r.core).panes.as_ref().unwrap().focused_id();
+                let cache = r.pane_caches[&id].lock().unwrap();
+                cache.origin_y + (row + 1.) * cache.ch
+            })
+        };
+        assert!(cursor(s) > 340., "{}", cursor(s));
+        s.root(|r, _| r.glass_keys = false);
+        (0..2).for_each(|_| s.draw());
+        s.shot("l5-solid");
+        assert!((top - 20. ..=top + 0.1).contains(&cursor(s)), "курсор {} клавиши {top}", cursor(s));
+        s.root(|r, _| r.glass_keys = true);
+        s.draw();
+        typed.try_iter().for_each(drop);
+        let tap = |name: &str| {
+            for phase in [Started, Ended] {
+                assert!(softkeys::touch(&TouchEvent { id: TouchId(9), phase, position: softkeys::spot(name), ..Default::default() }));
+            }
+        };
+        let sent = |typed: &std::sync::mpsc::Receiver<Vec<u8>>| String::from_utf8(typed.try_iter().flatten().collect()).unwrap();
+        // Shift на одну букву, Ctrl+С не зависит от языка, стрелка и Enter.
+        ["shift", "й", "й", "Ctrl", "с", "→", "ввод", "стереть", "Home"].map(tap);
+        assert_eq!(sent(&typed), "Йй\x03\x1b[C\r\x7f\x1b[H");
+        let finger = |id: u64, phase, x: f32, y: f32| softkeys::touch(&TouchEvent { id: TouchId(id), phase, position: point(px(x), px(y)), ..Default::default() });
+        assert!(!finger(3, Started, 300., top - 20.), "над клавишами касание идёт терминалу");
+        // Под меню клавиатура молчит, а на странице уступает и потом возвращается.
+        s.root(|r, cx| r.handle(UiCommand::OpenContextMenu, cx));
+        s.draw();
+        assert!(!finger(4, Started, 300., top + 60.));
+        s.root(|r, cx| r.handle(UiCommand::CancelModal, cx));
+        s.root(|r, cx| r.handle_page(PageCmd::OpenMod(pages::PageKind::Settings), cx));
+        s.draw();
+        s.shot("l6-settings");
+        assert!(!softkeys::shown());
+        s.root(|r, cx| r.handle_page(PageCmd::Close, cx));
+        (0..2).for_each(|_| s.draw());
+        assert!(softkeys::shown());
+        tap("спрятать");
+        s.draw();
+        assert!(!softkeys::shown() && !s.root(|r, _| r.keyboard_shown));
+
+        data.ask("mem");
+        data.refresh();
+        (0..3).for_each(|_| s.draw());
+        s.shot("l7-card");
+        widget_view::close();
+        s.root(|r, cx| r.handle(UiCommand::OpenDrawer, cx));
+        s.draw();
+        s.shot("l8-drawer");
+        widgets::set_enabled(false);
+    }, |_, _, _| {});
+}
+
+/// Прозрачная панель внизу, телефон стоит прямо.
+#[test]
+fn glass_keys_do_not_hide_the_cursor() {
+    screen(|s| {
+        let rows = |s: &Screen| lock(&s.core).sessions.active().unwrap().parser.screen().size().0;
+        s.root(|r, _| (r.page, r.glass_keys) = (ToolbarPage::ExtraKeys, false));
+        s.draw();
+        let before = rows(s);
+        s.root(|r, _| r.glass_keys = true);
+        s.draw();
+        assert!(rows(s) > before + 3, "терминал под клавишами");
+        for i in 0..80 {
+            lock(&s.core).sessions.active_mut().unwrap().feed(format!("{i:>3}  drwxr-xr-x  /usr/share/doc/{i}\r\n").as_bytes());
+        }
+        s.draw();
+        s.shot("g1-bottom");
+        lock(&s.core).sessions.active_mut().unwrap().feed(b"\x1b[H");
+        s.draw();
+        s.shot("g2-through");
+        s.root(|r, _| r.dark = false);
+        s.draw();
+        s.shot("g3-light");
+    });
+}
+
+/// Клавиатура телефона поверх терминала, телефон стоит прямо.
+#[test]
+fn phone_keyboard_types_over_the_terminal() {
+    screen(|s| {
+        i18n::set(i18n::Lang::Ru);
+        let (tx, typed) = std::sync::mpsc::channel();
+        {
+            let mut c = lock(&s.core);
+            let session = c.sessions.active_mut().unwrap();
+            (session.running, session.writer_tx) = (true, Some(tx));
+            for i in 0..80 {
+                session.feed(format!("{i:>3}  drwxr-xr-x  /usr/share/doc/{i}\r\n").as_bytes());
+            }
+            session.feed(b"user@arch ~ > ");
+        }
+        s.root(|r, _| r.page = ToolbarPage::ExtraKeys);
+        s.draw();
+        let rows = |s: &Screen| lock(&s.core).sessions.active().unwrap().parser.screen().size().0;
+        // Прозрачной панели терминал места не уступает, обычной уступает, а клавиатуре никогда.
+        for glass in [true, false] {
+            s.root(|r, _| r.glass_keys = glass);
+            s.draw();
+            let before = rows(s);
+            s.root(|r, _| { r.own_keyboard = true; r.set_keyboard(true) });
+            (0..2).for_each(|_| s.draw());
+            assert!(softkeys::shown() && rows(s) == before, "{glass}");
+            s.shot(if glass { "k1-glass" } else { "k2-solid" });
+            s.root(|r, _| r.set_keyboard(false));
+        }
+        s.root(|r, cx| { r.handle(UiCommand::ToggleGlassKeys, cx); r.set_keyboard(true) });
+        (0..2).for_each(|_| s.draw());
+        assert!(s.root(|r, _| r.glass_keys));
+
+        typed.try_iter().for_each(drop);
+        let sent = || String::from_utf8(typed.try_iter().flatten().collect()).unwrap();
+        let finger = |id: u64, phase, name: &str, dx: f32| {
+            let position = softkeys::spot(name) + point(px(dx), px(0.));
+            assert!(softkeys::touch(&TouchEvent { id: TouchId(id), phase, position, ..Default::default() }), "{name} {phase:?}");
+        };
+        let tap = |name: &str| {
+            // Место запоминается: страница меняется уже при касании.
+            let position = softkeys::spot(name);
+            for phase in [Started, Ended] {
+                assert!(softkeys::touch(&TouchEvent { id: TouchId(9), phase, position, ..Default::default() }), "{name}");
+            }
+        };
+        let hold = || std::thread::sleep(std::time::Duration::from_millis(330));
+        // Буква набирается, когда палец поднят, а на экране видна сразу.
+        finger(1, Started, "й", 0.);
+        assert_eq!(sent(), "");
+        s.draw();
+        s.shot("k3-pressed");
+        lock(&s.core).ui.keys_look = softkeys::Look::Outline;
+        s.draw();
+        s.shot("k3-outline");
+        // На светлом терминале клавиши тёмные по светлому.
+        let night = std::mem::replace(&mut lock(&s.core).config.palette, crate::config::ColorPalette::default_light());
+        s.draw();
+        s.shot("k3-outline-light");
+        lock(&s.core).ui.keys_look = softkeys::Look::Neon;
+        s.draw();
+        s.shot("k3-neon-light");
+        lock(&s.core).config.palette = night;
+        // Снимок рисуется долго, нажатие за это время стало бы долгим. Отменённое не набирает ничего.
+        finger(1, Cancelled, "й", 0.);
+        assert_eq!(sent(), "");
+        tap("й");
+        assert_eq!(sent(), "й");
+        // Быстрый набор: второй палец лёг раньше, чем поднялся первый.
+        finger(1, Started, "е", 0.);
+        finger(2, Started, "н", 0.);
+        finger(2, Ended, "н", 0.);
+        finger(1, Ended, "е", 0.);
+        // Палец съехал на соседнюю букву.
+        finger(1, Started, "к", 0.);
+        finger(1, Moved, "у", 0.);
+        finger(1, Ended, "у", 0.);
+        assert_eq!(sent(), "ену");
+        // Долгое нажатие: сразу цифра из угла, до следующего варианта надо довести палец.
+        finger(1, Started, "е", 0.);
+        hold();
+        s.draw();
+        s.shot("k4-variants");
+        finger(1, Ended, "е", 0.);
+        finger(1, Started, "е", 0.);
+        hold();
+        finger(1, Moved, "е", 38.);
+        finger(1, Ended, "е", 38.);
+        assert_eq!(sent(), "5ё");
+        finger(1, Started, ".", 0.);
+        hold();
+        s.draw();
+        s.shot("k4-dot");
+        finger(1, Ended, ".", 0.);
+        assert_eq!(sent().chars().count(), 1);
+        // Палец по пробелу двигает курсор, сам пробел при этом не набирается.
+        finger(1, Started, "пробел", 0.);
+        finger(1, Moved, "пробел", 25.);
+        finger(1, Moved, "пробел", 8.);
+        finger(1, Ended, "пробел", 8.);
+        assert_eq!(sent(), "\x1b[C\x1b[C\x1b[D");
+        tap("пробел");
+        // Shift держат: заглавные идут, пока палец на нём.
+        finger(1, Started, "shift", 0.);
+        tap("й");
+        tap("ц");
+        s.draw();
+        s.shot("k5-shift");
+        finger(1, Ended, "shift", 0.);
+        tap("й");
+        assert_eq!(sent(), " ЙЦй");
+        // Стирание повторяется, пока держат.
+        finger(1, Started, "стереть", 0.);
+        std::thread::sleep(std::time::Duration::from_millis(480));
+        finger(1, Ended, "стереть", 0.);
+        let erased = sent();
+        assert!(erased.len() >= 3 && erased.chars().all(|c| c == '\x7f'), "{erased:?}");
+        // Символы и цифры; пробел возвращает буквы.
+        tap("?123");
+        s.draw();
+        s.shot("k6-symbols");
+        tap("/");
+        tap("=\\<");
+        s.draw();
+        s.shot("k7-more");
+        tap("|");
+        tap("?123");
+        tap("1234");
+        s.draw();
+        s.shot("k8-digits");
+        tap("7");
+        tap("АБВ");
+        tap("?123");
+        tap("пробел");
+        tap("й");
+        assert_eq!(sent(), "/|7 й");
+        // Полоска: вторая половина, кнопка прозрачности.
+        tap("Esc");
+        tap("ещё");
+        s.draw();
+        s.shot("k9-strip");
+        tap("End");
+        assert_eq!(sent(), "\x1b\x1b[F");
+        tap("стекло");
+        s.draw();
+        assert!(!s.root(|r, _| r.glass_keys));
+        // Английский, непрозрачная, светлая тема.
+        tap("ещё");
+        tap("язык");
+        s.root(|r, _| r.dark = false);
+        s.draw();
+        s.shot("k10-light");
+        // У самой кромки экрана касание тоже достаётся букве.
+        for phase in [Started, Ended] {
+            let position = point(px(1.), softkeys::spot("a").y);
+            assert!(softkeys::touch(&TouchEvent { id: TouchId(1), phase, position, ..Default::default() }));
+        }
+        assert_eq!(sent(), "a");
+        // Долгое нажатие на язык возвращает клавиатуру Android, и выбор запоминается.
+        finger(1, Started, "язык", 0.);
+        hold();
+        finger(1, Ended, "язык", 0.);
+        s.draw();
+        assert!(!softkeys::shown() && s.root(|r, _| r.keyboard_shown && !r.own_keyboard));
+        assert_eq!(sent(), "");
+        // Вид прозрачной клавиатуры выбирается в настройках.
+        pages::open(&s.core, pages::PageKind::Settings);
+        lock(&s.core).pages.field = "клавиатур".into();
+        s.root(|r, cx| r.handle_page(PageCmd::KeysLook(softkeys::Look::Outline), cx));
+        s.draw();
+        s.shot("k11-settings");
+        assert_eq!(lock(&s.core).ui.keys_look, softkeys::Look::Outline);
+    });
+}
+
+/// Скачанный язык встаёт на глобус, удалённый с него пропадает.
+#[test]
+fn downloaded_languages_join_the_keyboard() {
+    screen(|s| {
+        i18n::set(i18n::Lang::Ru);
+        let list = |s: &str| s.chars().map(|c| if c == ' ' { "\n".into() } else { format!("{c}\n") }).collect::<String>();
+        layouts::put_for_test("uk", &list("йцукенгшщзхї фівапролджє ячсмитьбю"), "[popup_keys]\nг ґ\n[labels]\nalphabet: АБВ");
+        layouts::put_for_test("es", &list("qwertyuiop asdfghjkl zxcvbnm"), "[extra_keys]\n2: ñ");
+        layouts::put_for_test("kk", &list("ёӑӗҫӳъ-!?' йцукенгшщзх фывапролджэ ячсмитьбю"), "");
+        let (tx, typed) = std::sync::mpsc::channel();
+        {
+            let mut c = lock(&s.core);
+            let session = c.sessions.active_mut().unwrap();
+            (session.running, session.writer_tx) = (true, Some(tx));
+        }
+        // Пока её не включили в настройках, открывается клавиатура Android.
+        s.root(|r, _| r.set_keyboard(true));
+        s.draw();
+        assert!(!softkeys::shown());
+        s.root(|r, _| { (r.glass_keys, r.own_keyboard) = (false, true); r.set_keyboard(true) });
+        (0..2).for_each(|_| s.draw());
+        typed.try_iter().for_each(drop);
+        let sent = || String::from_utf8(typed.try_iter().flatten().collect()).unwrap();
+        let tap = |name: &str| {
+            let position = softkeys::spot(name);
+            for phase in [Started, Ended] {
+                assert!(softkeys::touch(&TouchEvent { id: TouchId(9), phase, position, ..Default::default() }), "{name}");
+            }
+        };
+        // По кругу: русский, английский, затем скачанные по названию.
+        ["язык", "q", "язык", "ñ"].map(tap);
+        s.draw();
+        s.shot("y1-spanish");
+        ["язык", "ї", "Ctrl", "с"].map(tap);
+        s.draw();
+        s.shot("y2-ukrainian");
+        ["язык", "ӑ", "м"].map(tap);
+        s.draw();
+        s.shot("y3-four-rows");
+        assert_eq!(sent(), "qñї\x03ӑм");
+        assert_eq!(layouts::last().as_deref(), Some("kk"));
+        layouts::remove("kk");
+        softkeys::forget();
+        for text in [
+            "el Γειά σου Κόσμε", "vi Xin chào thế giới", "kk Сәлем, әлем! Қазақша ұйқы ғылым", "cv Чӑвашла ҫӳлӗ ӑҫта", "az Salam, dünya ə ğ ı İ ş",
+            "kab Azul a ameɣrad ɛ ḍ ǧ", "mk Здраво свету ѓ ќ љ њ џ ѕ", "eo Saluton ĉ ĝ ĥ ĵ ŝ ŭ", "pl Zażółć gęślą jaźń", "uz Salom oʻzbek gʻ",
+        ] {
+            lock(&s.core).sessions.active_mut().unwrap().feed(format!("{text}|\r\n").as_bytes());
+        }
+        s.root(|r, _| r.set_keyboard(false));
+        s.draw();
+        s.shot("y0-scripts");
+        s.root(|r, _| { r.own_keyboard = true; r.set_keyboard(true) });
+        s.draw();
+        tap("й");
+        ["язык", "q", "язык", "язык", "ї", "язык", "й"].map(tap);
+        assert_eq!(sent(), "йqїй");
+
+        lock(&s.core).pages.kind = Some(pages::PageKind::Keyboard);
+        s.draw();
+        s.shot("y4-page");
+        lock(&s.core).pages.field = "нем".into();
+        s.root(|r, _| r.dark = false);
+        s.draw();
+        s.shot("y5-search");
+        std::fs::remove_dir_all(layouts::dir()).unwrap();
     });
 }
 
@@ -150,7 +524,8 @@ fn caret_blinks_only_while_a_field_is_open() {
             let start = Instant::now();
             let (mut last, mut views, mut flips) = (frame(), vec![], 0);
             views.push(last.clone());
-            while start.elapsed() < Duration::from_millis(1900) {
+            // На занятом телефоне кадры редкие, поэтому ждём мигания, а не время.
+            while flips < 3 && start.elapsed() < Duration::from_secs(12) {
                 std::thread::sleep(Duration::from_millis(30));
                 let now = frame();
                 if now != last {
@@ -162,7 +537,8 @@ fn caret_blinks_only_while_a_field_is_open() {
                 }
             }
             assert_eq!(views.len(), 2, "меняется только курсор");
-            assert!((2..=3).contains(&flips), "{flips}");
+            let took = start.elapsed();
+            assert!(flips == 3 && took > Duration::from_millis(1100), "{flips} за {took:?}");
             lock(&core).editor = None;
             let start = Instant::now();
             while start.elapsed() < Duration::from_millis(800) {

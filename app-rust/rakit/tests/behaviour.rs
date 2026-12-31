@@ -278,6 +278,84 @@ fn wheel_and_touch_scroll() {
     assert_eq!(p.actions(), ["hit()"]);
 }
 
+/// Лента и палец на ней: взмах, время кадра, полёт до остановки.
+#[test]
+fn flings_carry_the_page() {
+    let list = |ratio: f32| {
+        let rows = "<div class=r><b>Строка</b></div>".repeat(400);
+        let mut p = page("#s { height: 300px; overflow: auto } .r { height: 33.3px; margin: 2.2px; background-color: #123 }", &format!("<div id=s>{rows}</div>"));
+        p.ui.set_viewport(400.0, 300.0, ratio);
+        p.ui.update(0.0);
+        p.ui.set_pointer(1, true);
+        p
+    };
+    // Взмах: палец идёт со скоростью `v`, событие раз в 8 мс, кадр раз в `frame` событий.
+    let flick = |p: &mut Page, at: &mut f64, v: f32, frame: usize| {
+        p.ui.set_time(*at);
+        p.ui.pointer_move(20.0, 280.0);
+        p.ui.pointer_button(Button::Primary, true);
+        for i in 1..=10 {
+            *at += 0.008;
+            p.ui.set_time(*at);
+            p.ui.pointer_move(20.0, 280.0 - v * 0.008 * i as f32);
+            if i % frame == 0 {
+                p.ui.update(0.008 * frame as f32);
+            }
+        }
+        *at += 0.004;
+        p.ui.set_time(*at);
+        p.ui.pointer_button(Button::Primary, false);
+    };
+    let fly = |p: &mut Page, dt: f32| {
+        let from = p.ui.scroll(p.id("s")).unwrap().1;
+        let mut n = 0;
+        while p.ui.moving_by_hand() {
+            p.ui.update(dt);
+            n += 1;
+            assert!(n < 2000);
+        }
+        (p.ui.scroll(p.id("s")).unwrap().1 - from, n as f32 * dt)
+    };
+    // Путь зависит от взмаха, а не от того, как часто рисуются кадры.
+    let mut far = vec![];
+    for (frame, dt) in [(1, 0.008), (2, 0.016), (7, 0.05)] {
+        let mut p = list(2.8125);
+        flick(&mut p, &mut 1.0, 2000.0, frame);
+        let (path, time) = fly(&mut p, dt);
+        assert!((750.0..900.0).contains(&path) && (0.8..1.1).contains(&time), "{path} за {time}");
+        far.push(path);
+    }
+    assert!(far.iter().all(|f| (f - far[0]).abs() < 5.0), "{far:?}");
+    // Второй взмах вдогонку летит дальше первого.
+    let (mut p, mut at) = (list(2.8125), 1.0);
+    flick(&mut p, &mut at, 2000.0, 2);
+    (0..6).for_each(|_| drop(p.ui.update(0.016)));
+    at += 0.1;
+    flick(&mut p, &mut at, 2000.0, 2);
+    let more = fly(&mut p, 0.016).0;
+    assert!(more > far[0] * 1.8, "{more}");
+    // Палец остановился и отпущен: страница стоит.
+    let mut p = list(2.8125);
+    p.ui.set_time(1.0);
+    p.ui.pointer_move(20.0, 280.0);
+    p.ui.pointer_button(Button::Primary, true);
+    p.ui.pointer_move(20.0, 100.0);
+    p.ui.set_time(1.2);
+    p.ui.pointer_button(Button::Primary, false);
+    assert!(!p.ui.moving_by_hand());
+    // Соседние строки не дрожат: при любой прокрутке промежутки на экране те же.
+    let s = p.id("s");
+    let rows = p.ui.query_all(p.doc, ".r").unwrap();
+    let mut gaps = std::collections::HashSet::new();
+    for i in 0..200 {
+        p.ui.set_scroll(s, 0.0, 100.0 + i as f32 * 0.37);
+        p.ui.update(0.0);
+        let y = |i: usize| (p.ui.bounds(rows[i]).unwrap().y * 2.8125).round() as i32;
+        gaps.insert((y(5) - y(4), y(6) - y(5), y(7) - y(6)));
+    }
+    assert_eq!(gaps.len(), 1, "{gaps:?}");
+}
+
 #[test]
 fn page_text_selection() {
     let mut p = page("#n { user-select: none }", "<p id=a style=\"margin:0\">hello world</p><p id=n style=\"margin:0\">no</p>");

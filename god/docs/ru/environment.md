@@ -1,4 +1,4 @@
-# Окружение God Terminal
+# Окружение God Termux
 
 ## Два окружения
 
@@ -51,4 +51,4 @@ Chromium (`pacman -S chromium`) запускается командой `chromiu
 | `termux-open --send ФАЙЛ` | «Поделиться» |
 | `widget …` | виджеты над терминалом, см. `widgets.md` |
 
-Файлы, отправленные в God Terminal через «Поделиться», попадают в `~/downloads`.
+Файлы, отправленные в God Termux через «Поделиться», попадают в `~/downloads`.

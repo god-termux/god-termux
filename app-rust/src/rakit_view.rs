@@ -38,6 +38,7 @@ pub struct View {
     pub tiles: Tiles<Arc<RenderImage>>,
     ops: Vec<Op<Arc<RenderImage>>>,
     last: Instant,
+    born: Instant,
     /// Касание: начало и место, пока оно не стало протяжкой.
     pub hold: Option<(Instant, Point<Pixels>)>,
     /// Где документ стоит в окне.
@@ -68,6 +69,7 @@ impl View {
             tiles: Tiles::default(),
             ops: vec![],
             last: Instant::now(),
+            born: Instant::now(),
             hold: None,
             at: Point::default(),
             still: 0,
@@ -225,6 +227,7 @@ fn listen(slot: Slot, hitbox: Hitbox, at: Point<Pixels>, on: Typing, window: &mu
         let (x, y) = local(ev.position);
         let typing = with(slot, |s| {
             s.ui.set_pointer(1, true);
+            s.ui.set_time(s.born.elapsed().as_secs_f64());
             match ev.phase {
                 TouchPhase::Started => {
                     s.ui.pointer_move(x, y);

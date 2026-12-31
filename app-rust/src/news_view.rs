@@ -206,7 +206,7 @@ fn model(seen: &Seen) -> Map {
         (Step::Latest, _) => tr("Новее ничего нет", "Nothing newer"),
         _ => tr("Установлена", "Installed"),
     };
-    let title = if build == 0 { "God Terminal".to_string() } else { trf!("Сборка {}", "Build {}", build) };
+    let title = if build == 0 { "God Termux".to_string() } else { trf!("Сборка {}", "Build {}", build) };
     let commit_list = shown.as_ref().map_or(&[][..], |r| &r.commits);
     let old = seen.history.builds.iter().filter(|r| r.build != build).take(20);
     let history = list(old.map(|r| {
@@ -226,8 +226,8 @@ fn model(seen: &Seen) -> Map {
         ("load", trf!("Скачать, {} МБ", "Download, {} MB", mib(size)).into()),
         ("install", tr("Установить", "Install").into()),
         ("dsu", tr("Поставить через dsu", "Install through dsu").into()),
-        ("dsu_hint", tr("Без вопросов Android, через беспроводную отладку. God Terminal закроется и откроется сам", "No questions from Android, through wireless debugging. God Terminal closes and opens again by itself").into()),
-        ("installing", tr("Сейчас God Terminal закроется и откроется уже новым", "God Terminal is about to close and open again, already updated").into()),
+        ("dsu_hint", tr("Без вопросов Android, через беспроводную отладку. God Termux закроется и откроется сам", "No questions from Android, through wireless debugging. God Termux closes and opens again by itself").into()),
+        ("installing", tr("Сейчас God Termux закроется и откроется уже новым", "God Termux is about to close and open again, already updated").into()),
         ("stop", tr("Остановить", "Stop").into()),
         ("check", tr("Проверить сейчас", "Check now").into()),
         ("notes", if has_news { tr("Что нового", "What’s new") } else { tr("Что в этой сборке", "What’s in this build") }.into()),

@@ -22,6 +22,7 @@ use crate::{
     ui_chrome::UiCommand,
     lock,
     paths::paths,
+    softkeys::Look,
     theme::argb,
     Shared,
 };
@@ -35,6 +36,8 @@ pub enum PageKind {
     Arch,
     Glibc,
     Widgets,
+    /// Языки своей клавиатуры.
+    Keyboard,
     Update,
     /// Страница пользователя на HTML и CSS.
     Rakit,
@@ -79,6 +82,9 @@ pub struct SettingsInfo {
     pub keep_screen: bool,
     pub status_bar: bool,
     pub nav_bar: bool,
+    pub glass_keys: bool,
+    pub own_keyboard: bool,
+    pub keys_look: Look,
     pub toolbar_nav: bool,
     pub show_pane_titles: bool,
     pub profiler: bool,
@@ -122,11 +128,14 @@ pub enum PageCmd {
     ToSearch,
     ClearField,
     Language(Lang),
+    KeysLook(Look),
     ToggleMod { name: String, builtin: bool, on: bool },
     /// Показать или спрятать один виджет.
     ShowWidget { name: String, on: bool },
     /// Положить `AGENTS.md` и `docs` в эту папку.
     WidgetDocs(String),
+    KeyboardGet(String),
+    KeyboardDrop(String),
     UpdateCheck,
     UpdateLoad,
     UpdateStop,
@@ -346,8 +355,8 @@ fn settings_are_found_in_both_languages() {
     assert_eq!(find("РАЗМЕР шрифта"), ["st-font", "st-style"]);
     assert_eq!(find("темная тема"), ["st-dark"]);
     assert_eq!(find("dark"), ["st-dark"]);
-    assert_eq!(find("язык"), ["st-lang"]);
-    assert_eq!(find("lang"), ["st-lang"]);
+    assert_eq!(find("язык"), ["st-lang", "st-langs"]);
+    assert_eq!(find("lang"), ["st-lang", "st-langs"]);
     assert_eq!(find("отладка"), ["st-adb"]);
     assert_eq!(find("debugging"), ["st-adb"]);
     assert!(find("нетакогослова").is_empty());
@@ -534,7 +543,7 @@ pub fn refresh(core: &Shared) {
     std::thread::spawn(move || {
         let _p = crate::prof::scope("page.load");
         match kind {
-            PageKind::Prefix => {}
+            PageKind::Prefix | PageKind::Keyboard => {}
             // Номер сборки узнаётся здесь, чтобы не спрашивать Android при рисовании.
             PageKind::Update => {
                 crate::update::installed();
@@ -724,6 +733,7 @@ pub fn handle(core: &Shared, cmd: PageCmd) -> PageEffect {
     match cmd {
         PageCmd::Ui(_) => {}
         PageCmd::ClearField => lock(core).pages.field.clear(),
+        PageCmd::KeysLook(look) => lock(core).ui.keys_look = look,
         PageCmd::Language(lang) => {
             crate::i18n::set(lang);
             lock(core).ui.language = lang;
@@ -757,6 +767,8 @@ pub fn handle(core: &Shared, cmd: PageCmd) -> PageEffect {
             let lang = if crate::i18n::english() { "en" } else { "ru" };
             run_command(core, format!("widget docs {dir}"), ["widget", "docs", &dir, "--lang", lang].map(String::from).into());
         }
+        PageCmd::KeyboardGet(code) => crate::layouts::download(core, &code),
+        PageCmd::KeyboardDrop(code) => crate::layouts::remove(&code),
         PageCmd::UpdateCheck => crate::update::check(core, true),
         PageCmd::UpdateLoad => crate::update::download(core, false),
         PageCmd::UpdateStop => crate::update::stop(),
@@ -1206,6 +1218,17 @@ const ENTRIES: &[Entry] = &[
     entry("st-status-bar", LOOK, ("Строка состояния Android", "Android status bar"),
         ("Время, связь и заряд сверху. Без неё виджеты встают на её место, свайп от края показывает её ненадолго", "Time, signal and battery at the top. Without it the widgets take its place, swipe from the edge to see it for a moment"),
         "панель верхняя полный экран спрятать скрыть часы батарея hide top panel full screen clock battery"),
+    entry("st-glass", LOOK, ("Прозрачные клавиши", "See-through keys"),
+        ("Терминал виден сквозь панель внизу. Если строка с курсором под клавишами, она повторяется наверху экрана", "The terminal shows through the bottom panel. When the cursor line is under the keys, it is repeated at the top of the screen"),
+        "панель меню снизу прозрачность стекло transparent glass panel toolbar"),
+    entry("st-own-keys", LOOK, ("Своя клавиатура поверх терминала", "Own keyboard over the terminal"),
+        ("Терминал под ней не сжимается. Долгое нажатие открывает варианты, палец по пробелу двигает курсор. Без неё откроется клавиатура Android", "The terminal does not shrink under it. A long press opens variants, sliding on the space bar moves the cursor. Without it the Android keyboard opens"),
+        "клавиатура экранная прозрачная ввод раскладка keyboard on-screen layout heliboard"),
+    entry("st-keys-look", LOOK, ("Вид прозрачной клавиатуры", "Look of the see-through keyboard"), ("", ""),
+        "неон контуры стекло свечение цвет neon outline glow glass colour color"),
+    entry("st-langs", LOOK, ("Языки клавиатуры", "Keyboard languages"),
+        ("Для своей клавиатуры: скачать украинский, немецкий, казахский и другие", "For the own keyboard: download Ukrainian, German, Kazakh and others"),
+        "раскладка язык ввод скачать layout input language download heliboard"),
     entry("st-nav-bar", LOOK, ("Кнопки навигации Android", "Android navigation bar"),
         ("«Назад», «Домой» и «Недавние» снизу. Без них есть свайп от нижнего края", "Back, Home and Recents at the bottom. Without them swipe up from the bottom edge"),
         "панель нижняя полный экран спрятать скрыть hide bottom panel full screen gestures"),
@@ -1318,25 +1341,29 @@ fn settings(p: &Pal, d: &PageData, mut col: gpui::Div, on: PageSink) -> gpui::Di
         let toggle = |on_state: bool, cmd: UiCommand| toggle_row(p, e.id, title, sub, on_state, PageCmd::Ui(cmd), on.clone()).into_any_element();
         let nav = |sub: &str, cmd: PageCmd| nav_row(p, e.id, title, sub, cmd, on.clone()).into_any_element();
         let page = |kind: PageKind| nav(sub, PageCmd::OpenMod(kind));
+        let choice = |all: &[(&'static str, &'static str, bool, PageCmd)]| {
+            let all = all.iter().map(|(id, name, chosen, cmd)| {
+                let button = button(*id, *name, *chosen, p, cmd.clone(), on.clone());
+                div().flex_auto().child(button.px(px(8.0)).text_size(px(13.0)))
+            });
+            div().py(px(8.0)).child(label(title, 15.0, p.text, true)).child(div().flex().gap(px(8.0)).children(all)).into_any_element()
+        };
         let row = match e.id {
             "st-wake" => toggle(st.wake_lock, UiCommand::ToggleWakeLock),
             "st-keep" => toggle(st.keep_screen, UiCommand::ToggleKeepScreenOn),
             "st-storage" => nav(if st.storage { tr("Доступ есть, папки в ~/storage", "Allowed, folders are in ~/storage") } else { sub }, PageCmd::RequestStorage),
             "st-background" => nav(if st.background { tr("Без ограничений", "No restrictions") } else { sub }, PageCmd::RequestBackground),
-            "st-lang" => {
-                let mut row = div().py(px(8.0)).child(label(title, 15.0, p.text, true));
-                let mut all = div().flex().gap(px(8.0));
-                // Названия языков пишутся на них самих, чтобы свой можно было найти.
-                for (id, name, lang) in [("lang-auto", tr("Как в телефоне", "As on the phone"), Lang::Auto), ("lang-ru", "Русский", Lang::Ru), ("lang-en", "English", Lang::En)] {
-                    let button = button(id, name, st.language == lang, p, PageCmd::Language(lang), on.clone());
-                    all = all.child(div().flex_auto().child(button.px(px(8.0)).text_size(px(13.0))));
-                }
-                row = row.child(all);
-                row.into_any_element()
-            }
+            // Названия языков пишутся на них самих, чтобы свой можно было найти.
+            "st-lang" => choice(&[("lang-auto", tr("Как в телефоне", "As on the phone"), Lang::Auto), ("lang-ru", "Русский", Lang::Ru), ("lang-en", "English", Lang::En)]
+                .map(|(id, name, lang)| (id, name, st.language == lang, PageCmd::Language(lang)))),
+            "st-keys-look" => choice(&[("look-neon", tr("Неон", "Neon"), Look::Neon), ("look-outline", tr("Контуры", "Outline"), Look::Outline)]
+                .map(|(id, name, look)| (id, name, st.keys_look == look, PageCmd::KeysLook(look)))),
             "st-dark" => toggle(st.dark, UiCommand::ToggleDarkTheme),
             "st-status-bar" => toggle(st.status_bar, UiCommand::ToggleStatusBar),
             "st-nav-bar" => toggle(st.nav_bar, UiCommand::ToggleNavBar),
+            "st-glass" => toggle(st.glass_keys, UiCommand::ToggleGlassKeys),
+            "st-own-keys" => toggle(st.own_keyboard, UiCommand::ToggleOwnKeyboard),
+            "st-langs" => page(PageKind::Keyboard),
             "st-nav" => toggle(st.toolbar_nav, UiCommand::ToggleToolbarNav),
             "st-pane-titles" => toggle(st.show_pane_titles, UiCommand::TogglePaneTitles),
             "st-font" => {
@@ -1395,14 +1422,14 @@ fn close_group(p: &Pal, col: gpui::Div, group: Option<(Both, gpui::Div)>) -> gpu
     }
 }
 
-pub fn render_page(
-    d: &PageData,
-    dark: bool,
-    scroll: &ScrollHandle,
-    safe_top: Pixels,
-    safe_bottom: Pixels,
-    on: PageSink,
-) -> Option<AnyElement> {
+pub fn render_page(d: &PageData, dark: bool, scroll: &ScrollHandle, edges: gpui::Edges<Pixels>, on: PageSink) -> Option<AnyElement> {
+    let page = page(d, dark, scroll, edges.top, edges.bottom, on)?;
+    // Телефон боком: по краям камера и кнопки Android.
+    let inside = div().absolute().inset_0().left(edges.left).right(edges.right).child(page);
+    Some(div().absolute().inset_0().bg(pal(dark).bg).occlude().child(inside).into_any_element())
+}
+
+fn page(d: &PageData, dark: bool, scroll: &ScrollHandle, safe_top: Pixels, safe_bottom: Pixels, on: PageSink) -> Option<AnyElement> {
     let kind = d.kind?;
     let _p = crate::prof::scope("ui.page");
     let p = pal(dark);
@@ -1437,6 +1464,7 @@ pub fn render_page(
         PageKind::Arch => ("Arch Linux ARM", tr("Оболочка по умолчанию и пакеты", "Default shell and packages")),
         PageKind::Glibc => (tr("Совместимость Linux", "Linux compatibility"), tr("glibc Arch Linux ARM и пути FHS", "Arch Linux ARM glibc and FHS paths")),
         PageKind::Widgets => (tr("Виджеты", "Widgets"), tr("Полоска над терминалом", "A strip above the terminal")),
+        PageKind::Keyboard => (tr("Языки клавиатуры", "Keyboard languages"), tr("Глобус на клавиатуре переключает их по кругу", "The globe on the keyboard cycles through them")),
         PageKind::Update | PageKind::Rakit => return None,
     };
     // В настройках внизу место для кнопки поиска, иначе она накрыла бы последнюю строку.
@@ -1498,6 +1526,57 @@ pub fn render_page(
                         )),
                 );
             }
+        }
+        PageKind::Keyboard => {
+            let state = crate::layouts::state();
+            let english = crate::i18n::english();
+            let find = d.field.trim().to_lowercase();
+            col = col.child(field(&p, d, tr("Найти язык", "Find a language"), on.clone()));
+            if !state.error.is_empty() {
+                col = col.child(card_toned(p.err.opacity(0.13), p.err.opacity(0.4)).child(label(trf!("Не скачалось. {}", "Not downloaded. {}", state.error), 13.0, p.text, false)));
+            }
+            let line = |name: &str, about: &str, end: gpui::AnyElement| {
+                div().flex().items_center().py(px(8.0)).child(
+                    div().flex_1().min_w(px(0.0)).flex().flex_col()
+                        .child(label(name.to_string(), 15.0, p.text, true))
+                        .child(label(about.to_string(), 12.0, p.sub, false)),
+                ).child(end)
+            };
+            let mut ready = card(&p);
+            if find.is_empty() {
+                for (name, about) in [("Русский", tr("встроен", "built in")), ("English", tr("встроен", "built in"))] {
+                    ready = ready.child(line(name, about, div().into_any_element()));
+                }
+            }
+            let (mut rest, mut some) = (card(&p), [find.is_empty(), false]);
+            for item in crate::layouts::ITEMS {
+                let about = if english { item.en } else { item.ru };
+                if !find.is_empty() && ![item.name, item.ru, item.en, item.code].iter().any(|t| t.to_lowercase().contains(&find)) {
+                    continue;
+                }
+                let have = crate::layouts::have(item.code);
+                let end = if state.busy.contains(&item.code) {
+                    label(tr("Скачивается…", "Downloading…"), 13.0, p.sub, false).into_any_element()
+                } else {
+                    let (text, cmd) = if have {
+                        (tr("Удалить", "Remove"), PageCmd::KeyboardDrop(item.code.into()))
+                    } else {
+                        (tr("Скачать", "Download"), PageCmd::KeyboardGet(item.code.into()))
+                    };
+                    div().w(px(104.0)).child(button(format!("kb-{}", item.code), text, false, &p, cmd, on.clone()).mt(px(0.0)).py(px(7.0)).px(px(4.0)).text_size(px(13.0))).into_any_element()
+                };
+                let row = line(item.name, about, end);
+                if have {
+                    (ready, some[0]) = (ready.child(row), true);
+                } else {
+                    (rest, some[1]) = (rest.child(row), true);
+                }
+            }
+            col = col
+                .when(some[0], |c| c.child(section(&p, tr("НА КЛАВИАТУРЕ", "ON THE KEYBOARD"))).child(ready))
+                .when(some[1], |c| c.child(section(&p, tr("МОЖНО СКАЧАТЬ", "AVAILABLE"))).child(rest))
+                .when(some == [false; 2], |c| c.child(label(tr("Ничего не нашлось", "Nothing found"), 15.0, p.sub, false).pt(px(24.0)).pl(px(4.0))))
+                .child(label(tr("Раскладки берутся с GitHub из проекта HeliBoard, один язык — несколько килобайт.", "Layouts come from the HeliBoard project on GitHub, a language is a few kilobytes."), 12.0, p.sub, false).pt(px(12.0)).pl(px(4.0)));
         }
         PageKind::Widgets => {
             let on_now = crate::widgets::enabled();

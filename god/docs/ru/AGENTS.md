@@ -1,4 +1,4 @@
-# God Terminal: где вы работаете
+# God Termux: где вы работаете
 
 Это терминал на Android-телефоне. Обычная вкладка открывает Arch Linux ARM (aarch64) без root и без виртуальной машины.
 Проверить: `$PREFIX` указывает в папку приложения, например `/data/data/dev.godtty/files/usr`.

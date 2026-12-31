@@ -188,14 +188,14 @@ impl Meter {
         put("history", bars(self.memory_history.iter(), 100.0));
         let part = |name: &str, hint: &str, kb: u64, color: &str| part(name, hint, show(kb), kb as f32 / m.total as f32 * 100.0, color);
         put("parts", Value::list([
-            part(tr("Терминал", "Terminal"), tr("God Terminal и запущенные в нём программы", "God Terminal and the programs running in it"), terminal, OURS),
+            part(tr("Терминал", "Terminal"), tr("God Termux и запущенные в нём программы", "God Termux and the programs running in it"), terminal, OURS),
             part(tr("Android и приложения", "Android and apps"), tr("всё остальное, что открыто на телефоне", "everything else that is open on the phone"), m.anon - terminal, OTHERS),
             part(tr("Система и драйверы", "System and drivers"), tr("ядро, экран, видеокарта, сжатая подкачка", "kernel, screen, GPU, compressed swap"), system, SYSTEM),
             part(tr("Кэш файлов", "File cache"), tr("освободится сам, когда понадобится место", "is freed when the space is needed"), m.cache, CACHE),
             part(tr("Свободно", "Free"), "", m.free, FREE),
         ]));
         let mut rows = vec![heading(tr("Программы терминала", "Programs in the terminal"), "")];
-        rows.push(row("God Terminal", show(self.own.memory)));
+        rows.push(row("God Termux", show(self.own.memory)));
         rows.extend(self.programs.iter().take(TOP).map(|p| row(&p.title(), show(p.memory))));
         if let Some(rest) = rest(&self.programs) {
             rows.push(row(&rest, show(self.programs.iter().skip(TOP).map(|p| p.memory).sum())));
@@ -214,7 +214,7 @@ impl Meter {
         };
         let ours = usage.total().min(total - free);
         put("parts", Value::list([
-            part(tr("Терминал", "Terminal"), tr("God Terminal со всем, что в нём установлено", "God Terminal and everything installed in it"), ours, OURS),
+            part(tr("Терминал", "Terminal"), tr("God Termux со всем, что в нём установлено", "God Termux and everything installed in it"), ours, OURS),
             part(tr("Остальное", "Everything else"), tr("Android, приложения, фото и другие файлы", "Android, apps, photos and other files"), total - free - ours, OTHERS),
             part(tr("Свободно", "Free"), "", free, FREE),
         ]));
@@ -244,7 +244,7 @@ impl Meter {
             let part = |name: &str, hint: &str, load: f32, color: &str| part(name, hint, percent(load), load, color);
             put("parts", Value::list([
                 part(tr("Программы терминала", "Programs in the terminal"), tr("всё, что запущено во вкладках", "everything running in the tabs"), programs, OURS),
-                part("God Terminal", tr("само приложение: рисует экран и эту карточку", "the app itself: draws the screen and this card"), own, OWN),
+                part("God Termux", tr("само приложение: рисует экран и эту карточку", "the app itself: draws the screen and this card"), own, OWN),
                 part(tr("Android и приложения", "Android and apps"), tr("система и всё остальное на телефоне", "the system and everything else on the phone"), all - own - programs, OTHERS),
                 part(tr("Простаивает", "Idle"), "", 100.0 - all, FREE),
             ]));

@@ -1,4 +1,4 @@
-# God Terminal: where you are working
+# God Termux: where you are working
 
 This is a terminal on an Android phone. A normal tab opens Arch Linux ARM (aarch64) without root and without a virtual machine.
 To check: `$PREFIX` points into the app folder, for example `/data/data/dev.godtty/files/usr`.
