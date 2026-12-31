@@ -89,6 +89,8 @@ pub struct Hand {
     pan: P,
     /// Насколько картинка поднята над прозрачной клавиатурой.
     lift: f32,
+    /// Окно целиком помещалось над клавиатурой. Когда вырастет, подъём считается заново.
+    fits: bool,
     /// Последнее нажатие в точках окна: программа не говорит, где у неё поле ввода.
     seen: Option<P>,
     /// Курсор тачпада в точках окна.
@@ -115,6 +117,7 @@ impl Hand {
             zoom: 1.0,
             pan: (0.0, 0.0),
             lift: 0.0,
+            fits: false,
             seen: None,
             cursor: None,
             finger: None,
@@ -149,13 +152,14 @@ impl Hand {
         if self.touchpad || (self.finger.is_none() && self.two.is_none() && self.mouse == 0) {
             let p = self.placement();
             let (start, high) = (p.y + self.lift, self.size.1 * p.k);
-            self.lift = if high <= top {
+            let was = if std::mem::replace(&mut self.fits, high <= top) { 0.0 } else { self.lift };
+            self.lift = if self.fits {
                 (start - (top - high) / 2.0).max(0.0)
             } else {
                 let room = ROOM.min(top / 3.0);
-                let near = self.cursor().or(self.seen).map_or(self.lift, |at| {
+                let near = self.cursor().or(self.seen).map_or(was, |at| {
                     let y = start + at.1 * p.k;
-                    self.lift.max(y + room - top).min(y - room)
+                    was.max(y + room - top).min(y - room)
                 });
                 near.min(start + high - top).max(0.0)
             };
@@ -481,6 +485,10 @@ mod tests {
         let mut small = Hand::new(7);
         small.layout((400.0, 800.0), (200.0, 400.0), 0.5, false, false);
         assert_eq!(small.above(Some(500.0)).y, 150.0);
+        // Окно выросло, а нажатое место видно и так: верх окна не прячется.
+        tap(&mut small, 200.0);
+        small.layout((400.0, 800.0), (800.0, 1600.0), 0.5, false, false);
+        assert_eq!(small.above(Some(500.0)).y, 0.0);
         // Курсор тачпада виден всегда.
         let mut pad = hand(true);
         pad.down((100.0, 100.0), now);
