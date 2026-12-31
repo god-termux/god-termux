@@ -368,10 +368,13 @@ pub(crate) mod probe {
     pub(crate) fn sent() -> Vec<Command> {
         SENT.with_borrow_mut(|s| s.replace(vec![]).unwrap_or_default())
     }
-    /// Открывает окно с белым листом нужного размера.
+    /// Открывает окно со строками на светлом фоне.
     pub(crate) fn open(core: &mut Core, id: WindowId, w: u32, h: u32) {
         core.wayland_event(Event::Opened(id));
-        let picture = Arc::new(Picture::from_bgra(w, h, vec![0xf4; (w * h * 4) as usize]).unwrap());
+        // Строки разной длины вместо текста: сквозь них видно, что над окном прозрачное.
+        let ink = |x: u32, y: u32| y % 24 < 9 && x > 16 && x < w * (5 + y / 24 % 4) / 9 && x % 41 > 6;
+        let data = (0..w * h).flat_map(|i| if ink(i % w, i / w) { [0x50, 0x40, 0x30, 0xff] } else { [0xfa, 0xf8, 0xf6, 0xff] }).collect();
+        let picture = Arc::new(Picture::from_bgra(w, h, data).unwrap());
         let layer = Layer { x: 0., y: 0., w: w as f32, h: h as f32, picture };
         core.wayland_event(Event::Frame(id, (w as f32, h as f32), vec![layer]));
     }

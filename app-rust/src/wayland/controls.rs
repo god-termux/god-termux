@@ -20,11 +20,13 @@ pub struct Settings {
     pub lens: bool,
     /// Пикселей экрана в точке окна, 0 — по плотности экрана.
     pub scale: f32,
+    /// Прозрачная клавиатура поверх окна. Пока не выбрано — как в терминале.
+    pub glass: Option<bool>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { touchpad: false, buttons: true, lens: false, scale: 0.0 }
+        Self { touchpad: false, buttons: true, lens: false, scale: 0.0, glass: None }
     }
 }
 
@@ -44,6 +46,8 @@ pub enum WindowCommand {
     /// Прячет кнопки в полоску внизу и возвращает их.
     Bar,
     Fullscreen,
+    /// Прозрачная клавиатура поверх окна или обычная под ним.
+    Glass,
     /// Кнопки масштаба под окном.
     ScaleBar,
     /// Крупнее или мельче на один шаг.
@@ -63,6 +67,8 @@ pub struct Menu {
     pub title: String,
     pub settings: Settings,
     pub fullscreen: bool,
+    /// Прозрачна ли своя клавиатура. `None`, когда она выключена.
+    pub glass: Option<bool>,
     pub windows: usize,
     /// Программу уже просили закрыться.
     pub closing: bool,
@@ -77,6 +83,7 @@ impl Root {
             title: session.display_name().to_string(),
             settings: c.ui.windows,
             fullscreen: c.fullscreen,
+            glass: self.own_keyboard.then(|| c.ui.windows.glass.unwrap_or(self.glass_keys)),
             windows: c.window_sessions().len(),
             closing: pane.closing,
         })
@@ -128,7 +135,7 @@ impl Root {
     }
 
     pub(crate) fn window_command(&mut self, command: WindowCommand, cx: &mut Context<Self>) {
-        let settings = |root: &Self, change: fn(&mut Settings)| change(&mut lock(&root.core).ui.windows);
+        let settings = |root: &Self, change: &dyn Fn(&mut Settings)| change(&mut lock(&root.core).ui.windows);
         self.modal = ModalState::None;
         match command {
             WindowCommand::Menu => self.modal = self.window_menu(),
@@ -140,10 +147,10 @@ impl Root {
             WindowCommand::More => self.toggle_panel(Panel::More),
             WindowCommand::Lens => {
                 self.window_panel = Panel::None;
-                settings(self, |s| s.lens = !s.lens);
+                settings(self, &|s: &mut Settings| s.lens = !s.lens);
             }
-            WindowCommand::Touchpad => settings(self, |s| s.touchpad = !s.touchpad),
-            WindowCommand::Buttons => settings(self, |s| s.buttons = !s.buttons),
+            WindowCommand::Touchpad => settings(self, &|s: &mut Settings| s.touchpad = !s.touchpad),
+            WindowCommand::Buttons => settings(self, &|s: &mut Settings| s.buttons = !s.buttons),
             WindowCommand::Bar => {
                 self.window_panel = Panel::None;
                 self.bar_hidden = !self.bar_hidden;
@@ -162,6 +169,10 @@ impl Root {
                 self.window_panel = Panel::None;
                 let mut c = lock(&self.core);
                 c.fullscreen = !c.fullscreen;
+            }
+            WindowCommand::Glass => {
+                let glass = self.glass_keys;
+                settings(self, &|s: &mut Settings| s.glass = Some(!s.glass.unwrap_or(glass)));
             }
             WindowCommand::Next | WindowCommand::Terminal | WindowCommand::Window => {
                 let mut c = lock(&self.core);

@@ -1606,6 +1606,7 @@ fn render_window_menu(menu: &crate::wayland::Menu, theme: &ThemePalette, on_cmd:
         .child(item("window-terminal", tr("К терминалу", "To the terminal"), None, true, WindowCommand::Terminal))
         .child(item("window-next", tr("Следующее окно", "Next window"), None, menu.windows > 1, WindowCommand::Next))
         .child(item("window-full", tr("Полный экран", "Full screen"), on(menu.fullscreen), true, WindowCommand::Fullscreen))
+        .children(menu.glass.map(|glass| item("window-glass", tr("Прозрачная клавиатура", "See-through keyboard"), on(glass), true, WindowCommand::Glass)))
         .child(item("window-scale", tr("Масштаб", "Scale"), None, true, WindowCommand::ScaleBar))
         .child(item("window-mode", tr("Мышь с курсором", "Mouse with a cursor"), on(settings.touchpad), true, WindowCommand::Touchpad))
         .when(settings.touchpad, |el| {

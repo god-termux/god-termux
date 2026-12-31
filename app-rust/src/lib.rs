@@ -880,6 +880,8 @@ impl Root {
                 self.set_keyboard(false);
             }
             Some(softkeys::Ask::Dock) => self.handle(UiCommand::Tool(softpanel::Tool::Dock), cx),
+            // У окон прозрачность своя, отдельно от терминала.
+            Some(softkeys::Ask::Glass) if lock(&self.core).active_window().is_some() => self.window_command(wayland::WindowCommand::Glass, cx),
             Some(softkeys::Ask::Glass) => self.handle(UiCommand::ToggleGlassKeys, cx),
             Some(softkeys::Ask::Menu) => self.handle(UiCommand::OpenContextMenu, cx),
             Some(softkeys::Ask::System) => {
@@ -2236,14 +2238,21 @@ impl Render for Root {
                 let margin = if full { 0.0 } else { 3.0 };
                 let sides = (eff.left.max(px(margin)), eff.right.max(px(margin)));
                 let low = self.low();
-                // Терминал под прозрачными клавишами идёт до низа экрана. Окну программы и нижней
-                // из нескольких панелей нужно всё их место, поэтому там клавиши обычные.
-                let alone = !page_open && matches!(&pane_meta[..], [one] if one.5.is_none());
-                let glass = self.glass_keys && alone;
+                // Терминал и окно программы под прозрачными клавишами идут до низа экрана. Нижней из нескольких
+                // панелей нужно всё её место, поэтому там клавиши обычные, как и кнопки самого окна.
+                let (alone, glass) = match &pane_meta[..] {
+                    _ if page_open => (false, false),
+                    [one] => match &one.5 {
+                        None => (true, self.glass_keys),
+                        Some(w) => [own_keys && w.settings.glass.unwrap_or(self.glass_keys); 2].into(),
+                    },
+                    _ => (false, false),
+                };
+                let window_under = glass && pane_meta[0].5.is_some();
                 let keys_theme = if glass { theme.glass(palette.bg, palette.fg) } else { theme };
                 // Сквозь прозрачные клавиши виден терминал, поэтому их тема берётся от него.
                 let light = |v: u32| (v >> 16 & 255) + (v >> 8 & 255) + (v & 255) > 382;
-                let keys_dark = if glass { !light(palette.bg) } else { self.dark };
+                let keys_dark = if glass && !window_under { !light(palette.bg) } else { self.dark };
                 let own_skin = own_keys.then(|| softkeys::Skin::new(keys_dark, glass.then(|| lock(&self.core).ui.keys_look)));
                 let keys_back = match &own_skin {
                     Some(skin) => skin.back,

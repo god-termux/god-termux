@@ -223,7 +223,8 @@ fn picture(
             }
             let (place, cursor, look) = {
                 let mut hand = lock(&pane.hand);
-                let place = hand.layout((w, h), pane.size, unit(), pane.settings.touchpad, pane.settings.lens);
+                hand.layout((w, h), pane.size, unit(), pane.settings.touchpad, pane.settings.lens);
+                let place = hand.above(input.cover.filter(|_| input.focused).map(|top| (top - bounds.origin.y).as_f32().max(1.0)));
                 (place, hand.cursor(), hand.look())
             };
             // Начало картинки на границе пикселя, иначе текст размывается.

@@ -1866,7 +1866,7 @@ fn keyboard_types_into_program_windows() {
     use wayland::{probe, Command, Key, Press};
     screen(|s| {
         i18n::set(i18n::Lang::Ru);
-        s.root(|r, _| (r.own_keyboard, r.page) = (true, ToolbarPage::ExtraKeys));
+        s.root(|r, _| (r.own_keyboard, r.page, r.glass_keys) = (true, ToolbarPage::ExtraKeys, false));
         probe::sent();
         probe::open(&mut lock(&s.core), 70, 360, 640);
         (0..2).for_each(|_| s.draw());
@@ -1932,6 +1932,24 @@ fn keyboard_types_into_program_windows() {
         assert!(s.root(|r, _| matches!(r.modal, ModalState::WindowMenu(_))));
         s.root(|r, cx| r.handle(UiCommand::CancelModal, cx));
         s.draw();
+        // Прозрачность у окна своя. Под ней окно во всю высоту, а нажатое место остаётся на виду.
+        s.root(|r, cx| r.window_command(wayland::WindowCommand::Glass, cx));
+        s.draw();
+        assert!(!s.root(|r, _| r.glass_keys) && lock(&s.core).ui.windows.glass == Some(true));
+        assert!(size().1 > before.1, "окно выше: клавиатура лежит поверх");
+        for (look, name) in [(softkeys::Look::Neon, "neon"), (softkeys::Look::Outline, "outline")] {
+            lock(&s.core).ui.keys_look = look;
+            for dark in [true, false] {
+                s.root(|r, _| r.dark = dark);
+                s.draw();
+                s.shot(&format!("v3-{name}-{dark}"));
+            }
+        }
+        s.root(|r, _| r.dark = true);
+        s.draw();
+        keys();
+        ["п", "ввод"].iter().for_each(|k| tap(k));
+        assert_eq!(keys().len(), 3, "буква, нажатие и отпускание Enter");
         // В терминале та же клавиатура остаётся открытой и пишет уже в него.
         s.root(|r, cx| r.window_command(wayland::WindowCommand::Terminal, cx));
         (0..2).for_each(|_| s.draw());

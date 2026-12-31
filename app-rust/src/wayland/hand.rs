@@ -15,6 +15,8 @@ const SPREAD: f32 = 0.1;
 const MAX_ZOOM: f32 = 6.0;
 /// Ближе к краю курсор сдвигает увеличенную картинку.
 const EDGE: f32 = 48.0;
+/// Сколько места остаётся вокруг точки нажатия над клавиатурой.
+const ROOM: f32 = 36.0;
 
 type P = (f32, f32);
 
@@ -85,6 +87,10 @@ pub struct Hand {
     base: Placement,
     zoom: f32,
     pan: P,
+    /// Насколько картинка поднята над прозрачной клавиатурой.
+    lift: f32,
+    /// Последнее нажатие в точках окна: программа не говорит, где у неё поле ввода.
+    seen: Option<P>,
     /// Курсор тачпада в точках окна.
     cursor: Option<P>,
     finger: Option<Finger>,
@@ -108,6 +114,8 @@ impl Hand {
             base: Placement { x: 0.0, y: 0.0, k: 1.0 },
             zoom: 1.0,
             pan: (0.0, 0.0),
+            lift: 0.0,
+            seen: None,
             cursor: None,
             finger: None,
             two: None,
@@ -130,9 +138,34 @@ impl Hand {
         self.placement()
     }
 
+    /// Поднимает картинку, если нажатое место закрыла клавиатура. `top` — её верх во вкладке.
+    /// Место, которое и так видно, картинку не двигает.
+    pub fn above(&mut self, top: Option<f32>) -> Placement {
+        let Some(top) = top else {
+            self.lift = 0.0;
+            return self.placement();
+        };
+        // Под пальцем картинка стоит, а за курсором тачпада едет.
+        if self.touchpad || (self.finger.is_none() && self.two.is_none() && self.mouse == 0) {
+            let p = self.placement();
+            let (start, high) = (p.y + self.lift, self.size.1 * p.k);
+            self.lift = if high <= top {
+                (start - (top - high) / 2.0).max(0.0)
+            } else {
+                let room = ROOM.min(top / 3.0);
+                let near = self.cursor().or(self.seen).map_or(self.lift, |at| {
+                    let y = start + at.1 * p.k;
+                    self.lift.max(y + room - top).min(y - room)
+                });
+                near.min(start + high - top).max(0.0)
+            };
+        }
+        self.placement()
+    }
+
     fn placement(&self) -> Placement {
         let (b, z) = (self.base, self.zoom);
-        Placement { x: b.x * z + self.pan.0, y: b.y * z + self.pan.1, k: b.k * z }
+        Placement { x: b.x * z + self.pan.0, y: b.y * z + self.pan.1 - self.lift, k: b.k * z }
     }
 
     fn inside(&self, p: P) -> P {
@@ -203,6 +236,7 @@ impl Hand {
     /// Кнопка настоящей мыши.
     pub fn press(&mut self, button: Button, pressed: bool, p: P) {
         self.hover(p);
+        self.seen = Some(self.inside(p));
         self.button(button, pressed);
         let bit = 1 << (button as u32 - Button::Left as u32);
         self.mouse = if pressed { self.mouse | bit } else { self.mouse & !bit };
@@ -261,6 +295,7 @@ impl Hand {
             (Hold::Moving, false) => self.touch(Touch::Up, f.last),
             (Hold::Still, false) => {
                 let at = if self.aim { f.last } else { f.start };
+                self.seen = Some(self.inside(at));
                 self.touch(Touch::Down, at);
                 self.touch(Touch::Up, at);
             }
@@ -351,7 +386,8 @@ impl Hand {
         let old = self.zoom;
         self.zoom = (old * factor).clamp(1.0, MAX_ZOOM);
         let grow = self.zoom / old;
-        self.pan = (at.0 - (at.0 - self.pan.0) * grow, at.1 - (at.1 - self.pan.1) * grow);
+        let y = at.1 + self.lift;
+        self.pan = (at.0 - (at.0 - self.pan.0) * grow, y - (y - self.pan.1) * grow);
         self.clamp();
     }
 
@@ -411,6 +447,46 @@ mod tests {
 
     fn click(button: Button, x: f64, y: f64) -> [Command; 3] {
         [Command::Point(7, x, y), Command::Button(7, button, true), Command::Button(7, button, false)]
+    }
+
+    /// Клавиатура закрыла низ вкладки с 500.
+    #[test]
+    fn tapped_place_stays_above_the_keyboard() {
+        let now = Instant::now();
+        let mut h = hand(false);
+        let tap = |h: &mut Hand, y: f32| {
+            h.down((100.0, y), now);
+            h.up(now);
+            h.commands()
+        };
+        assert_eq!(h.above(Some(500.0)).y, 0.0, "нажатия ещё не было");
+        tap(&mut h, 700.0);
+        assert_eq!(h.above(Some(500.0)).y, 500.0 - ROOM - 700.0);
+        // Касание попадает туда, где картинка видна, а видимое место её не двигает.
+        let at = h.placement().y;
+        assert!(tap(&mut h, 300.0).contains(&Command::Touch(7, Touch::Down, 200.0, f64::from((300.0 - at) * 2.0))));
+        assert_eq!(h.above(Some(500.0)).y, at);
+        // Ниже края окна картинка не уходит, у верхнего края возвращается.
+        tap(&mut h, 499.0);
+        h.above(Some(500.0));
+        tap(&mut h, 499.0);
+        assert_eq!(h.above(Some(500.0)).y, -300.0);
+        tap(&mut h, 1.0);
+        assert!(h.above(Some(500.0)).y > -300.0);
+        assert_eq!(h.above(None), Placement { x: 0.0, y: 0.0, k: 0.5 });
+        // Под пальцем картинка стоит, маленькое окно целиком встаёт над клавиатурой.
+        tap(&mut h, 700.0);
+        h.down((100.0, 100.0), now);
+        assert_eq!(h.above(Some(500.0)).y, 0.0);
+        let mut small = Hand::new(7);
+        small.layout((400.0, 800.0), (200.0, 400.0), 0.5, false, false);
+        assert_eq!(small.above(Some(500.0)).y, 150.0);
+        // Курсор тачпада виден всегда.
+        let mut pad = hand(true);
+        pad.down((100.0, 100.0), now);
+        (0..60).for_each(|i| pad.moved((100.0, 100.0 + i as f32 * 12.0)));
+        let p = pad.above(Some(500.0));
+        assert!(p.y + pad.cursor().unwrap().1 * p.k <= 500.0 && p.y < 0.0);
     }
 
     #[test]
