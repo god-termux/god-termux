@@ -175,6 +175,8 @@ android! {
             fn get_display_cutout() -> Cutout,
         },
     }
+    WindowInsets31 => "android.view.WindowInsets" { methods { fn get_rounded_corner(position: jint) -> RoundedCorner } }
+    RoundedCorner => "android.view.RoundedCorner" { methods { fn get_radius() -> jint } }
     Cutout => "android.view.DisplayCutout" { methods { fn get_bounding_rect_top() -> Rect } }
     InsetsType => "android.view.WindowInsets$Type" {
         methods {
@@ -554,4 +556,8 @@ pub fn service<'a, T: Reference>(env: &mut Env<'a>, context: &Context, name: &st
 /// Android 11 и новее: новое управление панелями и клавиатурой.
 pub fn android_11(env: &mut Env) -> Result<bool> {
     Ok(Version::sdk(env)? >= 30)
+}
+/// Android 12 и новее: известны закругления экрана.
+pub fn android_12(env: &mut Env) -> Result<bool> {
+    Ok(Version::sdk(env)? >= 31)
 }

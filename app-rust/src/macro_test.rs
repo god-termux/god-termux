@@ -42,7 +42,8 @@ impl Screen<'_> {
     }
     fn tap(&mut self, id: &str) {
         let (x, y) = self.place(id);
-        assert!((0. ..360.).contains(&x) && (0. ..760.).contains(&y), "{id} за экраном: {x} {y}");
+        let size = self.w.viewport_size();
+        assert!((0. ..size.width.as_f32().max(360.)).contains(&x) && (0. ..size.height.as_f32().max(760.)).contains(&y), "{id} за экраном: {x} {y}");
         self.touch(Started, x, y);
         self.touch(Ended, x, y);
     }
@@ -177,7 +178,8 @@ fn sideways_keeps_room_for_the_terminal() {
         s.root(|r, _| r.glass_keys = false);
         (0..2).for_each(|_| s.draw());
         s.shot("l5-solid");
-        assert!((top - 20. ..=top + 0.1).contains(&cursor(s)), "курсор {} клавиши {top}", cursor(s));
+        let edge = top - softpanel::height(&lock(&s.core), true);
+        assert!((edge - 20. ..=edge + 0.1).contains(&cursor(s)), "курсор {} клавиши {edge}", cursor(s));
         s.root(|r, _| r.glass_keys = true);
         s.draw();
         typed.try_iter().for_each(drop);
@@ -420,6 +422,396 @@ fn phone_keyboard_types_over_the_terminal() {
     });
 }
 
+/// Панелька над буквами: макросы в одно касание, текст, перевод и калькулятор на одном месте, терминал не сдвигается.
+#[test]
+fn keyboard_holds_macros_calculator_and_translator() {
+    use softkeys::Tab;
+    screen(|s| {
+        i18n::set(i18n::Lang::Ru);
+        let (tx, typed) = std::sync::mpsc::channel();
+        {
+            let mut c = lock(&s.core);
+            let session = c.sessions.active_mut().unwrap();
+            (session.running, session.writer_tx) = (true, Some(tx));
+            for i in 0..60 {
+                session.feed(format!("{i:>3}  drwxr-xr-x  /usr/share/doc/{i}\r\n").as_bytes());
+            }
+            session.feed(b"user@arch ~ > ");
+        }
+        // Нижняя панель спрятана: на клавиатуре всё равно есть всё.
+        s.root(|r, _| { (r.page, r.toolbar_visible, r.own_keyboard) = (ToolbarPage::ExtraKeys, false, true); r.set_keyboard(true) });
+        (0..2).for_each(|_| s.draw());
+        let rows = |s: &Screen| lock(&s.core).sessions.active().unwrap().parser.screen().size().0;
+        let before = rows(s);
+        let core = s.core.clone();
+        let state = || {
+            let c = lock(&core);
+            (c.dock(), c.no_letters())
+        };
+        let sent = |wait: bool| {
+            if wait {
+                std::thread::sleep(Duration::from_millis(150));
+            }
+            String::from_utf8(typed.try_iter().flatten().collect()).unwrap()
+        };
+        let tap = |name: &str| {
+            let position = softkeys::spot(name);
+            for phase in [Started, Ended] {
+                assert!(softkeys::touch(&TouchEvent { id: TouchId(9), phase, position, ..Default::default() }), "{name}");
+            }
+        };
+        sent(false);
+        // Макрос в одно касание, буквы на месте.
+        s.shot("p0-dock");
+        assert_eq!(state(), (Some(Tab::Macros), false));
+        s.tap("softdock-macro-1");
+        assert_eq!(sent(true), "\x03");
+        tap("й");
+        assert_eq!(sent(false), "й");
+        // Макрос с удержанием работает, пока держат: панелька на экране, и его ничто не прерывает.
+        s.root(|r, cx| r.handle(UiCommand::Macro(2, macro_player::Trigger::Hold), cx));
+        s.root(|r, _| r.sync_route());
+        s.draw();
+        s.shot("p0-running");
+        assert!(lock(&s.core).player.active(2));
+        s.tap("softdock-stop");
+        assert!(!lock(&s.core).player.active(2));
+        // Правка открывается отсюда же, после неё панелька на месте.
+        s.tap("softdock-edit");
+        (0..2).for_each(|_| s.draw());
+        assert!(lock(&s.core).editor.is_some() && !softkeys::shown());
+        while lock(&s.core).editor.is_some() {
+            s.root(|r, cx| r.back(cx));
+        }
+        // Редактор читает макросы с диска.
+        lock(&s.core).config.macros = book().into();
+        (0..3).for_each(|_| s.draw());
+        assert!(softkeys::shown() && state() == (Some(Tab::Macros), false));
+        // Кнопка на полоске прячет и возвращает панельку одним касанием, буквы не двигаются.
+        let key = softkeys::spot("й");
+        tap("панель");
+        s.draw();
+        s.shot("p0-hidden");
+        assert!(state() == (None, false) && softkeys::shown() && softkeys::spot("й") == key);
+        tap("панель");
+        s.draw();
+        assert!(state() == (Some(Tab::Macros), false) && softkeys::spot("й") == key);
+        // Сетка на месте букв: полоска жива, а касания сетки клавиатура не забирает.
+        s.tap("softdock-full");
+        s.draw();
+        s.shot("p1-grid");
+        assert_eq!(state(), (Some(Tab::Macros), true));
+        sent(false);
+        tap("Esc");
+        assert_eq!(sent(false), "\x1b");
+        let (x, y) = s.place("softpanel-macro-1");
+        assert!(!softkeys::touch(&TouchEvent { id: TouchId(3), phase: Started, position: point(px(x), px(y)), ..Default::default() }));
+        s.tap("softpanel-macro-1");
+        assert_eq!(sent(true), "\x03");
+        s.tap("softdock-letters");
+        assert_eq!(state(), (Some(Tab::Macros), false));
+
+        s.tap("softdock-keys");
+        s.shot("p2-keys");
+        s.tap("softdock-key-0-0");
+        assert_eq!(sent(true), "\x1b");
+        s.tap("softdock-full");
+        s.draw();
+        s.shot("p2-grid");
+
+        // Текст набирается этой же клавиатурой и уходит только по Enter.
+        s.tap("softdock-text");
+        s.draw();
+        s.shot("p3-text-empty");
+        assert_eq!(state(), (Some(Tab::Text), false));
+        ["м", "и", "р", "←", "←", "стереть", "→"].iter().for_each(|k| tap(k));
+        s.draw();
+        s.shot("p3-text");
+        assert_eq!((sent(false).as_str(), lock(&s.core).text_buf.as_str()), ("", "ир"));
+        tap("т");
+        tap("ввод");
+        assert_eq!((sent(false).as_str(), lock(&s.core).text_buf.as_str()), ("итр", ""));
+        tap("ввод");
+        assert_eq!(sent(false), "\r", "пустая строка отправляет Enter");
+        tap("й");
+        s.draw();
+        s.tap("softdock-send");
+        assert_eq!(sent(false), "й");
+        // Старая страница текста при своей клавиатуре открывает эту вкладку, а не клавиатуру Android.
+        s.root(|r, cx| r.back(cx));
+        assert_eq!(state(), (Some(Tab::Macros), false));
+        s.root(|r, cx| { r.set_keyboard(false); r.handle(UiCommand::SetToolbarPage(ToolbarPage::TextInput), cx) });
+        (0..2).for_each(|_| s.draw());
+        assert!(softkeys::shown() && state().0 == Some(Tab::Text) && lock(&s.core).route == Route::Terminal);
+
+        s.tap("softdock-calc");
+        s.draw();
+        sent(true);
+        assert_eq!((rows(s), state()), (before, (Some(Tab::Calc), true)));
+        for key in ["2", "5", "5", "+", "√", "9", "="] {
+            if key == "=" {
+                s.shot("p4-calc");
+            }
+            s.tap(&format!("calc-{key}"));
+        }
+        assert_eq!(lock(&s.core).calc.text(), "258");
+        for key in ["×", "−", "1", "="] {
+            s.tap(&format!("calc-{key}"));
+        }
+        s.tap("softpanel-answer");
+        assert_eq!(sent(true), "-258", "терминалу нужен обычный минус, и без Enter");
+        for key in ["C", "1", "÷", "0", "="] {
+            s.tap(&format!("calc-{key}"));
+        }
+        s.shot("p4-error");
+        assert!(lock(&s.core).calc.result().is_err());
+
+        // Переводчик: буквы идут в строку, а не в терминал.
+        s.tap("softdock-translate");
+        s.draw();
+        s.shot("p5-empty");
+        ["shift", "м", "и", "р", "р", "стереть", "ы", "←", "стереть", "→", "стереть"].map(tap);
+        assert_eq!(lock(&s.core).talk.text, "Ми");
+        tap("р");
+        s.draw();
+        s.shot("p5-typed");
+        assert_eq!(sent(false), "");
+        let wait = |s: &mut Screen| {
+            let from = Instant::now();
+            while lock(&s.core).talk.state == talk::State::Busy {
+                assert!(from.elapsed() < Duration::from_secs(5));
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            s.draw();
+        };
+        tap("ввод");
+        wait(s);
+        s.shot("p5-done");
+        assert_eq!(lock(&s.core).talk.state, talk::State::Done("[en] Мир".into()));
+        tap("ввод");
+        assert_eq!((sent(false).as_str(), lock(&s.core).talk.text.as_str()), ("[en] Мир", ""));
+        s.draw();
+        s.tap("softpanel-pair");
+        s.shot("p5-languages");
+        s.root(|r, cx| r.handle(UiCommand::Tool(softpanel::Tool::Language("fr")), cx));
+        tap("й");
+        s.draw();
+        s.tap("softpanel-insert");
+        wait(s);
+        s.shot("p5-failed");
+        assert!(matches!(lock(&s.core).talk.state, talk::State::Failed(_)));
+        assert_eq!(sent(false), "");
+        // Спрятанная панелька отдаёт ввод терминалу и возвращается на макросах.
+        tap("панель");
+        s.draw();
+        tap("й");
+        assert_eq!((sent(false).as_str(), state()), ("й", (None, false)));
+        tap("панель");
+        s.draw();
+        assert_eq!(state(), (Some(Tab::Macros), false));
+        // «Назад» возвращает буквы и ввод, а потом прячет клавиатуру.
+        s.tap("softdock-calc");
+        assert!(s.root(|r, cx| r.back(cx)) && softkeys::shown() && state() == (Some(Tab::Macros), false));
+        s.root(|r, _| (r.glass_keys, r.dark) = (false, false));
+        s.draw();
+        s.shot("p6-light");
+        s.tap("softdock-calc");
+        s.draw();
+        s.shot("p6-light-calc");
+        s.root(|r, cx| r.back(cx));
+        assert!(s.root(|r, cx| r.back(cx)) && !softkeys::shown());
+    });
+}
+
+/// Строка панельки ведёт себя как поле Android: курсор и выделение под пальцем, меню правки.
+/// Всплывающие меню стоят над панелькой и не закрывают её.
+#[test]
+fn keyboard_line_works_like_an_android_field() {
+    use softkeys::Tab;
+    screen(|s| {
+        i18n::set(i18n::Lang::Ru);
+        let (tx, typed) = std::sync::mpsc::channel();
+        {
+            let mut c = lock(&s.core);
+            let session = c.sessions.active_mut().unwrap();
+            (session.running, session.writer_tx) = (true, Some(tx));
+            session.feed(b"user@arch ~ > hello world");
+        }
+        s.root(|r, cx| { r.own_keyboard = true; r.set_keyboard(true); r.handle(UiCommand::KeysPanel(Some(Tab::Text)), cx) });
+        (0..2).for_each(|_| s.draw());
+        let core = s.core.clone();
+        let tap = |name: &str| {
+            for phase in [Started, Ended] {
+                assert!(softkeys::touch(&TouchEvent { id: TouchId(9), phase, position: softkeys::spot(name), ..Default::default() }), "{name}");
+            }
+        };
+        let line = || {
+            let c = lock(&core);
+            (c.text_buf.clone(), c.text_sel, c.text_menu)
+        };
+        let text = "git commit привет";
+        android::set_clipboard(text);
+        ["Ctrl", "м"].iter().for_each(|k| tap(k));
+        s.draw();
+        assert_eq!(line(), (text.into(), (text.len(), text.len()), false), "Ctrl+V вставляет в строку");
+        let (_, y) = s.place("softdock-line");
+        // Касание ставит курсор, ещё одно по тому же месту открывает меню со вставкой.
+        s.touch(Started, 12., y);
+        s.touch(Ended, 12., y);
+        assert_eq!(line().1, (0, 0));
+        s.touch(Started, 12., y);
+        s.touch(Ended, 12., y);
+        assert!(line().2);
+        s.shot("f1-paste");
+        // Долгое нажатие выделяет слово, меню стоит целиком над панелькой.
+        s.hold(Started, 60., 60., y);
+        s.hold(Ended, 60., 60., y);
+        assert_eq!((line().1, line().2), ((4, 10), true), "слово под пальцем");
+        s.shot("f2-word");
+        let top = |s: &Screen| 760. - softkeys::height(false) - softpanel::height(&lock(&s.core), false);
+        let bar = |s: &Screen| PLACES.with(|p| p.borrow()["selection-bar"]).bottom().as_f32() <= top(s);
+        assert!(bar(s), "меню правки закрывает панельку");
+        // Край выделения тянется пальцем и не прыгает, пока палец на месте. Начало слова стоит на 38, конец на 89.
+        s.touch(Started, 84., y);
+        assert_eq!(line().1, (4, 10));
+        s.touch(Moved, 110., y);
+        s.touch(Moved, 140., y);
+        s.touch(Ended, 140., y);
+        let right = line().1;
+        assert!(right.0 == 4 && right.1 > 11, "правый край: {right:?}");
+        s.touch(Started, 40., y);
+        s.touch(Moved, 20., y);
+        s.touch(Ended, 20., y);
+        assert_eq!(line().1, (right.1, 0), "левый край");
+        s.shot("f3-edge");
+        // Меню: вырезать, вставить, всё, копировать.
+        let menu = |s: &mut Screen, item| {
+            s.root(|r, cx| r.handle(UiCommand::Tool(softpanel::Tool::Edit(DraftCommand::Menu(item))), cx));
+            s.draw();
+        };
+        s.root(|r, cx| r.handle(UiCommand::Tool(softpanel::Tool::Edit(DraftCommand::Select(4, 11))), cx));
+        menu(s, draft_field::CUT);
+        assert_eq!((line().0.as_str(), android::get_clipboard().as_str(), line().2), ("git привет", "commit ", false));
+        menu(s, draft_field::PASTE);
+        assert_eq!(line().0, text);
+        menu(s, draft_field::SELECT_ALL);
+        assert_eq!((line().1, line().2), ((0, text.len()), true));
+        s.shot("f4-all");
+        menu(s, draft_field::COPY);
+        assert_eq!((android::get_clipboard().as_str(), line().1), (text, (text.len(), text.len())));
+        // Курсор ведут пальцем.
+        s.touch(Started, 12., y);
+        s.touch(Ended, 12., y);
+        s.touch(Started, 14., y);
+        for x in [30., 60., 90.] {
+            s.touch(Moved, x, y);
+        }
+        s.touch(Ended, 90., y);
+        let (_, at, _) = line();
+        assert!(at.0 == at.1 && at.0 > 4, "курсор за пальцем: {at:?}");
+        // Касание по самому курсору открывает меню, а не пропадает.
+        let x = 17. + 4.;
+        s.root(|r, cx| r.handle(UiCommand::Tool(softpanel::Tool::Edit(DraftCommand::Caret(0))), cx));
+        s.draw();
+        for phase in [Started, Ended] {
+            s.touch(phase, x - 3., y);
+        }
+        assert!(line().2 && line().1 == (0, 0), "{:?}", line());
+        // Shift со стрелкой выделяет, буква встаёт вместо выделенного, в терминал ничего не ушло.
+        s.root(|r, cx| r.handle(UiCommand::Tool(softpanel::Tool::Edit(DraftCommand::Caret(text.len()))), cx));
+        ["shift", "←", "←", "shift", "й"].iter().for_each(|k| tap(k));
+        s.draw();
+        assert_eq!(line().0.to_lowercase(), "git commit привй");
+        assert_eq!(typed.try_iter().count(), 0);
+
+        // Выделили в терминале: полоса копирования тоже над панелькой, вкладки под ней нажимаются.
+        lock(&s.core).sessions.active_mut().unwrap().selection = Some((14, 18));
+        s.draw();
+        s.shot("f5-terminal");
+        assert!(bar(s), "полоса копирования закрывает панельку");
+        s.tap("softdock-translate");
+        assert_eq!(lock(&s.core).talk.text, "hello");
+        s.draw();
+        s.shot("f6-translate");
+        assert!(lock(&s.core).sessions.active().unwrap().selection.is_none());
+        let (x, y) = s.place("softdock-line");
+        s.hold(Started, x - 60., x - 60., y);
+        s.hold(Ended, x - 60., x - 60., y);
+        let sel = lock(&s.core).talk.sel;
+        assert_eq!((sel, lock(&s.core).edit_menu()), ((0, 5), Some((true, true))));
+        s.shot("f7-translate-word");
+    });
+}
+
+/// Боком вкладки и содержимое стоят в одном ряду.
+#[test]
+fn keyboard_panel_fits_sideways() {
+    use softkeys::Tab;
+    screen_sized(850., 384., |s| {
+        i18n::set(i18n::Lang::Ru);
+        s.root(|r, _| { r.own_keyboard = true; r.set_keyboard(true) });
+        (0..2).for_each(|_| s.draw());
+        for (tab, name) in [(Tab::Macros, "q1-macros"), (Tab::Text, "q2-text"), (Tab::Calc, "q3-calc"), (Tab::Translate, "q4-translate")] {
+            s.root(|r, cx| r.handle(UiCommand::KeysPanel(Some(tab)), cx));
+            (0..2).for_each(|_| s.draw());
+            s.shot(name);
+        }
+        let y = s.place("softpanel-pair").1;
+        assert!((384. - softkeys::height(true) - 38. ..384. - softkeys::height(true)).contains(&y), "{y}");
+        s.root(|r, cx| r.handle(UiCommand::KeysPanel(Some(Tab::Macros)), cx));
+        s.root(|r, cx| r.handle(UiCommand::Tool(softpanel::Tool::Full), cx));
+        s.draw();
+        s.shot("q5-grid");
+    }, |_, _, _| {});
+}
+
+/// Панели Android спрятаны, у экрана круглые углы: ни клавиши, ни строки, ни значки под них не попадают.
+#[test]
+fn round_corners_cut_nothing() {
+    screen(|s| {
+        i18n::set(i18n::Lang::Ru);
+        let mut data = widgets::test::Filled::new();
+        let k = s.w.scale_factor();
+        const R: f32 = 44.;
+        // Прямоугольник целиком внутри экрана с закруглениями; `soft` — радиус самого прямоугольника.
+        let inside = |x0: f32, y0: f32, x1: f32, y1: f32, soft: f32| {
+            [(x0, y0, 1., 1.), (x1, y0, -1., 1.), (x0, y1, 1., -1.), (x1, y1, -1., -1.)].iter().all(|&(x, y, sx, sy)| {
+                // Самая дальняя точка скруглённого угла.
+                let (x, y) = (x + sx * soft * 0.293, y + sy * soft * 0.293);
+                let (dx, dy) = (R - x.min(360. - x), R - y.min(760. - y));
+                dx <= 0. || dy <= 0. || dx.hypot(dy) <= R
+            })
+        };
+        let size = |s: &Screen| lock(&s.core).sessions.active().unwrap().parser.screen().size();
+        s.root(|r, _| { r.own_keyboard = true; r.set_keyboard(true) });
+        (0..2).for_each(|_| s.draw());
+        let key = |name: &str| softkeys::spot(name).y.as_f32();
+        let (plain, was) = (size(s), key("ввод"));
+        jni_bridge::TEST_CORNERS.set([(R * k) as i32; 4]);
+        (0..2).for_each(|_| s.draw());
+        s.shot("c1-keyboard");
+        let up = was - key("ввод");
+        assert!((8. ..=28.).contains(&up), "клавиатура поднялась на {up}");
+        // Нижний ряд: отступы клавиши от своего места 2,4 и 4,1.
+        let bottom = 760. - up;
+        assert!(inside(5.4, bottom - 47., 354.6, bottom - 4.1, 8.5));
+        assert!(size(s).0 < plain.0 && size(s).1 == plain.1, "колонок столько же");
+        // Полоска виджетов стоит у самого верха, а её значки отступают от углов.
+        widgets::set_enabled(true);
+        s.draw();
+        data.refresh();
+        (0..3).for_each(|_| s.draw());
+        s.shot("c2-strip");
+        assert_eq!(widget_view::place(px(0.)).0, px(0.));
+        let chip = |name: &str| widget_view::probe(|ui, d, _| ui.find(d, &format!("chip-{name}")).and_then(|e| ui.bounds(e)).unwrap());
+        let (mem, clock) = (chip("mem"), chip("clock"));
+        assert!(inside(mem.x, mem.y, 300., mem.y + mem.h, 11.) && inside(60., clock.y, clock.x + clock.w, clock.y + clock.h, 6.), "{mem:?} {clock:?}");
+        widgets::set_enabled(false);
+        // Панели Android на месте и сами закрывают углы: ничего не меняется.
+        jni_bridge::TEST_CORNERS.set([0; 4]);
+    });
+}
+
 /// Скачанный язык встаёт на глобус, удалённый с него пропадает.
 #[test]
 fn downloaded_languages_join_the_keyboard() {
@@ -541,7 +933,8 @@ fn caret_blinks_only_while_a_field_is_open() {
             assert!(flips == 3 && took > Duration::from_millis(1100), "{flips} за {took:?}");
             lock(&core).editor = None;
             let start = Instant::now();
-            while start.elapsed() < Duration::from_millis(800) {
+            // Последний таймер догорает сам, на занятом телефоне позже.
+            while caret::TIMERS.with(|t| t.get()) > 0 && start.elapsed() < Duration::from_secs(6) {
                 frame();
                 std::thread::sleep(Duration::from_millis(30));
             }
@@ -1244,4 +1637,182 @@ fn widget_tap_runs_its_command() {
         },
         |_, _, core| assert_eq!(lock(&core).sessions.len(), 2),
     );
+}
+
+/// Картинки для README на русском и английском: `./readme-shots.sh`. В терминале настоящий вывод программ.
+#[test]
+#[ignore = "снимает картинки для README"]
+fn readme_pictures() {
+    use softkeys::Tab;
+    const W: f32 = 393.;
+    const H: f32 = 820.;
+    /// Команда с её выводом, снятым через настоящий pty нужного размера.
+    fn run(s: &Screen, id: u64, name: &str, command: &str) {
+        let full = name.is_empty();
+        let mut c = lock(&s.core);
+        let session = c.sessions.by_id_mut(id).unwrap();
+        session.running = true;
+        let (rows, cols) = session.parser.screen().size();
+        if !full {
+            session.feed(format!("\x1b[1;34m~/god-termux\x1b[0m $ {name}\r\n").as_bytes());
+        }
+        let limit = if full { "timeout -s KILL 2 " } else { "" };
+        let line = format!("stty rows {rows} cols {cols}; {limit}{}", command.replace("WIDTH", &(cols - 10).to_string()));
+        let out = std::process::Command::new("script").args(["-qec", &line, "/dev/null"]).env("TERM", "xterm-256color").env("COLUMNS", cols.to_string())
+            .stdin(std::process::Stdio::null()).output().unwrap();
+        assert!(!out.stdout.is_empty(), "{command}");
+        session.feed(&out.stdout);
+    }
+    fn prompt(s: &Screen, id: u64, typed: &str) {
+        lock(&s.core).sessions.by_id_mut(id).unwrap().feed(format!("\x1b[1;34m~/god-termux\x1b[0m $ {typed}").as_bytes());
+    }
+    const TO_EN: &str = "System Upgrade";
+    const TO_RU: &str = "Как обновить систему";
+    const VIM: &str = "vim -u NONE -i NONE -n -R -c 'syntax on' -c 'set nu nowrap bg=dark laststatus=2 ruler' ../god/fhs-rs/src/fhsmap.rs";
+    const LS: &str = "ls --color=always -C ../god";
+    const LOG: &str = "git --no-pager log -9 --color=always --format='%C(yellow)%h%C(reset) %<(WIDTH,trunc)%s' fe6dd1d7";
+    for english in [false, true] {
+        let lang = if english { "en" } else { "ru" };
+        let start = move |s: &mut Screen| -> u64 {
+            i18n::set(if english { i18n::Lang::En } else { i18n::Lang::Ru });
+            if english {
+                let mut c = lock(&s.core);
+                let mut book = book();
+                for (b, name) in book.items.iter_mut().zip(["Update all", "Ctrl+C", "Down", "Poll"]) {
+                    b.name = name.into();
+                }
+                c.config.macros = book.into();
+            }
+            if (softkeys::language() == "en") != english {
+                layouts::remember(lang);
+            }
+            let id = lock(&s.core).sessions.active().unwrap().id;
+            lock(&s.core).sessions.active_mut().unwrap().running = true;
+            id
+        };
+        // Боком: две панели рядом, над ними виджеты.
+        screen_sized(850., 410., move |s| {
+            let left = start(s);
+            let right = {
+                let mut c = lock(&s.core);
+                let id = c.sessions.add_session_inactive(24, 80, 100).unwrap();
+                c.sessions.by_id_mut(id).unwrap().running = true;
+                let pane = c.panes.as_ref().unwrap().focused_id();
+                c.panes.as_mut().unwrap().split(pane, SplitOrientation::Horizontal, id).unwrap();
+                id
+            };
+            let mut data = widgets::test::Filled::new();
+            widgets::set_enabled(true);
+            s.root(|r, _| r.page = ToolbarPage::ExtraKeys);
+            data.refresh();
+            (0..3).for_each(|_| s.draw());
+            run(s, left, "", VIM);
+            run(s, right, "ls god", LS);
+            run(s, right, "git log", LOG);
+            prompt(s, right, "");
+            (0..2).for_each(|_| s.draw());
+            s.shot(&format!("panes-{lang}"));
+            widgets::set_enabled(false);
+        }, |_, _, _| {});
+        // Клавиатура с панелькой, калькулятор, перевод и правка строки.
+        screen_sized(W, H, move |s| {
+            let id = start(s);
+            s.root(|r, _| { (r.toolbar_visible, r.own_keyboard) = (false, true); r.set_keyboard(true) });
+            (0..2).for_each(|_| s.draw());
+            run(s, id, "ls god", LS);
+            run(s, id, "git log", LOG);
+            prompt(s, id, "");
+            let tap = |name: &str| {
+                for phase in [Started, Ended] {
+                    assert!(softkeys::touch(&TouchEvent { id: TouchId(9), phase, position: softkeys::spot(name), ..Default::default() }), "{name}");
+                }
+            };
+            for _ in 0..3 {
+                if softkeys::language() != lang {
+                    tap("язык");
+                }
+                s.draw();
+            }
+            assert_eq!(softkeys::language(), lang);
+            s.shot(&format!("keyboard-{lang}"));
+            s.tap("softdock-calc");
+            s.draw();
+            ["2", "5", "6", "×", "1", "0", "2", "4", "+", "√", "8", "1"].iter().for_each(|k| { s.tap(&format!("calc-{k}")); });
+            s.draw();
+            s.shot(&format!("calculator-{lang}"));
+            s.tap("softdock-translate");
+            s.draw();
+            {
+                // Ответ настоящий, получен от MyMemory заранее: тесты в сеть не ходят.
+                let (text, done) = if english { ("How to update the system", TO_RU) } else { ("Как обновить систему", TO_EN) };
+                let mut c = lock(&s.core);
+                c.talk.text = text.into();
+                c.talk.sel = (text.len(), text.len());
+                c.talk.state = talk::State::Done(done.into());
+                if english {
+                    c.ui.translate_to = "ru".into();
+                }
+            }
+            s.draw();
+            s.shot(&format!("translator-{lang}"));
+            s.root(|r, cx| r.handle(UiCommand::KeysPanel(Some(Tab::Text)), cx));
+            s.draw();
+            {
+                let mut c = lock(&s.core);
+                c.text_buf = "git commit -m release".into();
+                c.text_sel = (0, 0);
+            }
+            s.draw();
+            let (_, y) = s.place("softdock-line");
+            s.hold(Started, 60., 60., y);
+            s.hold(Ended, 60., 60., y);
+            s.root(|r, _| (r.glass_keys, r.dark) = (false, false));
+            s.draw();
+            s.shot(&format!("text-{lang}"));
+            s.root(|r, _| r.set_keyboard(false));
+            s.draw();
+        }, |_, _, _| {});
+        // Макрос из блоков, свой виджет и настройки.
+        screen_sized(W, H, move |s| {
+            start(s);
+            let mut book = book();
+            if english {
+                book.items[3].name = "Poll".into();
+            }
+            lock(&s.core).editor = Some(macro_editor::Editor::new(book, false));
+            s.draw();
+            s.tap("macro-3");
+            s.shot(&format!("macros-{lang}"));
+        }, |_, _, _| {});
+        screen_sized(W, H, move |s| {
+            let id = start(s);
+            let mut data = widgets::test::Filled::new();
+            widgets::set_enabled(true);
+            s.draw();
+            run(s, id, "ls god", LS);
+            run(s, id, "git log", LOG);
+            prompt(s, id, "");
+            let own: [(&str, &str); 8] = if english {
+                [("text", "73%"), ("progress", "73"), ("color", "#30a46c"), ("title", "Kernel build"), ("body", "4 minutes left\nfile 812 of 1104"), ("rows", "Errors=0\nWarnings=12"),
+                    ("history", "3 5 8 4 9 6 7 12 10 8"), ("buttons", "Stop=true\nLog=true")]
+            } else {
+                [("text", "73 %"), ("progress", "73"), ("color", "#30a46c"), ("title", "Сборка ядра"), ("body", "Осталось 4 минуты\nфайл 812 из 1104"), ("rows", "Ошибок=0\nПредупреждений=12"),
+                    ("history", "3 5 8 4 9 6 7 12 10 8"), ("buttons", "Остановить=true\nЖурнал=true")]
+            };
+            data.hide("storage");
+            data.write("build", &own);
+            data.ask("build");
+            data.refresh();
+            (0..3).for_each(|_| s.draw());
+            s.shot(&format!("widgets-{lang}"));
+            widget_view::close();
+            widgets::set_enabled(false);
+        }, |_, _, _| {});
+        screen_sized(W, H, move |s| {
+            start(s);
+            pages::open(&s.core, pages::PageKind::Settings);
+            s.draw();
+            s.shot(&format!("settings-{lang}"));
+        }, |_, _, _| {});
+    }
 }

@@ -2,7 +2,7 @@
 use crate::i18n::tr;
 use crate::{
     android, editor, intake,
-    java::{self, lock, on_main, with_env, Activity, Context, Insets, InsetsType, KeyEvent, Toast, View30, WindowInsets, WindowInsets30},
+    java::{self, lock, on_main, with_env, Activity, Context, Insets, InsetsType, KeyEvent, Toast, View30, WindowInsets, WindowInsets30, WindowInsets31},
     keys, service,
 };
 use jni::{
@@ -31,6 +31,7 @@ static INSET_TOP_PX: AtomicI32 = AtomicI32::new(0);
 static INSET_SIDES_PX: Mutex<[i32; 2]> = Mutex::new([0; 2]);
 /// Вырез камеры у верхнего края: левый и правый край и высота выреза.
 static CAMERA_PX: Mutex<Option<[i32; 3]>> = Mutex::new(None);
+static CORNERS_PX: Mutex<[i32; 4]> = Mutex::new([0; 4]);
 static INSET_BOTTOM_PX: AtomicI32 = AtomicI32::new(0);
 static INSET_IME_BOTTOM_PX: AtomicI32 = AtomicI32::new(0);
 
@@ -88,6 +89,17 @@ thread_local!(pub static TEST_SIDES: std::cell::Cell<[i32; 2]> = const { std::ce
 #[cfg(test)]
 pub fn side_insets_px() -> [i32; 2] {
     TEST_SIDES.get()
+}
+/// Радиусы закруглений экрана: слева сверху и дальше по часовой стрелке. Ноль, если угол прямой или окно до него не достаёт.
+#[cfg(not(test))]
+pub fn corners_px() -> [i32; 4] {
+    *lock(&CORNERS_PX)
+}
+#[cfg(test)]
+thread_local!(pub static TEST_CORNERS: std::cell::Cell<[i32; 4]> = const { std::cell::Cell::new([0; 4]) });
+#[cfg(test)]
+pub fn corners_px() -> [i32; 4] {
+    TEST_CORNERS.get()
 }
 pub fn camera_px() -> Option<[i32; 3]> {
     *lock(&CAMERA_PX)
@@ -289,7 +301,16 @@ fn insets(env: &mut Env, insets: &JObject) -> Result<()> {
     if insets.is_null() {
         return Ok(());
     }
-    let (mut sides, mut camera) = ([0; 2], None);
+    let (mut sides, mut camera, mut corners) = ([0; 2], None, [0; 4]);
+    if java::android_12(env)? {
+        let insets = env.as_cast::<WindowInsets31>(insets)?;
+        for (position, radius) in (0..).zip(&mut corners) {
+            let corner = insets.get_rounded_corner(env, position)?;
+            if !corner.is_null() {
+                *radius = corner.get_radius(env)?.max(0);
+            }
+        }
+    }
     let (top, bottom, ime) = if java::android_11(env)? {
         let insets = env.as_cast::<WindowInsets30>(insets)?;
         let cutout = insets.get_display_cutout(env)?;
@@ -320,7 +341,8 @@ fn insets(env: &mut Env, insets: &JObject) -> Result<()> {
     );
     let turned = std::mem::replace(&mut *lock(&INSET_SIDES_PX), sides) != sides;
     let moved = std::mem::replace(&mut *lock(&CAMERA_PX), camera) != camera;
-    if old != new || turned || moved {
+    let round = std::mem::replace(&mut *lock(&CORNERS_PX), corners) != corners;
+    if old != new || turned || moved || round {
         if let Some(slot) = CALLBACKS.get() {
             if let Some(callbacks) = lock(slot).as_ref() {
                 callbacks.0();

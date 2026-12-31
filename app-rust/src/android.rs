@@ -11,6 +11,18 @@ use jni::{
 };
 use std::{fmt::Display, fs};
 
+#[cfg(test)]
+thread_local!(static CLIP: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) });
+#[cfg(test)]
+pub fn set_clipboard(value: &str) {
+    CLIP.set(value.into());
+}
+#[cfg(test)]
+pub fn get_clipboard() -> String {
+    CLIP.with_borrow(Clone::clone)
+}
+
+#[cfg(not(test))]
 pub fn set_clipboard(value: &str) {
     with_activity("буфер обмена", |env, act| {
         let manager = java::service::<ClipboardManager>(env, &act.as_context(), "clipboard")?;
@@ -21,6 +33,7 @@ pub fn set_clipboard(value: &str) {
     });
 }
 
+#[cfg(not(test))]
 pub fn get_clipboard() -> String {
     with_activity("буфер обмена", |env, act| {
         let clip = java::service::<ClipboardManager>(env, &act.as_context(), "clipboard")?.get_primary_clip(env)?;

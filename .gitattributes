@@ -3,3 +3,10 @@
 *.gradle    text eol=lf
 *.mk        text eol=lf
 *.sh        text eol=lf
+
+# Языки на странице GitHub: код Termux, на котором основан проект, и страницы для тестов не считаются.
+/app/**                    linguist-vendored
+/termux-shared/**          linguist-vendored
+/terminal-emulator/**      linguist-vendored
+/terminal-view/**          linguist-vendored
+/app-rust/rakit/tests/**   linguist-vendored

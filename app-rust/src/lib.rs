@@ -57,6 +57,9 @@ mod translate;
 mod ui_chrome;
 mod update;
 mod softkeys;
+mod softpanel;
+mod talk;
+mod calc;
 mod wayland;
 mod web;
 mod widget_view;
@@ -112,6 +115,12 @@ struct Core {
     panes: Option<PaneManager>,
     split_bounds: Arc<Mutex<SplitRect>>,
     config: TermuxConfig,
+    /// Переводчик и калькулятор своей клавиатуры.
+    talk: talk::Talk,
+    calc: calc::Calc,
+    /// Вкладка панельки над клавиатурой и развёрнута ли она на место букв.
+    dock_tab: softkeys::Tab,
+    dock_full: bool,
     player: macro_player::Player,
     editor: Option<macro_editor::Editor>,
     mods: ModifiersState,
@@ -196,7 +205,7 @@ impl Core {
     /// начинается с одного нового, как в Termux.
     fn save_state(&mut self) {
         // Тесты не должны менять настройки телефона, на котором запущены.
-        let state = state::State { ui: self.ui };
+        let state = state::State { ui: self.ui.clone() };
         if cfg!(test) || self.saved.as_ref() == Some(&state) {
             return;
         }
@@ -705,7 +714,7 @@ impl Root {
         let (ui, custom_font, split_bounds) = {
             let c = lock(&core);
             (
-                c.ui,
+                c.ui.clone(),
                 c.config.custom_font.clone().map(Arc::new),
                 c.split_bounds.clone(),
             )
@@ -781,7 +790,7 @@ impl Root {
             nav_bar: self.nav_bar,
             glass_keys: self.glass_keys,
             own_keyboard: self.own_keyboard,
-            ..c.ui
+            ..std::mem::take(&mut c.ui)
         };
         drop(c);
         if std::mem::replace(&mut self.saving, true) {
@@ -860,10 +869,18 @@ impl Root {
         self.own_keyboard && c.route == Route::Terminal && c.active_window().is_none()
     }
 
+    fn uses_own_text(&self) -> bool {
+        self.own_keyboard && lock(&self.core).active_window().is_none()
+    }
+
     /// Открыли страницу или поле: клавиатура меняется на подходящую.
     fn sync_keyboard(&mut self, cx: &mut Context<Self>) {
         match softkeys::take_asked() {
-            Some(softkeys::Ask::Hide) => self.set_keyboard(false),
+            Some(softkeys::Ask::Hide) => {
+                softkeys::open(&self.core, None);
+                self.set_keyboard(false);
+            }
+            Some(softkeys::Ask::Dock) => self.handle(UiCommand::Tool(softpanel::Tool::Dock), cx),
             Some(softkeys::Ask::Glass) => self.handle(UiCommand::ToggleGlassKeys, cx),
             Some(softkeys::Ask::Menu) => self.handle(UiCommand::OpenContextMenu, cx),
             Some(softkeys::Ask::System) => {
@@ -885,11 +902,15 @@ impl Root {
             }
         } else if softkeys::shown() {
             softkeys::show(false);
-            let turned = {
+            let (route, window) = {
                 let c = lock(&self.core);
-                matches!(c.route, Route::Terminal | Route::TextInput) && c.active_window().is_none()
+                (c.route, c.active_window().is_some())
             };
-            if turned { self.set_keyboard(true) } else { self.keyboard_back = true }
+            // Своя вернётся, когда вернётся терминал. Если её выключили, терминал и так на месте.
+            self.keyboard_back = window || route != Route::Terminal;
+            if !window && matches!(route, Route::Terminal | Route::TextInput) {
+                self.set_keyboard(true);
+            }
         }
     }
 
@@ -902,11 +923,16 @@ impl Root {
     }
 
     fn sync_route(&mut self) {
+        // У своей клавиатуры для текста есть вкладка, старая страница нужна только клавиатуре Android.
+        if self.page == ToolbarPage::TextInput && self.uses_own_text() {
+            self.page = ToolbarPage::ExtraKeys;
+        }
         let draft_page = self.toolbar_shown() && self.page == ToolbarPage::TextInput;
         self.draft_blurred &= draft_page;
         let toolbar = self.toolbar_shown();
         let mut c = lock(&self.core);
-        if self.page != ToolbarPage::Macros || !toolbar || c.pages.kind.is_some() || self.drawer_open || !matches!(self.modal, ModalState::None) {
+        let macros = if softkeys::shown() { c.dock() == Some(softkeys::Tab::Macros) } else { toolbar && self.page == ToolbarPage::Macros };
+        if !macros || c.pages.kind.is_some() || self.drawer_open || !matches!(self.modal, ModalState::None) {
             c.player.stop_repeats();
         }
         let was_draft = c.route == Route::TextInput;
@@ -1316,6 +1342,11 @@ impl Root {
         }
         let above = editor || page.is_some() || self.radial.is_some() || self.drawer_open || !matches!(self.modal, ModalState::None);
         if full {
+        } else if softkeys::shown() && !above && {
+            let c = lock(&self.core);
+            c.no_letters() || matches!(c.dock(), Some(softkeys::Tab::Text | softkeys::Tab::Translate))
+        } {
+            softkeys::open(&self.core, None);
         } else if softkeys::shown() && !above {
             self.set_keyboard(false);
         } else if editor {
@@ -1353,7 +1384,7 @@ impl Root {
         let mut c = lock(&self.core);
         let mut menu = None;
         let (start, end) = match command {
-            DraftCommand::Tap(at) => (at, at),
+            DraftCommand::Tap(at) | DraftCommand::Caret(at) => (at, at),
             DraftCommand::Select(start, end) => (start, end),
             DraftCommand::Menu(item) => {
                 menu = Some(item);
@@ -1371,7 +1402,8 @@ impl Root {
             jni_bridge::draft_menu(item);
         }
         if menu.is_none_or(|item| item == COPY) {
-            jni_bridge::select_draft(units.0, units.1);
+            // Android ждёт начало раньше конца.
+            jni_bridge::select_draft(units.0.min(units.1), units.0.max(units.1));
         }
         if matches!(command, DraftCommand::Tap(_)) {
             self.set_keyboard(true);
@@ -1482,7 +1514,16 @@ impl Root {
             UiCommand::ToggleGlassKeys => self.glass_keys = !self.glass_keys,
             UiCommand::ToggleOwnKeyboard => self.own_keyboard = !self.own_keyboard,
             UiCommand::ToggleToolbarNav => self.nav_visible = !self.nav_visible,
-            UiCommand::SetToolbarPage(p) => self.page = p,
+            UiCommand::KeysPanel(panel) => softkeys::open(&self.core, panel),
+            UiCommand::Tool(tool) => softpanel::act(&self.core, tool),
+            UiCommand::SetToolbarPage(p) => {
+                if p == ToolbarPage::TextInput && self.uses_own_text() {
+                    softkeys::open(&self.core, Some(softkeys::Tab::Text));
+                    self.set_keyboard(true);
+                } else {
+                    self.page = p;
+                }
+            }
             UiCommand::PressExtraKey { row, col, use_popup } => self.press_extra_key(row, col, use_popup),
             UiCommand::StopMacros => lock(&self.core).player.stop(),
             UiCommand::Macro(i, trigger) => macro_player::start(&self.core, i, trigger),
@@ -2013,7 +2054,7 @@ impl Render for Root {
         {
             let c = lock(&self.core);
             if let Some(editor) = &c.editor {
-                let ins = window.insets();
+                let ins = clear_corners(window);
                 return macro_ui::render(editor, &self.macro_view, &ThemePalette::for_mode(self.dark), ins.safe_area.top,
                     ins.effective().bottom, on_cmd);
             }
@@ -2052,7 +2093,8 @@ impl Render for Root {
         self.offer_update(page_data.kind.is_some());
         let props = self.props();
         let theme = ThemePalette::for_mode(self.dark);
-        let ins = window.insets();
+        let bare_top = window.insets().safe_area.top;
+        let ins = clear_corners(window);
         let eff = ins.effective();
         let page_open = page_data.kind.is_some();
         self.scroll_page(page_open, window);
@@ -2070,7 +2112,11 @@ impl Render for Root {
                 let [start, end, height] = h.map(|v| v as f32 / scale);
                 widgets::Camera::new(start, end, height, vp.width.as_f32())
             });
-            widgets::set_screen(widgets::Screen { camera, sides: [eff.left.as_f32(), eff.right.as_f32()] });
+            // Полоска у самого верха экрана: её края под закруглениями, а сама она остаётся на месте.
+            let radii = jni_bridge::corners_px().map(|r| r as f32 / scale);
+            let from = if camera.is_some() { 0.0 } else { bare_top.as_f32() } + widgets::CHIP_TOP;
+            let corners = [radii[0], radii[1]].map(|r| corner_inset(r, from).ceil());
+            widgets::set_screen(widgets::Screen { camera, sides: [eff.left.as_f32(), eff.right.as_f32()], corners });
         } else {
             widget_view::hide(window, cx);
         }
@@ -2167,8 +2213,10 @@ impl Render for Root {
                 }
                 let can_split = pane_meta.len() < MAX_PANES && !split_disabled;
                 let focused_window = pane_meta.iter().find_map(|(_, _, _, focused, _, w)| w.as_ref().filter(|_| *focused));
+                let own_keys = softkeys::shown() && !page_open;
                 let bottom_bar = match focused_window {
-                    _ if page_open => None,
+                    // На своей клавиатуре уже есть всё, что было на панели.
+                    _ if page_open || own_keys => None,
                     Some(_) if self.bar_hidden => {
                         let show = UiCommand::Window(wayland::WindowCommand::Bar);
                         Some(render_show_strip(tr("▲  Показать кнопки", "▲  Show buttons"), show, &theme, on_cmd.clone()).into_any_element())
@@ -2196,7 +2244,6 @@ impl Render for Root {
                 let alone = !page_open && matches!(&pane_meta[..], [one] if one.5.is_none());
                 let glass = self.glass_keys && alone;
                 let keys_theme = if glass { theme.glass(palette.bg, palette.fg) } else { theme };
-                let own_keys = softkeys::shown() && !page_open;
                 // Сквозь прозрачные клавиши виден терминал, поэтому их тема берётся от него.
                 let light = |v: u32| (v >> 16 & 255) + (v >> 8 & 255) + (v & 255) > 382;
                 let keys_dark = if glass { !light(palette.bg) } else { self.dark };
@@ -2206,18 +2253,17 @@ impl Render for Root {
                     None if glass => keys_theme.scrim.into(),
                     None => theme.bg.into(),
                 };
-                // Esc, Ctrl и стрелки на своей клавиатуре уже есть.
-                let toolbar = !(own_keys && self.page != ToolbarPage::Macros);
                 let panel = ui_chrome::toolbar_height(&props, low) + if bottom_bar.is_some() { ui_chrome::SHOW_STRIP } else { 0.0 };
                 // Непрозрачной панели терминал уступает место, а клавиатура всегда ложится поверх.
                 let room = if alone && !glass { panel } else { 0.0 };
-                let keys_height = if own_keys { softkeys::height(low) } else { 0.0 };
-                let bar = if toolbar { panel } else { 0.0 } + keys_height;
+                let line = if own_keys { softpanel::height(&lock(&self.core), low) } else { 0.0 };
+                let keys_height = if own_keys { softkeys::height(low) + line } else { 0.0 };
+                let bar = if own_keys { keys_height } else { panel };
                 let cover = (alone && bar > 0.0).then(|| vp.height - eff.bottom - px(bar));
                 let free = own_keys && !modal_open && !self.drawer_open && self.radial.is_none() && !(widgets && widget_view::is_open());
                 softkeys::place(free.then(|| {
-                    let at = gpui::point(sides.0, vp.height - eff.bottom - px(keys_height));
-                    (gpui::Bounds::new(at, gpui::size(vp.width - sides.0 - sides.1, px(keys_height))), self.core.clone())
+                    let at = gpui::point(sides.0, vp.height - eff.bottom - px(keys_height - line));
+                    (gpui::Bounds::new(at, gpui::size(vp.width - sides.0 - sides.1, px(keys_height - line))), self.core.clone())
                 }), low);
                 let mut pane_specs = Vec::with_capacity(pane_meta.len());
                 for (pane_id, title, color, focused, cursor_style, app_window) in pane_meta {
@@ -2265,18 +2311,29 @@ impl Render for Root {
                 );
 
                 let hidden_window = lock(&self.core).hidden_window();
-                let content_top = if widgets { widget_view::place(ins.safe_area.top).1 } else { ins.safe_area.top };
+                let content_top = if widgets { widget_view::place(bare_top).1 } else { ins.safe_area.top };
                 let keys = div()
                     .w_full()
                     .flex()
                     .flex_col()
                     .flex_shrink_0()
-                    .when(props.has_selection && !props.toolbar_visible, |d| {
-                        d.child(render_selection_bar(&theme, px(0.0), on_cmd.clone()))
+                    .map(|d| {
+                        // Меню правки стоит над панелькой клавиатуры, а не поверх её вкладок.
+                        let edit = own_keys.then(|| lock(&self.core).edit_menu()).flatten();
+                        match edit {
+                            Some(what) => d.child(ui_chrome::render_edit_menu(&theme, what, |c| UiCommand::Tool(softpanel::Tool::Edit(c)), on_cmd.clone())),
+                            None if props.has_selection && own_keys => d.child(render_selection_bar(&theme, ui_chrome::BAR_LIFT, on_cmd.clone())),
+                            None if props.has_selection && !props.toolbar_visible => d.child(render_selection_bar(&theme, px(0.0), on_cmd.clone())),
+                            None => d,
+                        }
                     })
-                    .when(toolbar, |d| d.child(render_toolbar(&props, &keys_theme, low, sides, on_cmd.clone())))
+                    .when(!own_keys, |d| d.child(render_toolbar(&props, &keys_theme, low, sides, on_cmd.clone())))
                     .children(bottom_bar)
-                    .children(own_skin.map(|skin| softkeys::render(&self.core, &skin, low)));
+                    .children(own_skin.map(|skin| {
+                        let line = softpanel::dock(&self.core, &props, &skin, low, &on_cmd);
+                        let panel = softpanel::instead_of_letters(&self.core, &props, &skin, low, &on_cmd);
+                        div().w_full().flex().flex_col().children(line).child(softkeys::render(&self.core, &skin, low, panel))
+                    }));
                 let (flow, over) = if alone { (None, Some(keys)) } else { (Some(keys), None) };
                 let handle_end = eff.bottom + px(keys_height);
                 root.bg(rgb(bg))
@@ -2292,14 +2349,14 @@ impl Render for Root {
                             .child(div().flex_1().min_h_0().w_full().when(!page_open, |d| d.child(workspace)))
                             .children(flow),
                     )
-                    .children(over.map(|keys| div().absolute().left_0().right_0().bottom(eff.bottom).flex().flex_col().bg(keys_back).pl(sides.0).pr(sides.1).child(keys)))
+                    .children(over.map(|keys| div().absolute().left_0().right_0().bottom_0().pb(eff.bottom).flex().flex_col().bg(keys_back).pl(sides.0).pr(sides.1).child(keys)))
                     .when(!props.drawer_open && !props.has_selection && !full, |d| {
                         d.child(render_drawer_handle(&theme, ins.safe_area.top, handle_end, eff.left, on_cmd.clone()))
                     })
                     .when(!props.drawer_open && !props.has_selection && hidden_window, |d| {
                         d.child(render_window_handle(&theme, ins.safe_area.top, eff.bottom, eff.right, on_cmd.clone()))
                     })
-                    .when(widgets, |d| d.child(widget_view::render(&self.core, self.dark, gpui::Edges { top: ins.safe_area.top, ..eff }, on_page.clone())))
+                    .when(widgets, |d| d.child(widget_view::render(&self.core, self.dark, gpui::Edges { top: bare_top, ..eff }, on_page.clone())))
                     .child(render_drawer(
                         &props,
                         &theme,
@@ -2340,6 +2397,25 @@ impl Render for Root {
     }
 }
 
+/// На сколько закругление угла радиусом `r` заходит внутрь экрана на расстоянии `at` от соседнего края.
+fn corner_inset(r: f32, at: f32) -> f32 {
+    if at >= r { 0.0 } else { r - (r * r - (r - at).powi(2)).sqrt() }
+}
+/// Отступы Android, при которых и закругления экрана ничего не срезают. Панели Android обычно уже
+/// закрывают углы, поэтому добавка появляется, когда они спрятаны.
+fn clear_corners(window: &Window) -> gpui::WindowInsets {
+    // Клавиши и строки сами начинаются не вплотную к краю и закруглены.
+    const FREE: f32 = 8.0;
+    let mut ins = window.insets();
+    let scale = window.scale_factor().max(0.01);
+    let [top_left, top_right, bottom_right, bottom_left] = jni_bridge::corners_px().map(|r| r as f32 / scale);
+    let (left, right) = (ins.safe_area.left.as_f32() + FREE, ins.safe_area.right.as_f32() + FREE);
+    let need = |l: f32, r: f32| px(corner_inset(l, left).max(corner_inset(r, right)).ceil().min(28.0));
+    ins.safe_area.top = ins.safe_area.top.max(need(top_left, top_right));
+    ins.safe_area.bottom = ins.safe_area.bottom.max(need(bottom_left, bottom_right));
+    ins
+}
+
 #[no_mangle]
 fn android_main(app: android_activity::AndroidApp) {
     // Ждёт, пока прошлое окно этого же процесса доработает, и держит платформу до выхода.
@@ -2371,6 +2447,10 @@ fn android_main(app: android_activity::AndroidApp) {
             split_bounds: Arc::new(Mutex::new(SplitRect::new(0.0, 0.0, 360.0, 640.0))),
             config: TermuxConfig::load(),
             player: Default::default(),
+            talk: Default::default(),
+            calc: Default::default(),
+            dock_tab: Default::default(),
+            dock_full: false,
             editor: None,
             mods: ModifiersState::default(),
             last_tap: [0; 4],

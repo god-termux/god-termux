@@ -2,7 +2,7 @@
 use serde::{Deserialize, Serialize};
 use std::{fs, io, os::unix::fs::OpenOptionsExt, path::{Path, PathBuf}};
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Ui {
     pub dark: bool,
@@ -20,6 +20,10 @@ pub(crate) struct Ui {
     pub own_keyboard: bool,
     /// Вид её прозрачных клавиш.
     pub keys_look: crate::softkeys::Look,
+    /// Над своей клавиатурой держится панелька с макросами, текстом и переводом.
+    pub keys_dock: bool,
+    /// На какой язык переводит клавиатура.
+    pub translate_to: String,
     pub windows: crate::wayland::Settings,
     /// Драйвер PanVK вместо системного, см. `gpu_driver`. Пусто, пока не решено, подходит ли он.
     pub gpu_driver: Option<bool>,
@@ -45,6 +49,8 @@ impl Default for Ui {
             glass_keys: true,
             own_keyboard: false,
             keys_look: Default::default(),
+            keys_dock: true,
+            translate_to: "en".into(),
             windows: Default::default(),
             gpu_driver: None,
             language: Default::default(),

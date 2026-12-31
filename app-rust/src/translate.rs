@@ -1,5 +1,6 @@
 //! Перевод описаний сборок и коммитов через MyMemory: ключ не нужен, 5000 знаков в день с одного адреса.
-//! Наружу уходит только открытый текст из `changelog.json` и только после выбора языка.
+//! Наружу уходит открытый текст из `changelog.json` после выбора языка и то, что набрали в переводчике
+//! клавиатуры (`talk`) и подтвердили Enter. Набранное на диск не пишется.
 use crate::i18n::tr;
 use std::{
     collections::BTreeMap,
@@ -8,7 +9,7 @@ use std::{
 
 const API: &str = "https://api.mymemory.translated.net/get";
 /// Больше сервис за один запрос не берёт, байт.
-const MOST: usize = 500;
+pub const MOST: usize = 500;
 const ANSWER_LIMIT: u64 = 256 * 1024;
 /// Столько строк помним на телефоне.
 const KEEP: usize = 600;
@@ -96,7 +97,7 @@ pub fn take<'a>(lang: &str, mut texts: impl Iterator<Item = &'a str>) -> Option<
 
 /// Переводит взятую строку, ждёт ответа сервиса.
 pub fn work(lang: &str, text: &str) {
-    let answer = ask(lang, text);
+    let answer = ask(source(text), lang, text);
     let saved = with(|b| {
         b.busy = false;
         b.version += 1;
@@ -123,9 +124,14 @@ pub fn work(lang: &str, text: &str) {
     }
 }
 
+/// Переводит одну фразу и нигде её не запоминает.
+pub fn phrase(from: &str, to: &str, text: &str) -> Result<String, String> {
+    ask(from, to, text)
+}
+
 #[cfg(not(test))]
-fn ask(lang: &str, text: &str) -> Result<String, String> {
-    match crate::update::download_text(&address(lang, text), ANSWER_LIMIT) {
+fn ask(from: &str, lang: &str, text: &str) -> Result<String, String> {
+    match crate::update::download_text(&address(from, lang, text), ANSWER_LIMIT) {
         Ok(raw) => read(&raw),
         Err(e) if e.contains("429") => Err(spent()),
         Err(e) => Err(e),
@@ -133,7 +139,7 @@ fn ask(lang: &str, text: &str) -> Result<String, String> {
 }
 /// В проверках сети нет.
 #[cfg(test)]
-fn ask(lang: &str, text: &str) -> Result<String, String> {
+fn ask(_: &str, lang: &str, text: &str) -> Result<String, String> {
     match lang {
         "fr" => Err(spent()),
         "zh-CN" => Ok(format!("终端上方的小部件 {text}")),
@@ -141,7 +147,7 @@ fn ask(lang: &str, text: &str) -> Result<String, String> {
     }
 }
 
-fn address(lang: &str, text: &str) -> String {
+fn address(from: &str, lang: &str, text: &str) -> String {
     let mut query = String::new();
     for b in text.bytes() {
         if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
@@ -150,7 +156,7 @@ fn address(lang: &str, text: &str) -> String {
             query.push_str(&format!("%{b:02X}"));
         }
     }
-    format!("{API}?q={query}&langpair={}%7C{lang}", source(text))
+    format!("{API}?q={query}&langpair={from}%7C{lang}")
 }
 
 fn spent() -> String {
@@ -189,7 +195,7 @@ mod tests {
         ] {
             assert!(read(bad.as_bytes()).is_err(), "{bad}");
         }
-        assert_eq!(address("uk", "a b&c=/dev"), "https://api.mymemory.translated.net/get?q=a%20b%26c%3D%2Fdev&langpair=en%7Cuk");
-        assert!(address("en", "Шим").ends_with("?q=%D0%A8%D0%B8%D0%BC&langpair=ru%7Cen"));
+        assert_eq!(address("en", "uk", "a b&c=/dev"), "https://api.mymemory.translated.net/get?q=a%20b%26c%3D%2Fdev&langpair=en%7Cuk");
+        assert!(address("ru", "en", "Шим").ends_with("?q=%D0%A8%D0%B8%D0%BC&langpair=ru%7Cen"));
     }
 }

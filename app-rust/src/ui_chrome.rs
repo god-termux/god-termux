@@ -134,6 +134,10 @@ pub enum UiCommand {
     ToggleToolbarNav,
     ToggleGlassKeys,
     ToggleOwnKeyboard,
+    /// Панель на месте букв своей клавиатуры, `None` — буквы.
+    KeysPanel(Option<crate::softkeys::Tab>),
+    /// Кнопка переводчика или калькулятора.
+    Tool(crate::softpanel::Tool),
     ShowToolbar,
     SetToolbarPage(ToolbarPage),
     PressExtraKey {
@@ -778,21 +782,30 @@ pub fn render_selection_bar(theme: &ThemePalette, lift: Pixels, on_cmd: CommandS
     floating_bar(theme, lift, actions, Some(close_btn.into_any_element()))
 }
 
-/// Меню правки над полем ввода, как у текстовых полей Android.
-fn render_draft_menu(props: &ChromeProps, theme: &ThemePalette, on_cmd: CommandSink) -> impl IntoElement {
-    let chip = |id, label, item| {
-        action_chip(id, label, theme.surface2, theme.text, UiCommand::Draft(DraftCommand::Menu(item)), on_cmd.clone()).into_any_element()
-    };
+/// Меню правки над полем ввода, как у текстовых полей Android. `marked` — есть выделенное, `any` — есть текст.
+pub fn render_edit_menu(theme: &ThemePalette, (marked, any): (bool, bool), command: fn(DraftCommand) -> UiCommand, on_cmd: CommandSink) -> impl IntoElement {
+    let chip = |id, label, item| action_chip(id, label, theme.surface2, theme.text, command(DraftCommand::Menu(item)), on_cmd.clone()).into_any_element();
     let mut actions = vec![];
-    if props.text_input_sel.0 != props.text_input_sel.1 {
+    if marked {
         actions.push(chip("draft-cut", tr("Вырезать", "Cut"), draft_field::CUT));
         actions.push(chip("draft-copy", tr("Копировать", "Copy"), draft_field::COPY));
     }
     actions.push(chip("draft-paste", tr("Вставить", "Paste"), draft_field::PASTE));
-    if !props.text_input_buffer.is_empty() {
+    if any {
         actions.push(chip("draft-all", tr("Всё", "All"), draft_field::SELECT_ALL));
     }
-    floating_bar(theme, px(40.0), actions, None)
+    floating_bar(theme, BAR_LIFT, actions, None)
+}
+
+/// Полоса действий высотой ~34dp поднята целиком над панелью, которой она принадлежит.
+pub const BAR_LIFT: Pixels = px(40.0);
+
+/// Место полосы для тестов.
+fn bar_spot() -> Option<AnyElement> {
+    #[cfg(test)]
+    return Some(crate::macro_ui::spot("selection-bar".into()).into_any_element());
+    #[cfg(not(test))]
+    None
 }
 
 fn floating_bar(theme: &ThemePalette, lift: Pixels, actions: impl IntoIterator<Item = AnyElement>, close: Option<AnyElement>) -> impl IntoElement {
@@ -810,6 +823,7 @@ fn floating_bar(theme: &ThemePalette, lift: Pixels, actions: impl IntoIterator<I
         .gap(px(2.0))
         .occlude()
         .on_click(|_, _, cx| cx.stop_propagation())
+        .children(bar_spot())
         .child(
             div()
                 .id("selection-actions")
@@ -914,10 +928,12 @@ pub fn render_toolbar(
             (true, true) => el.child(render_toolbar_nav(props.toolbar_page, theme, Some(page_view), props.glass_keys, on_cmd.clone())),
             (false, _) => el.child(page_view),
         })
-        .when(props.text_input_menu, |el| el.child(render_draft_menu(props, theme, on_cmd.clone())))
+        .when(props.text_input_menu, |el| {
+            let what = (props.text_input_sel.0 != props.text_input_sel.1, !props.text_input_buffer.is_empty());
+            el.child(render_edit_menu(theme, what, UiCommand::Draft, on_cmd.clone()))
+        })
         .when(props.has_selection && !props.text_input_menu, |el| {
-            // Полоса высотой ~34dp: поднята целиком над строкой переключения страниц.
-            el.child(render_selection_bar(theme, px(40.0), on_cmd))
+            el.child(render_selection_bar(theme, BAR_LIFT, on_cmd))
         })
         .into_any_element()
 }
@@ -1103,36 +1119,12 @@ fn render_extra_keys_page(
         .into_any_element()
 }
 
-fn render_extra_key_button(
-    row: usize,
-    col: usize,
-    key: &UiExtraKey,
-    theme: &ThemePalette,
-    on_cmd: CommandSink,
-) -> impl IntoElement {
-    let label_color = if key.active || key.locked {
-        theme.accent
-    } else {
-        theme.text
-    };
+/// Касания дополнительной клавиши: нажатие, а смахивание вверх даёт второе значение.
+pub fn extra_key_touch(row: usize, col: usize, has_popup: bool, on_cmd: CommandSink) -> gpui::Stateful<gpui::Div> {
     let cmd_click = on_cmd.clone();
-    let has_popup = key.popup_label.is_some();
-
-    let btn = div()
+    div()
         .id(("extra-key", row * 1024 + col))
-        .flex_1()
-        .min_w(px(0.0))
-        .h_full()
         .relative()
-        .px(px(2.0))
-        .bg(theme.surface2)
-        .rounded(px(14.0))
-        .when(key.active || key.locked, |el| {
-            el.border_1().border_color(theme.accent.opacity(0.45))
-        })
-        .flex()
-        .items_center()
-        .justify_center()
         .active(|s| s.opacity(0.72))
         .on_click(move |_, window, cx| {
             cx.stop_propagation();
@@ -1209,6 +1201,34 @@ fn render_extra_key_button(
             .inset_0();
             el.child(drag_sensor)
         })
+}
+
+fn render_extra_key_button(
+    row: usize,
+    col: usize,
+    key: &UiExtraKey,
+    theme: &ThemePalette,
+    on_cmd: CommandSink,
+) -> impl IntoElement {
+    let label_color = if key.active || key.locked {
+        theme.accent
+    } else {
+        theme.text
+    };
+    let btn = extra_key_touch(row, col, key.popup_label.is_some(), on_cmd)
+        .flex_1()
+        .min_w(px(0.0))
+        .h_full()
+        .relative()
+        .px(px(2.0))
+        .bg(theme.surface2)
+        .rounded(px(14.0))
+        .when(key.active || key.locked, |el| {
+            el.border_1().border_color(theme.accent.opacity(0.45))
+        })
+        .flex()
+        .items_center()
+        .justify_center()
         .child(
             div()
                 .text_size(px(12.0))
@@ -1346,13 +1366,8 @@ fn render_macros_page(
         .into_any_element()
 }
 
-fn render_macro_pill(
-    index: usize,
-    item: &UiMacroItem,
-    theme: &ThemePalette,
-    half_height: bool,
-    on_cmd: CommandSink,
-) -> impl IntoElement {
+/// Касания макроса: нажатие, удержание и правка по долгому нажатию.
+pub fn macro_touch(index: usize, item: &UiMacroItem, on_cmd: CommandSink) -> gpui::Stateful<gpui::Div> {
     let hold = on_cmd.clone();
     let repeats = item.mode == Mode::Hold;
     let sensor = canvas(
@@ -1395,6 +1410,31 @@ fn render_macro_pill(
     div()
         .id(("macro-btn", index))
         .relative()
+        .active(|s| s.opacity(0.72))
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            on_cmd(UiCommand::Macro(index, Trigger::Tap), window, cx);
+        })
+        .child(sensor)
+}
+/// Значок макроса: что он сделает от нажатия.
+pub fn macro_icon(item: &UiMacroItem) -> Option<Control> {
+    match (item.active, item.mode) {
+        (true, _) => Some(Control::Stop),
+        (_, Mode::Loop) => Some(Control::Loop),
+        (_, Mode::Hold) => Some(Control::Hold),
+        _ => None,
+    }
+}
+
+fn render_macro_pill(
+    index: usize,
+    item: &UiMacroItem,
+    theme: &ThemePalette,
+    half_height: bool,
+    on_cmd: CommandSink,
+) -> impl IntoElement {
+    macro_touch(index, item, on_cmd)
         .flex_shrink_0()
         .min_w(px(64.0))
         .px(px(12.0))
@@ -1421,19 +1461,8 @@ fn render_macro_pill(
             theme.text
         })
         .whitespace_nowrap()
-        .active(|s| s.opacity(0.72))
-        .on_click(move |_, window, cx| {
-            cx.stop_propagation();
-            on_cmd(UiCommand::Macro(index, Trigger::Tap), window, cx);
-        })
-        .children(match (item.active, item.mode) {
-            (true, _) => Some(Control::Stop),
-            (_, Mode::Loop) => Some(Control::Loop),
-            (_, Mode::Hold) => Some(Control::Hold),
-            _ => None,
-        }.map(|icon| icon_control(icon, 14.0, if item.active { theme.on_accent } else { theme.accent })))
+        .children(macro_icon(item).map(|icon| icon_control(icon, 14.0, if item.active { theme.on_accent } else { theme.accent })))
         .child(div().max_w(px(190.0)).truncate().child(item.name.clone()))
-        .child(sensor)
 }
 
 /// Модальные диалоги и контекстные меню интерфейса.

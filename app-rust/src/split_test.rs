@@ -20,6 +20,10 @@ pub(crate) fn test_core(
         split_bounds: bounds,
         config: TermuxConfig::default(),
         player: Default::default(),
+        talk: Default::default(),
+        calc: Default::default(),
+        dock_tab: Default::default(),
+        dock_full: false,
         editor: None,
         mods: ModifiersState::default(),
         last_tap: [0; 4],
@@ -682,7 +686,9 @@ fn split_touch_survives_redraw_and_cancel() {
                 // The taps opened our own keyboard: with a split it pushes the panes up instead of hiding the lower one.
                 w.draw(cx).clear(cx);
                 assert!(crate::softkeys::shown());
-                assert!(bounds.lock().unwrap().bottom() <= b.bottom() - crate::softkeys::height(false) + 1.);
+                // The toolbar is not under the keyboard, so the panes end right above the keys and their panel.
+                let gap = w.viewport_size().height.as_f32() - crate::softkeys::height(false) - crate::softpanel::height(&lock(&core), false) - bounds.lock().unwrap().bottom();
+                assert!((-1. ..=8.).contains(&gap), "{gap}");
                 root.update(cx, |r, _| r.set_keyboard(false));
                 // A just-executed macro can still be highlighted in the last scene.
                 root.update(cx, |r, cx| r.handle(UiCommand::StopMacros, cx));

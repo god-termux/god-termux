@@ -65,12 +65,13 @@ impl Camera {
     fn splits(&self) -> bool {
         self.start > self.width * 0.25 && self.end < self.width * 0.75
     }
-    pub fn css(&self) -> String {
+    /// `left` — что уже занято у левого края.
+    pub fn css(&self, left: f32) -> String {
         let place = if self.splits() {
             // 4 точки — отступ полоски слева.
-            format!(".left {{ flex: none; width: {}px; }} .camera {{ width: {}px; }} .chip {{ margin: 0 1px; padding: 0 4px; }} .pill {{ gap: 4px; padding: 0 7px; }}", self.start - 4.0, self.end - self.start)
+            format!(".left {{ flex: none; width: {}px; }} .camera {{ width: {}px; }} .chip {{ margin: 0 1px; padding: 0 4px; }} .pill {{ gap: 4px; padding: 0 7px; }}", (self.start - 4.0 - left).max(0.0), self.end - self.start)
         } else if self.start <= self.width * 0.25 {
-            format!(".bar {{ padding-left: {}px; }}", self.end)
+            format!(".bar {{ padding-left: {}px; }}", self.end.max(left + 4.0))
         } else {
             format!(".bar {{ padding-right: {}px; }}", self.width - self.start)
         };
@@ -83,20 +84,28 @@ pub struct Screen {
     pub camera: Option<Camera>,
     /// Слева и справа: телефон боком, там камера или кнопки Android.
     pub sides: [f32; 2],
+    /// Сколько у верхнего края отнимают закругления экрана. Карточка ниже, ей они не мешают.
+    pub corners: [f32; 2],
 }
+/// Расстояние от верха полоски до значков.
+pub const CHIP_TOP: f32 = 3.0;
 impl Screen {
     /// Фон полоски идёт от края до края, отступают только значки и карточка.
     pub fn css(&self) -> String {
         let [left, right] = self.sides;
-        let sides = if self.sides == [0.0; 2] { String::new() } else {
-            format!(".bar {{ padding-left: {}px; padding-right: {}px; }} .card {{ left: {}px; right: {}px; }} ", left + 4.0, right + 4.0, left + 8.0, right + 8.0)
+        let bar = [left.max(self.corners[0]), right.max(self.corners[1])];
+        let mut css = if self.sides == [0.0; 2] { String::new() } else {
+            format!(".card {{ left: {}px; right: {}px; }} ", left + 8.0, right + 8.0)
         };
-        sides + &self.camera.map(|c| c.css()).unwrap_or_default()
+        if bar != [0.0; 2] {
+            css += &format!(".bar {{ padding-left: {}px; padding-right: {}px; }} ", bar[0] + 4.0, bar[1] + 4.0);
+        }
+        css + &self.camera.map(|c| c.css(bar[0])).unwrap_or_default()
     }
 }
 #[cfg(not(test))]
 fn camera_now() -> &'static Mutex<Screen> {
-    static CAMERA: Mutex<Screen> = Mutex::new(Screen { camera: None, sides: [0.0; 2] });
+    static CAMERA: Mutex<Screen> = Mutex::new(Screen { camera: None, sides: [0.0; 2], corners: [0.0; 2] });
     &CAMERA
 }
 /// Проверки идут рядом, у каждой свой экран.
@@ -144,7 +153,7 @@ pub struct Known {
 pub static DATA: Mutex<Data> = Mutex::new(Data {
     html: String::new(),
     height: 28.0,
-    screen: Screen { camera: None, sides: [0.0; 2] },
+    screen: Screen { camera: None, sides: [0.0; 2], corners: [0.0; 2] },
     epoch: 0,
     version: 0,
     items: Vec::new(),
@@ -476,7 +485,7 @@ impl Worker {
         let mut screen = *lock(camera_now());
         screen.camera = screen.camera.filter(|_| self.panel.avoids_camera());
         if !self.panel.avoids_sides() {
-            screen.sides = [0.0; 2];
+            (screen.sides, screen.corners) = ([0.0; 2], [0.0; 2]);
         }
         let camera = screen.camera;
         let html = self.panel.page(&shown, &self.own, camera.as_ref());

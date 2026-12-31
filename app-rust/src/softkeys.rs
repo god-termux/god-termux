@@ -3,13 +3,16 @@
 //!
 //! Раскладки, размеры, цвета, варианты по долгому нажатию, движение курсора по пробелу и порядок пальцев
 //! взяты из HeliBoard (https://github.com/HeliBorg/HeliBoard, GPL-3.0) и написаны заново. Своя тут полоска
-//! над буквами: вместо подсказок слов в ней Esc, Ctrl и стрелки.
+//! над буквами: вместо подсказок слов в ней Esc, Ctrl и стрелки. Её последняя кнопка открывает на месте букв
+//! сетка макросов или калькулятор (`softpanel`), касания там разбирает уже GPUI. На вкладках «Текст» и
+//! «Перевод» буквы остаются, но набранное уходит в строку панельки (`talk`).
 use crate::{
     icons::{icon_control, icon_shift, Control},
     jni_bridge::haptic,
     keymap::{encode_named_key, ModState},
     layouts::{self, Layout},
-    lock,
+    draft_field::{DraftCommand, COPY, CUT, PASTE, SELECT_ALL},
+    lock, talk,
     Core, Shared,
 };
 use gpui::{prelude::FluentBuilder as _, *};
@@ -35,7 +38,7 @@ const BUBBLE: f32 = 46.0;
 const COLUMNS: usize = 8;
 
 /// Высота полоски и ряда. `low` — телефон лежит боком.
-const fn sizes(low: bool) -> (f32, f32) {
+pub const fn sizes(low: bool) -> (f32, f32) {
     if low { (30.0, 36.0) } else { (40.0, 51.4) }
 }
 pub const fn height(low: bool) -> f32 {
@@ -67,12 +70,12 @@ pub struct Skin {
     pub back: Background,
     /// Облачко с вариантами, оно всегда непрозрачное.
     menu: Hsla,
-    key: Hsla,
-    side: Hsla,
+    pub key: Hsla,
+    pub side: Hsla,
     edge: Hsla,
-    ink: Hsla,
-    hint: Hsla,
-    accent: Hsla,
+    pub ink: Hsla,
+    pub hint: Hsla,
+    pub accent: Hsla,
 }
 impl Skin {
     pub fn new(dark: bool, look: Option<Look>) -> Self {
@@ -107,6 +110,51 @@ impl Skin {
         let mix = |a: f32, b: f32| a + (b - a) * k;
         Rgba { r: mix(from.r, to.r), g: mix(from.g, to.g), b: mix(from.b, to.b), a: 1.0 }.into()
     }
+
+    /// Рамка и фон клавиши. `x` — её место по ширине, от 0 до 1.
+    pub fn cap<E: Styled + ParentElement + gpui::prelude::FluentBuilder>(&self, body: E, x: f32, cap: Cap) -> E {
+        let Cap { back, main, lit, down } = cap;
+        let Some(look) = self.look else {
+            return body.rounded(px(5.0)).bg(back).when(down, |d| d.bg(back.blend(self.ink.opacity(0.22)))).border_b_1().border_color(self.edge);
+        };
+        let (glow, neon) = (self.glow(x), look == Look::Neon);
+        let fill = match () {
+            _ if down => glow.opacity(0.5),
+            _ if main && neon => glow.opacity(if self.dark { 0.55 } else { 0.9 }),
+            _ if main => glow.opacity(0.22),
+            _ if neon => glow.opacity(0.05),
+            _ => back,
+        };
+        let line = match () {
+            _ if lit => glow.blend(self.ink.opacity(0.35)),
+            _ if neon => glow.opacity(0.75),
+            _ if main => glow,
+            _ => self.edge,
+        };
+        // Свечение — второй контур снаружи. Настоящая размытая тень дороже, она только у нажатой.
+        let halo = (neon || lit || main).then(|| {
+            div().absolute().top(px(-3.0)).bottom(px(-3.0)).left(px(-3.0)).right(px(-3.0)).rounded(px(10.5)).border_2().border_color(glow.opacity(if lit || !neon { 0.28 } else { 0.14 }))
+        });
+        body.rounded(px(8.5))
+            .bg(fill)
+            .border_1()
+            .border_color(line)
+            .children(halo)
+            .when(down, |d| d.shadow(vec![BoxShadow { color: glow.opacity(0.6), offset: point(px(0.0), px(0.0)), blur_radius: px(10.0), spread_radius: px(0.0), inset: false }]))
+    }
+    /// Цвет знака на главной клавише, например на Enter.
+    pub fn main_ink(&self) -> Hsla {
+        if self.look == Some(Look::Outline) { self.accent.blend(self.ink.opacity(0.4)) } else { white() }
+    }
+}
+/// Вид клавиши для [`Skin::cap`].
+#[derive(Clone, Copy)]
+pub struct Cap {
+    /// Фон, когда клавиатура непрозрачная.
+    pub back: Hsla,
+    pub main: bool,
+    pub lit: bool,
+    pub down: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -124,10 +172,106 @@ enum Key {
     Lang,
     /// Другая половина полоски.
     More,
+    /// Панель с макросами вместо букв и обратно.
+    Tools,
     /// То, что делает остальное приложение.
     Ask(Ask),
     /// Пустое место: касание достаётся соседней клавише.
     Gap,
+}
+/// Вкладка панельки над буквами.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Tab {
+    #[default]
+    Macros,
+    /// Клавиши из `extra-keys`.
+    Keys,
+    /// Черновик: набранное уходит в терминал целиком.
+    Text,
+    Translate,
+    Calc,
+}
+impl Core {
+    /// Открытая вкладка. `None` — панелька убрана.
+    pub fn dock(&self) -> Option<Tab> {
+        self.ui.keys_dock.then_some(self.dock_tab)
+    }
+    /// На месте букв сейчас другое: цифры калькулятора или сетка макросов.
+    pub fn no_letters(&self) -> bool {
+        match self.dock() {
+            Some(Tab::Calc) => true,
+            Some(Tab::Macros | Tab::Keys) => self.dock_full,
+            _ => false,
+        }
+    }
+    /// Набранное идёт не в терминал, а в строку этой вкладки.
+    fn line(&self) -> Option<Tab> {
+        self.dock().filter(|t| matches!(t, Tab::Text | Tab::Translate))
+    }
+    /// Меняет открытую строку. Выделение могло остаться от прежнего текста, поэтому сначала подгоняется.
+    fn edit<T>(&mut self, f: impl FnOnce(&mut String, &mut talk::Sel, usize) -> T) -> T {
+        let talks = self.dock_tab == Tab::Translate;
+        let (line, sel, most) = if talks { (&mut self.talk.text, &mut self.talk.sel, crate::translate::MOST) } else { (&mut self.text_buf, &mut self.text_sel, usize::MAX) };
+        *sel = (line.floor_char_boundary(sel.0), line.floor_char_boundary(sel.1));
+        let was = talks.then(|| line.clone());
+        let result = f(line, sel, most);
+        if was.is_some_and(|w| w != self.talk.text) {
+            self.talk.changed();
+        }
+        result
+    }
+    /// Меню правки над панелькой: есть ли выделенное и есть ли что выделять.
+    pub fn edit_menu(&self) -> Option<(bool, bool)> {
+        let (text, sel) = match self.line().filter(|_| self.text_menu)? {
+            Tab::Translate => (&self.talk.text, self.talk.sel),
+            _ => (&self.text_buf, self.text_sel),
+        };
+        Some((sel.0 != sel.1, !text.is_empty()))
+    }
+    /// Касания строки и пункты её меню.
+    pub fn line_command(&mut self, command: DraftCommand) {
+        if self.line().is_none() {
+            return;
+        }
+        let was = self.text_menu;
+        let mut paste = None;
+        if command == DraftCommand::Menu(PASTE) {
+            paste = Some(crate::android::get_clipboard());
+        }
+        self.text_menu = self.edit(|line, sel, most| match command {
+            // Ещё одно касание по курсору открывает меню, как у полей Android.
+            DraftCommand::Tap(at) => {
+                let same = *sel == (at, at);
+                *sel = (at, at);
+                same && !was
+            }
+            DraftCommand::Caret(at) => {
+                *sel = (at, at);
+                false
+            }
+            DraftCommand::Select(from, to) => {
+                *sel = (from, to);
+                true
+            }
+            DraftCommand::Menu(SELECT_ALL) => {
+                *sel = (0, line.len());
+                !line.is_empty()
+            }
+            DraftCommand::Menu(item) => {
+                let marked = sel.0.min(sel.1)..sel.0.max(sel.1);
+                if matches!(item, CUT | COPY) && !marked.is_empty() {
+                    crate::android::set_clipboard(&line[marked]);
+                }
+                match item {
+                    CUT => _ = sel.0 != sel.1 && talk::put(line, sel, "\u{7f}", most),
+                    COPY => sel.0 = sel.1,
+                    _ => _ = talk::put(line, sel, &paste.unwrap_or_default(), most),
+                }
+                false
+            }
+        });
+        self.repaint();
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Ask {
@@ -136,6 +280,8 @@ pub enum Ask {
     Menu,
     /// Клавиатура Android вместо этой.
     System,
+    /// Показать или убрать панельку.
+    Dock,
 }
 use Key::*;
 type Row = Vec<(f32, Key)>;
@@ -218,9 +364,9 @@ fn rows(low: bool, page: usize, layout: &Layout, second: bool) -> Vec<Row> {
     let row = |before: &[(f32, Key)], keys: Row, after: &[(f32, Key)]| -> Row { [before, &keys, after].concat() };
     let strip = match (low, second) {
         // Боком на полоске помещается всё.
-        (true, _) => [ESC, REST].concat(),
-        (false, false) => row(&[(1.0, More)], ESC.to_vec(), &[]),
-        (false, true) => row(&[(1.0, More)], REST.to_vec(), &[]),
+        (true, _) => row(&ESC, REST.to_vec(), &[(1.0, Tools)]),
+        (false, false) => row(&[(1.0, More)], ESC.to_vec(), &[(1.0, Tools)]),
+        (false, true) => row(&[(1.0, More)], REST.to_vec(), &[(1.0, Tools)]),
     };
     if page == 3 {
         let line = |left: (char, char), digits: &str, right: (f32, Key)| -> Row {
@@ -355,6 +501,30 @@ pub fn show(on: bool) {
         }
     });
 }
+/// Открывает вкладку, `None` возвращает буквы и ввод в терминал.
+pub fn open(core: &Shared, tab: Option<Tab>) {
+    BOARD.with_borrow_mut(|b| b.page = 0);
+    let mut c = lock(core);
+    (c.dock_full, c.text_menu) = (false, false);
+    c.ui.keys_dock |= tab.is_some();
+    c.dock_tab = tab.unwrap_or(if c.dock_tab == Tab::Keys { Tab::Keys } else { Tab::Macros });
+    if tab == Some(Tab::Translate) {
+        let marked = c.sessions.active_mut().map(|s| s.selected_text()).unwrap_or_default();
+        c.talk.open(&marked);
+        // Выделенное уже в строке, меню копирования над терминалом больше ни к чему.
+        if let Some(s) = c.sessions.active_mut() {
+            s.selection = None;
+        }
+    }
+}
+/// Подпись клавиши, которая возвращает буквы.
+pub fn letters() -> String {
+    BOARD.with_borrow(|b| b.layout().alpha.clone())
+}
+/// Язык букв, которые сейчас на клавиатуре.
+pub fn language() -> String {
+    BOARD.with_borrow(|b| b.layout().code.clone())
+}
 /// Что попросили у приложения с прошлого кадра.
 pub fn take_asked() -> Option<Ask> {
     BOARD.with_borrow_mut(|b| b.asked.take())
@@ -406,6 +576,21 @@ impl Board {
             Char(plain, _) => {
                 let mut c = lock(core);
                 let shift = c.mods.shift.is_active();
+                // В строке панельки Ctrl+A, C, X и V действуют на неё, если есть на что. Остальное идёт терминалу.
+                if c.line().is_some() && c.mods.ctrl.is_active() {
+                    let (marked, any) = c.edit(|line, sel, _| (sel.0 != sel.1, !line.is_empty()));
+                    let item = match layout.latin(plain) {
+                        'a' if any => Some(SELECT_ALL),
+                        'c' if marked => Some(COPY),
+                        'x' if marked => Some(CUT),
+                        'v' => Some(PASTE),
+                        _ => None,
+                    };
+                    if let Some(item) = item {
+                        c.line_command(DraftCommand::Menu(item));
+                        return self.commit(&mut c, "");
+                    }
+                }
                 let ch = match option {
                     Some(ch) => ch,
                     None if c.mods.ctrl.is_active() || c.mods.alt.is_active() => layout.latin(plain),
@@ -427,6 +612,7 @@ impl Board {
             }
             Ask(what) => self.asked = Some(what),
             More => self.second = !self.second,
+            Tools => self.asked = Some(Ask::Dock),
             _ => {}
         }
         lock(core).repaint();
@@ -434,7 +620,7 @@ impl Board {
 
     /// Shift и Ctrl действуют, пока их держат, а не на одну букву.
     fn commit(&mut self, c: &mut Core, text: &str) {
-        c.commit_text(text);
+        say(c, text);
         for t in &mut self.held {
             if let Mod(i) = t.key {
                 t.used = true;
@@ -479,7 +665,10 @@ pub fn touch(ev: &TouchEvent) -> bool {
         let Some((area, core)) = b.place.clone() else { return false };
         let width = area.size.width.as_f32();
         let pos = ev.position - area.origin;
+        // На месте букв сетка или калькулятор, их касания разбирает GPUI.
+        let panel = lock(&core).no_letters() && pos.y.as_f32() >= sizes(b.low).0;
         match (ev.phase, ours) {
+            (TouchPhase::Started, None) if panel => false,
             // Отступ у края экрана тоже клавиатура: палец у самой кромки попадает в крайнюю букву.
             (TouchPhase::Started, _) if Bounds::new(area.origin - point(px(8.0), px(0.0)), area.size + size(px(16.0), px(0.0))).contains(&ev.position) => {
                 // Второй палец завершает нажатие первого, иначе буквы встали бы не по порядку.
@@ -491,7 +680,11 @@ pub fn touch(ev: &TouchEvent) -> bool {
                 if let Page(page) = key {
                     b.page = page;
                 }
-                press(&core, key);
+                if key == Enter && lock(&core).dock() == Some(Tab::Translate) {
+                    talk::enter(&core, &b.layout().code);
+                } else {
+                    press(&core, key);
+                }
                 later(core, key, !key.options(&b.layout()).is_empty(), on);
                 true
             }
@@ -514,7 +707,7 @@ pub fn touch(ev: &TouchEvent) -> bool {
                     t.done = true;
                     t.from.x += px(steps as f32 * STEP);
                     let name = if steps < 0 { "LEFT" } else { "RIGHT" };
-                    (0..steps.abs()).for_each(|_| named(&mut lock(&core), name));
+                    (0..steps.abs()).for_each(|_| go(&mut lock(&core), name));
                 } else if t.options(width, &layout).is_some() {
                     lock(&core).repaint();
                 }
@@ -558,6 +751,29 @@ fn later(core: Shared, key: Key, options: bool, on: Arc<AtomicBool>) {
     });
 }
 
+/// Набранное: в строку панельки, когда она открыта, иначе в терминал.
+fn say(c: &mut Core, text: &str) {
+    if c.line().is_none() || c.mods.alt.is_active() || (c.mods.ctrl.is_active() && !text.is_empty()) {
+        return c.commit_text(text);
+    }
+    type_in(c, text);
+    for state in [&mut c.mods.shift, &mut c.mods.ctrl] {
+        if *state == ModState::OneShot {
+            *state = ModState::Off;
+        }
+    }
+}
+fn type_in(c: &mut Core, text: &str) {
+    c.text_menu &= !c.edit(|line, sel, most| talk::put(line, sel, text, most));
+}
+fn go(c: &mut Core, name: &str) {
+    let extend = c.mods.shift.is_active();
+    if c.line().is_some() && c.edit(|line, sel, _| talk::walk(line, sel, name, extend)) {
+        c.text_menu = false;
+        return;
+    }
+    named(c, name);
+}
 fn named(c: &mut Core, name: &str) {
     let (app, mut mods) = (c.app_cursor(), c.mods);
     let out = encode_named_key(name, &mut mods, app);
@@ -569,9 +785,10 @@ fn named(c: &mut Core, name: &str) {
 fn press(core: &Shared, key: Key) {
     let mut c = lock(core);
     match key {
+        Enter if c.line() == Some(Tab::Text) => c.submit_draft(),
         Enter => c.commit_text("\r"),
-        Backspace => c.commit_text("\u{7f}"),
-        Named(name, _) => named(&mut c, name),
+        Backspace => say(&mut c, "\u{7f}"),
+        Named(name, _) => go(&mut c, name),
         Mod(i) => {
             let mut last = c.last_tap[i];
             modifier(&mut c, i).on_tap(crate::now_ms(), &mut last);
@@ -594,8 +811,12 @@ fn label(key: Key, layout: &Layout, shift: bool) -> String {
     }
 }
 
-pub fn render(core: &Shared, skin: &Skin, low: bool) -> AnyElement {
-    let mods = lock(core).mods;
+/// `panel` встаёт на место букв.
+pub fn render(core: &Shared, skin: &Skin, low: bool, panel: Option<AnyElement>) -> AnyElement {
+    let (mods, dock) = {
+        let c = lock(core);
+        (c.mods, c.dock())
+    };
     let glass = skin.look.is_some();
     BOARD.with_borrow(|b| {
         let layout = b.layout();
@@ -619,7 +840,7 @@ pub fn render(core: &Shared, skin: &Skin, low: bool) -> AnyElement {
                 _ => ModState::Off,
             };
             let down = b.held.iter().any(|t| t.key == key);
-            let ink = if state.is_active() { skin.accent.alpha(1.0) } else { skin.ink };
+            let ink = if state.is_active() || (key == Tools && dock.is_some()) { skin.accent.alpha(1.0) } else { skin.ink };
             let back = match key {
                 Enter => skin.accent,
                 Char(',' | '.' | '<' | '>' | '=', _) if row == count - 1 => skin.side,
@@ -628,16 +849,14 @@ pub fn render(core: &Shared, skin: &Skin, low: bool) -> AnyElement {
             };
             let icon = if strip { 18.0 } else { face * 0.55 };
             let picture = match key {
-                Enter => {
-                    let ink = if skin.look == Some(Look::Outline) { skin.accent.blend(skin.ink.opacity(0.4)) } else { white() };
-                    Some(icon_control(Control::Enter, icon, ink).into_any_element())
-                }
+                Enter => Some(icon_control(Control::Enter, icon, skin.main_ink()).into_any_element()),
                 Backspace => Some(icon_control(Control::Backspace, icon, ink).into_any_element()),
                 // На цифровом блоке пробел узкий, название языка туда не помещается.
                 Space if b.page == 3 => Some(icon_control(Control::Space, icon, ink).into_any_element()),
                 Lang => Some(icon_control(Control::Globe, icon, ink).into_any_element()),
                 Mod(2) => Some(icon_shift(icon, ink, shift, state.is_locked()).into_any_element()),
                 More => Some(icon_control(if b.second { Control::Back } else { Control::Next }, 16.0, ink).into_any_element()),
+                Tools => Some(icon_control(Control::Grid, icon, ink).into_any_element()),
                 Ask(Ask::Hide) => Some(icon_control(Control::Hide, icon, ink).into_any_element()),
                 Ask(Ask::Menu) => Some(icon_control(Control::Menu, icon, ink).into_any_element()),
                 Ask(Ask::Glass) => Some(icon_control(if glass { Control::Half } else { Control::Full }, icon, ink).into_any_element()),
@@ -674,35 +893,7 @@ pub fn render(core: &Shared, skin: &Skin, low: bool) -> AnyElement {
             }
             let sign = hint.map(|h| div().absolute().right(px(if glass { 4.0 } else { 2.5 })).top(px(if glass { 1.0 } else { 0.0 })).text_size(px(face * 0.25)).line_height(px(face * 0.32)).text_color(skin.hint).child(String::from(h)));
             let body = body.size_full().children(sign);
-            let body = if let Some(look) = skin.look {
-                let (glow, lit) = (skin.glow(x), down || state.is_active());
-                let neon = look == Look::Neon;
-                let fill = match key {
-                    _ if down => glow.opacity(0.5),
-                    Enter if neon => glow.opacity(if skin.dark { 0.55 } else { 0.9 }),
-                    Enter => glow.opacity(0.22),
-                    _ if neon => glow.opacity(0.05),
-                    _ => back,
-                };
-                let line = match key {
-                    _ if lit => glow.blend(skin.ink.opacity(0.35)),
-                    _ if neon => glow.opacity(0.75),
-                    Enter => glow,
-                    _ => skin.edge,
-                };
-                // Свечение — второй контур снаружи. Настоящая размытая тень дороже, она только у нажатой.
-                let halo = (neon || lit || key == Enter).then(|| {
-                    div().absolute().top(px(-3.0)).bottom(px(-3.0)).left(px(-3.0)).right(px(-3.0)).rounded(px(10.5)).border_2().border_color(glow.opacity(if lit || !neon { 0.28 } else { 0.14 }))
-                });
-                body.rounded(px(8.5))
-                    .bg(fill)
-                    .border_1()
-                    .border_color(line)
-                    .children(halo)
-                    .when(down, |d| d.shadow(vec![BoxShadow { color: glow.opacity(0.6), offset: point(px(0.0), px(0.0)), blur_radius: px(10.0), spread_radius: px(0.0), inset: false }]))
-            } else {
-                body.rounded(px(5.0)).bg(back).when(down, |d| d.bg(back.blend(skin.ink.opacity(0.22)))).border_b_1().border_color(skin.edge)
-            };
+            let body = skin.cap(body, x, Cap { back, main: key == Enter, lit: down || state.is_active(), down });
             cell.px(px(2.4)).py(px(high * 0.08)).child(body)
         };
         let width = b.place.as_ref().map_or(0.0, |p| p.0.size.width.as_f32());
@@ -745,7 +936,8 @@ pub fn render(core: &Shared, skin: &Skin, low: bool) -> AnyElement {
                     .children(lines),
             )
         });
-        let rows = rows.into_iter().enumerate().map(|(i, row)| {
+        let shown = if panel.is_some() { 1 } else { count };
+        let rows = rows.into_iter().take(shown).enumerate().map(|(i, row)| {
             let high = if i == 0 { sizes(low).0 } else { high };
             let all: f32 = row.iter().map(|k| k.0).sum();
             let mut end = 0.0;
@@ -771,6 +963,7 @@ pub fn render(core: &Shared, skin: &Skin, low: bool) -> AnyElement {
             .flex()
             .flex_col()
             .children(rows)
+            .children(panel)
             .children(top)
             .children(bubbles)
             .into_any_element()
@@ -799,6 +992,7 @@ pub fn spot(name: &str) -> Point<Pixels> {
                     Backspace => name == "стереть",
                     Space => name == "пробел",
                     More => name == "ещё",
+                    Tools => name == "панель",
                     Mod(2) => name == "shift",
                     Ask(Ask::Hide) => name == "спрятать",
                     Ask(Ask::Glass) => name == "стекло",
