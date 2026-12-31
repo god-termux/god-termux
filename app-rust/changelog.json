@@ -1,6 +1,23 @@
 {
  "builds": [
   {
+   "build": 60,
+   "date": "2026-12-31",
+   "ru": "+ Своя клавиатура поверх терминала: он под ней не сжимается. Включается в «Настройки → Внешний вид», по умолчанию выключена\n+ Языки клавиатуры: русский и английский встроены, ещё 16 скачиваются по одному\n+ Прозрачные клавиши внизу: сквозь них виден терминал. Вид своей прозрачной клавиатуры на выбор: неон или контуры\n! Страницы на HTML прокручиваются с инерцией, как списки Android, и строки при этом не дрожат\n• Приложение теперь называется God Termux",
+   "en": "+ An own keyboard over the terminal, which does not shrink under it. Turn it on in Settings → Appearance, it is off by default\n+ Keyboard languages: Russian and English are built in, 16 more can be downloaded one by one\n+ See-through keys at the bottom: the terminal shows through them. The own see-through keyboard comes in two looks, neon or outline\n! HTML pages scroll with the momentum of Android lists, and their lines no longer shake\n• The app is now called God Termux",
+   "commits": [
+    {
+     "id": "9cc97373",
+     "date": "2026-12-31",
+     "title": "Сборка 60: своя клавиатура, прозрачные клавиши и инерция прокрутки",
+     "by": [
+      "CrafterMinecrafter",
+      "Claude Opus 5.6"
+     ]
+    }
+   ]
+  },
+  {
    "build": 59,
    "date": "2026-12-27",
    "ru": "+ Строку состояния Android можно спрятать: Настройки → «Строка состояния Android». Виджеты встают на её место и обходят камеру\n+ Кнопки навигации Android тоже прячутся, отдельным выключателем. Свайп от края показывает панели ненадолго\n+ Установка APK через dsu без вопроса Android: кнопка на странице обновления, список свежих файлов в «Привилегированном шелле» и команда dsu install",

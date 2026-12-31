@@ -1,13 +1,13 @@
 {
-  "build": 59,
-  "date": "2026-12-27",
-  "ru": "• Строку состояния Android можно спрятать: Настройки → «Строка состояния Android». Виджеты встают на её место и обходят камеру\n• Кнопки навигации Android тоже прячутся, отдельным выключателем. Свайп от края показывает панели ненадолго\n• Установка APK через dsu без вопроса Android: кнопка на странице обновления, список свежих файлов в «Привилегированном шелле» и команда dsu install",
-  "en": "• The Android status bar can be hidden: Settings → Android status bar. The widgets take its place and go around the camera\n• The Android navigation bar can be hidden too, with its own switch. Swipe from the edge to see the bars for a moment\n• Install an APK through dsu without a question from Android: a button on the update page, a list of recent files in “Privileged shell”, and the dsu install command",
+  "build": 60,
+  "date": "2026-12-31",
+  "ru": "• Своя клавиатура поверх терминала: он под ней не сжимается. Включается в «Настройки → Внешний вид», по умолчанию выключена\n• Языки клавиатуры: русский и английский встроены, ещё 16 скачиваются по одному\n• Прозрачные клавиши внизу: сквозь них виден терминал. Вид своей прозрачной клавиатуры на выбор: неон или контуры\n• Страницы на HTML прокручиваются с инерцией, как списки Android, и строки при этом не дрожат\n• Приложение теперь называется God Termux",
+  "en": "• An own keyboard over the terminal, which does not shrink under it. Turn it on in Settings → Appearance, it is off by default\n• Keyboard languages: Russian and English are built in, 16 more can be downloaded one by one\n• See-through keys at the bottom: the terminal shows through them. The own see-through keyboard comes in two looks, neon or outline\n• HTML pages scroll with the momentum of Android lists, and their lines no longer shake\n• The app is now called God Termux",
   "apk": {
     "aarch64": {
-      "url": "https://github.com/god-termux/god-termux/releases/download/arch-linux-arm-59/God-Termux-59-aarch64.apk",
-      "size": 60904677,
-      "sha256": "158ece3438a80d0c935e2b419537a75d0f72e8b1a3f211af1f83364096b2dbe6"
+      "url": "https://github.com/god-termux/god-termux/releases/download/arch-linux-arm-60/God-Termux-60-aarch64.apk",
+      "size": 60990693,
+      "sha256": "f266636a10c94be3fff313fa420d9702723b2ed8806f7903e30de054108e80fa"
     }
   }
 }
