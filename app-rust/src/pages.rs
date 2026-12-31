@@ -1222,7 +1222,7 @@ const ENTRIES: &[Entry] = &[
         ("Терминал виден сквозь панель внизу. Если строка с курсором под клавишами, она повторяется наверху экрана", "The terminal shows through the bottom panel. When the cursor line is under the keys, it is repeated at the top of the screen"),
         "панель меню снизу прозрачность стекло transparent glass panel toolbar"),
     entry("st-own-keys", LOOK, ("Своя клавиатура поверх терминала", "Own keyboard over the terminal"),
-        ("Терминал под ней не сжимается. Долгое нажатие открывает варианты, палец по пробелу двигает курсор. Без неё откроется клавиатура Android", "The terminal does not shrink under it. A long press opens variants, sliding on the space bar moves the cursor. Without it the Android keyboard opens"),
+        ("Терминал под ней не сжимается, в окнах программ она тоже работает. Долгое нажатие открывает варианты, палец по пробелу двигает курсор. Без неё откроется клавиатура Android", "The terminal does not shrink under it, and it works in program windows too. A long press opens variants, sliding on the space bar moves the cursor. Without it the Android keyboard opens"),
         "клавиатура экранная прозрачная ввод раскладка keyboard on-screen layout heliboard"),
     entry("st-keys-look", LOOK, ("Вид прозрачной клавиатуры", "Look of the see-through keyboard"), ("", ""),
         "неон контуры стекло свечение цвет neon outline glow glass colour color"),

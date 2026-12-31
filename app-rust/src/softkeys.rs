@@ -1,4 +1,5 @@
-//! Своя клавиатура поверх терминала: размер терминала она не меняет.
+//! Своя клавиатура поверх терминала: размер терминала она не меняет. Окну программы она уступает место снизу,
+//! как клавиатура Android, чтобы программа сама держала поле ввода на виду.
 //! Касания берёт раньше GPUI (`platform_wrap`), иначе быстрый набор двумя пальцами стал бы щипком.
 //!
 //! Раскладки, размеры, цвета, варианты по долгому нажатию, движение курсора по пробелу и порядок пальцев
@@ -12,8 +13,10 @@ use crate::{
     keymap::{encode_named_key, ModState},
     layouts::{self, Layout},
     draft_field::{DraftCommand, COPY, CUT, PASTE, SELECT_ALL},
+    keymap::KeyOutput,
     lock, talk,
-    Core, Shared,
+    wayland::{self, Command, Press, Stroke, WindowId},
+    Core, Route, Shared,
 };
 use gpui::{prelude::FluentBuilder as _, *};
 use serde::{Deserialize, Serialize};
@@ -442,6 +445,8 @@ struct Touch {
     used: bool,
     /// Гаснет вместе с касанием, по нему останавливается повтор.
     on: Arc<AtomicBool>,
+    /// Клавиша, которую держит окно программы.
+    window: Option<(WindowId, u32)>,
 }
 impl Key {
     fn options(self, layout: &Layout) -> Vec<char> {
@@ -451,6 +456,12 @@ impl Key {
     }
 }
 impl Touch {
+    fn let_go(&self) {
+        self.on.store(false, Ordering::Relaxed);
+        if let Some((id, scan)) = self.window {
+            wayland::send(Command::Press(id, Press { scan, ..Default::default() }));
+        }
+    }
     fn long(&self) -> bool {
         self.since.elapsed() >= HOLD
     }
@@ -544,7 +555,7 @@ pub fn place(place: Option<(Bounds<Pixels>, Shared)>, low: bool) {
 
 impl Board {
     fn release(&mut self) {
-        self.held.drain(..).for_each(|t| t.on.store(false, Ordering::Relaxed));
+        self.held.drain(..).for_each(|t| t.let_go());
     }
     /// Перечитывает языки, когда их набор поменялся.
     fn refresh(&mut self) {
@@ -675,13 +686,19 @@ pub fn touch(ev: &TouchEvent) -> bool {
                 (0..b.held.len()).for_each(|i| b.finish(i, width, &core));
                 let (key, place) = at(&b.rows(), b.low, area.size.width, pos);
                 let on = Arc::new(AtomicBool::new(true));
-                b.held.push(Touch { id: ev.id, key, place, from: pos, now: pos, since: Instant::now(), done: false, used: false, on: on.clone() });
+                b.held.push(Touch { id: ev.id, key, place, from: pos, now: pos, since: Instant::now(), done: false, used: false, on: on.clone(), window: None });
                 haptic(0);
                 if let Page(page) = key {
                     b.page = page;
                 }
+                let window = window_key(&lock(&core), key);
                 if key == Enter && lock(&core).dock() == Some(Tab::Translate) {
                     talk::enter(&core, &b.layout().code);
+                } else if let Some((id, scan)) = window {
+                    // Окно само повторяет клавишу, пока её держат.
+                    wayland::send(Command::Press(id, Press { scan, down: true, ..Default::default() }));
+                    b.held.last_mut().unwrap().window = Some((id, scan));
+                    return true;
                 } else {
                     press(&core, key);
                 }
@@ -718,7 +735,7 @@ pub fn touch(ev: &TouchEvent) -> bool {
                     b.finish(i, width, &core);
                 }
                 let t = b.held.swap_remove(i);
-                t.on.store(false, Ordering::Relaxed);
+                t.let_go();
                 let mut c = lock(&core);
                 // Shift держали и печатали: после отпускания он выключается.
                 if let (Mod(i), true) = (t.key, t.used) {
@@ -779,6 +796,27 @@ fn named(c: &mut Core, name: &str) {
     let out = encode_named_key(name, &mut mods, app);
     c.mods = mods;
     c.run_output(out);
+}
+
+/// Клавиша, которую можно держать в окне программы. С Ctrl, Alt и Shift она уходит обычным нажатием.
+fn window_key(c: &Core, key: Key) -> Option<(WindowId, u32)> {
+    let id = c.active_window().filter(|_| c.route == Route::Terminal && c.line().is_none())?;
+    if [c.mods.ctrl, c.mods.alt, c.mods.shift].iter().any(|m| m.is_active()) {
+        return None;
+    }
+    let bytes = match key {
+        Enter => b"\r".to_vec(),
+        Backspace => b"\x7f".to_vec(),
+        Named(name, _) => match encode_named_key(name, &mut Default::default(), false) {
+            KeyOutput::Bytes(b) => b,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    match wayland::decode(&bytes)[..] {
+        [Stroke { key: wayland::Key::Code(scan), mods }] if mods == Default::default() => Some((id, scan)),
+        _ => None,
+    }
 }
 
 /// Клавиши, которые действуют сразу. Знаки ждут, пока палец поднимут.

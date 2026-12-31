@@ -1858,3 +1858,90 @@ fn first_lines_are_drawn_by_snow() {
         });
     }
 }
+
+/// Своя клавиатура в окне программы: буквы, зажатые клавиши, панелька и меню окна.
+#[test]
+fn keyboard_types_into_program_windows() {
+    use softkeys::Tab;
+    use wayland::{probe, Command, Key, Press};
+    screen(|s| {
+        i18n::set(i18n::Lang::Ru);
+        s.root(|r, _| (r.own_keyboard, r.page) = (true, ToolbarPage::ExtraKeys));
+        probe::sent();
+        probe::open(&mut lock(&s.core), 70, 360, 640);
+        (0..2).for_each(|_| s.draw());
+        s.shot("v0-window");
+        let size = || probe::sent().into_iter().rev().find_map(|c| if let Command::Resize(70, w, h) = c { Some((w, h)) } else { None }).expect("программа узнаёт размер");
+        let before = size();
+        s.root(|r, cx| r.window_command(wayland::WindowCommand::Keyboard, cx));
+        (0..2).for_each(|_| s.draw());
+        // Программа сама подвинет поле ввода, раз места стало меньше.
+        let after = size();
+        assert!(after.0 == before.0 && after.1 < before.1, "{before:?} {after:?}");
+        assert!(softkeys::shown(), "в окне открывается своя клавиатура");
+        s.shot("v1-keyboard");
+        probe::sent();
+        let finger = |name: &str, phase| assert!(softkeys::touch(&TouchEvent { id: TouchId(9), phase, position: softkeys::spot(name), ..Default::default() }), "{name}");
+        let tap = |name: &str| [Started, Ended].into_iter().for_each(|phase| finger(name, phase));
+        let keys = || probe::sent().into_iter().filter(|c| matches!(c, Command::Keys(..) | Command::Press(..))).collect::<Vec<_>>();
+        let press = |scan, down| Command::Press(70, Press { scan, down, ..Default::default() });
+        let typed = || -> Vec<(Key, bool, bool)> {
+            keys().into_iter().flat_map(|c| match c {
+                Command::Keys(70, all) => all.into_iter().map(|k| (k.key, k.mods.ctrl, k.mods.shift)).collect::<Vec<_>>(),
+                other => panic!("{other:?}"),
+            }).collect()
+        };
+        ["п", "shift", "р", "пробел"].iter().for_each(|k| tap(k));
+        assert_eq!(typed(), [(Key::Char('п'), false, false), (Key::Char('Р'), false, false), (Key::Char(' '), false, false)]);
+        ["Ctrl", "м"].iter().for_each(|k| tap(k));
+        assert_eq!(typed(), [(Key::Char('v'), true, false)]);
+        // Стрелку, Enter и стирание окно держит столько же, сколько палец.
+        for (name, scan) in [("←", 105), ("ввод", 28), ("стереть", 14), ("Esc", 1), ("Tab", 15)] {
+            finger(name, Started);
+            assert_eq!(keys(), [press(scan, true)], "{name}");
+            finger(name, Ended);
+            assert_eq!(keys(), [press(scan, false)], "{name}");
+        }
+        // Shift со стрелкой выделяет, а спрятанная клавиатура ничего не оставляет зажатым.
+        ["shift", "→"].iter().for_each(|k| tap(k));
+        assert_eq!(typed(), [(Key::Code(106), false, true)]);
+        finger("←", Started);
+        s.root(|r, _| r.set_keyboard(false));
+        assert_eq!(keys(), [press(105, true), press(105, false)]);
+        s.root(|r, _| r.set_keyboard(true));
+        s.draw();
+        // Строка панельки: сначала сама, потом целиком в окно.
+        s.tap("softdock-text");
+        s.draw();
+        ["д", "а", "а", "стереть"].iter().for_each(|k| tap(k));
+        assert!(keys().is_empty() && lock(&s.core).text_buf == "да");
+        s.draw();
+        s.shot("v2-text");
+        tap("ввод");
+        assert_eq!(typed(), [(Key::Char('д'), false, false), (Key::Char('а'), false, false)]);
+        s.root(|r, cx| r.handle(UiCommand::KeysPanel(Some(Tab::Calc)), cx));
+        s.draw();
+        ["2", "+", "3"].iter().for_each(|k| s.tap(&format!("calc-{k}")));
+        s.draw();
+        s.tap("softpanel-answer");
+        assert_eq!(typed(), [(Key::Char('5'), false, false)]);
+        s.root(|r, cx| r.handle(UiCommand::KeysPanel(None), cx));
+        s.draw();
+        // Кнопка меню открывает меню окна, а «Назад» сначала прячет клавиатуру.
+        s.tap("softdock-menu");
+        assert!(s.root(|r, _| matches!(r.modal, ModalState::WindowMenu(_))));
+        s.root(|r, cx| r.handle(UiCommand::CancelModal, cx));
+        s.draw();
+        // В терминале та же клавиатура остаётся открытой и пишет уже в него.
+        s.root(|r, cx| r.window_command(wayland::WindowCommand::Terminal, cx));
+        (0..2).for_each(|_| s.draw());
+        assert!(softkeys::shown() && lock(&s.core).active_window().is_none());
+        keys();
+        tap("й");
+        assert!(keys().is_empty());
+        s.root(|r, cx| r.window_command(wayland::WindowCommand::Window, cx));
+        (0..2).for_each(|_| s.draw());
+        assert!(softkeys::shown() && s.root(|r, cx| r.back(cx)) && !softkeys::shown());
+        assert_eq!(lock(&s.core).active_window(), Some(70));
+    });
+}

@@ -133,7 +133,7 @@ impl Root {
         match command {
             WindowCommand::Menu => self.modal = self.window_menu(),
             // Размер клавиатуры известен точно, даже если её закрыли жестом.
-            WindowCommand::Keyboard if jni_bridge::insets_px().2 > 0 => self.set_keyboard(false),
+            WindowCommand::Keyboard if jni_bridge::insets_px().2 > 0 || crate::softkeys::shown() => self.set_keyboard(false),
             WindowCommand::Keyboard => self.canvas_action(CanvasAction::ShowIme, cx),
             WindowCommand::Keys => self.toggle_page(ToolbarPage::ExtraKeys),
             WindowCommand::Macros => self.toggle_page(ToolbarPage::Macros),

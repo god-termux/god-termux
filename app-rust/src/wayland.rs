@@ -114,6 +114,8 @@ pub fn env() -> Vec<(String, String)> {
 }
 
 pub fn send(command: Command) {
+    #[cfg(test)]
+    let Some(command) = probe::catch(command) else { return };
     if let Some(Some(server)) = SERVER.get() {
         let _ = server.commands.send(command);
     }
@@ -343,6 +345,35 @@ impl Core {
             self.sessions.close_at(index);
             self.after_close(Some(id));
         }
+    }
+}
+
+/// Окно без композитора для тестов клавиатуры: команды остаются в этом потоке.
+#[cfg(test)]
+pub(crate) mod probe {
+    use super::*;
+    use std::cell::RefCell;
+    thread_local!(static SENT: RefCell<Option<Vec<Command>>> = const { RefCell::new(None) });
+
+    pub(super) fn catch(command: Command) -> Option<Command> {
+        SENT.with_borrow_mut(|s| match s {
+            Some(list) => {
+                list.push(command);
+                None
+            }
+            None => Some(command),
+        })
+    }
+    /// Что ушло окну с прошлого раза. Первый вызов начинает запись.
+    pub(crate) fn sent() -> Vec<Command> {
+        SENT.with_borrow_mut(|s| s.replace(vec![]).unwrap_or_default())
+    }
+    /// Открывает окно с белым листом нужного размера.
+    pub(crate) fn open(core: &mut Core, id: WindowId, w: u32, h: u32) {
+        core.wayland_event(Event::Opened(id));
+        let picture = Arc::new(Picture::from_bgra(w, h, vec![0xf4; (w * h * 4) as usize]).unwrap());
+        let layer = Layer { x: 0., y: 0., w: w as f32, h: h as f32, picture };
+        core.wayland_event(Event::Frame(id, (w as f32, h as f32), vec![layer]));
     }
 }
 

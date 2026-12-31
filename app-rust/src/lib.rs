@@ -867,14 +867,9 @@ impl Root {
         self.viewport.0 > self.viewport.1 && self.viewport.1 < 480.0
     }
 
-    /// Своя клавиатура пишет только в терминал. Полям и окнам программ нужна клавиатура Android.
+    /// Своя клавиатура пишет в терминал и в окна программ. Полям приложения нужна клавиатура Android.
     fn uses_own_keyboard(&self) -> bool {
-        let c = lock(&self.core);
-        self.own_keyboard && c.route == Route::Terminal && c.active_window().is_none()
-    }
-
-    fn uses_own_text(&self) -> bool {
-        self.own_keyboard && lock(&self.core).active_window().is_none()
+        self.own_keyboard && lock(&self.core).route == Route::Terminal
     }
 
     /// Открыли страницу или поле: клавиатура меняется на подходящую.
@@ -906,13 +901,10 @@ impl Root {
             }
         } else if softkeys::shown() {
             softkeys::show(false);
-            let (route, window) = {
-                let c = lock(&self.core);
-                (c.route, c.active_window().is_some())
-            };
+            let route = lock(&self.core).route;
             // Своя вернётся, когда вернётся терминал. Если её выключили, терминал и так на месте.
-            self.keyboard_back = window || route != Route::Terminal;
-            if !window && matches!(route, Route::Terminal | Route::TextInput) {
+            self.keyboard_back = route != Route::Terminal;
+            if matches!(route, Route::Terminal | Route::TextInput) {
                 self.set_keyboard(true);
             }
         }
@@ -928,7 +920,7 @@ impl Root {
 
     fn sync_route(&mut self) {
         // У своей клавиатуры для текста есть вкладка, старая страница нужна только клавиатуре Android.
-        if self.page == ToolbarPage::TextInput && self.uses_own_text() {
+        if self.page == ToolbarPage::TextInput && self.own_keyboard {
             self.page = ToolbarPage::ExtraKeys;
         }
         let draft_page = self.toolbar_shown() && self.page == ToolbarPage::TextInput;
@@ -1521,7 +1513,7 @@ impl Root {
             UiCommand::KeysPanel(panel) => softkeys::open(&self.core, panel),
             UiCommand::Tool(tool) => softpanel::act(&self.core, tool),
             UiCommand::SetToolbarPage(p) => {
-                if p == ToolbarPage::TextInput && self.uses_own_text() {
+                if p == ToolbarPage::TextInput && self.own_keyboard {
                     softkeys::open(&self.core, Some(softkeys::Tab::Text));
                     self.set_keyboard(true);
                 } else {
@@ -1578,6 +1570,7 @@ impl Root {
                 c.ui.skipped_build = build;
                 c.save_state();
             }
+            UiCommand::OpenContextMenu if lock(&self.core).active_window().is_some() => self.window_command(wayland::WindowCommand::Menu, cx),
             UiCommand::OpenContextMenu => self.modal = ModalState::ContextMenu,
             UiCommand::OpenUrlPicker => {
                 let urls = lock(&self.core)
@@ -2229,7 +2222,7 @@ impl Render for Root {
                         let open = wayland::Open {
                             panel: self.window_panel,
                             macros: self.page == ToolbarPage::Macros,
-                            keyboard: jni_bridge::insets_px().2 > 0,
+                            keyboard: jni_bridge::insets_px().2 > 0 || softkeys::shown(),
                             full,
                         };
                         Some(wayland::window_bar(w, open, &theme, &on_cmd).into_any_element())
