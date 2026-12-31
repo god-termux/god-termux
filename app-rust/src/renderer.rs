@@ -298,6 +298,10 @@ pub fn render_terminal_canvas(
                         let moved = bounds - point(px(0.), px(shift));
                         window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
                             paint_session_grid(window, cx, moved, bounds, session, &input, &font_family, &mut lines, cw, ch);
+                            if let Some(mut snow) = session.snow.take() {
+                                let more = crate::snow::paint(&mut snow, session, moved.origin, (cw, ch), &input.palette, &font_family, window, cx);
+                                session.snow = more.then_some(snow);
+                            }
                         });
                         if let Some(up) = echo {
                             let line = Bounds::new(bounds.origin, size(bounds.size.width, px(ch)));
@@ -777,7 +781,7 @@ fn build_font(family: &SharedString, bold: bool, italic: bool) -> Font {
 }
 
 #[inline]
-fn rgb_u32(c: u32) -> Hsla {
+pub(crate) fn rgb_u32(c: u32) -> Hsla {
     rgb(c & 0x00FF_FFFF).into()
 }
 

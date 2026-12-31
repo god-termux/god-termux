@@ -213,6 +213,8 @@ pub struct Session {
     commands: Commands,
     /// Что показать под именем в списке: программа и папка. См. `describe`.
     pub about: String,
+    /// Праздничный снег на первых строках, пока он идёт.
+    pub snow: Option<crate::snow::Snow>,
 }
 
 /// Имя программы из `/proc/PID/cmdline`. Программы Arch запускает `ld-linux`, их имя стоит дальше.
@@ -261,6 +263,7 @@ impl Session {
             history: Default::default(),
             commands: Default::default(),
             about: String::new(),
+            snow: None,
         }
     }
 

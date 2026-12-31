@@ -1,8 +1,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="dev.godtermux.rust"
     android:sharedUserId="com.termux"
-    android:versionCode="63"
-    android:versionName="0.5.63">
+    android:versionCode="64"
+    android:versionName="0.5.64">
     <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="28" />
 
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />

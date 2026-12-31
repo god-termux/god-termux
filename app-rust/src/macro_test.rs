@@ -1816,3 +1816,45 @@ fn readme_pictures() {
         }, |_, _, _| {});
     }
 }
+
+/// Снег складывает первые строки и уходит без следа.
+#[test]
+fn first_lines_are_drawn_by_snow() {
+    for dark in [true, false] {
+        screen(move |s| {
+            i18n::set(i18n::Lang::Ru);
+            s.root(|r, _| (r.dark, r.page) = (dark, ToolbarPage::ExtraKeys));
+            s.draw();
+            let snowing = |s: &Screen| lock(&s.core).sessions.active().unwrap().snow.is_some();
+            {
+                let mut c = lock(&s.core);
+                let session = c.sessions.active_mut().unwrap();
+                (session.running, session.snow) = (true, Some(Default::default()));
+                session.feed("\x1b[1mДобро пожаловать в Arch Linux ARM!\x1b[0m\r\n\r\nПрограммы:\r\n - Найти:     pacman -Ss <слово>\r\n - Поставить: pacman -S <пакет>\r\n - Обновить:  pacman -Syu\r\n - Удалить:   pacman -R <пакет>\r\n - Через yay: yay -S <пакет>\r\n\r\nКоманда pkg работает в сессии Termux:\r\nНастройки → Arch Linux ARM\r\n\r\nСкрыть это: touch ~/.hushlogin\r\n\r\n\x1b[32muser@arch\x1b[0m \x1b[34m~\x1b[0m › ".as_bytes());
+            }
+            let start = Instant::now();
+            let (mut frames, mut slow) = (0, Duration::ZERO);
+            for (i, at) in [60, 200, 330, 460, 600, 800].into_iter().enumerate() {
+                while start.elapsed() < Duration::from_millis(at) {
+                    let one = Instant::now();
+                    s.draw();
+                    slow = slow.max(one.elapsed());
+                    frames += 1;
+                }
+                s.shot(&format!("n{i}-{}", if dark { "dark" } else { "light" }));
+            }
+            println!("снег: кадров {frames}, самый долгий {slow:?}");
+            std::thread::sleep(Duration::from_millis(900));
+            s.draw();
+            s.shot(if dark { "n9-dark" } else { "n9-light" });
+            // Программа во весь экран снег отменяет.
+            let mut c = lock(&s.core);
+            let session = c.sessions.active_mut().unwrap();
+            session.snow = Some(Default::default());
+            session.feed(b"\x1b[?1049h");
+            drop(c);
+            s.draw();
+            assert!(!snowing(s));
+        });
+    }
+}

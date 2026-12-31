@@ -56,6 +56,7 @@ mod theme;
 mod translate;
 mod ui_chrome;
 mod update;
+mod snow;
 mod softkeys;
 mod softpanel;
 mod talk;
@@ -576,6 +577,9 @@ fn spawn_session_inner(
             } else {
                 c.panes = Some(PaneManager::new(id));
             }
+        }
+        if let Some(s) = c.sessions.by_id_mut(id) {
+            s.snow = snow::first();
         }
         (id, c.home.clone())
     };
