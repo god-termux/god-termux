@@ -46,9 +46,13 @@ def go_overlay(goroot, work):
     return config
 
 
-def build(offline):
-    OUT.mkdir(parents=True, exist_ok=True)
-    binary, license, stamp = OUT / "yay", OUT / "yay.LICENSE", OUT / "yay.sha256"
+GOARCH = {"aarch64": "arm64", "arm": "arm", "x86_64": "amd64"}
+
+
+def build(offline, arch="aarch64"):
+    out = OUT if arch == "aarch64" else OUT / arch
+    out.mkdir(parents=True, exist_ok=True)
+    binary, license, stamp = out / "yay", out / "yay.LICENSE", out / "yay.sha256"
     key = SHA256 + digest(Path(__file__))
     if (binary.is_file() and license.is_file() and stamp.is_file()
             and stamp.read_text() == key + digest(binary) + digest(license)):
@@ -83,7 +87,8 @@ def build(offline):
             goroot = work / "data/data/com.termux/files/usr/lib/go"
             go = goroot / "bin/go"
         env = dict(os.environ, GOROOT=str(goroot), GOMAXPROCS="2", GOTOOLCHAIN="local",
-                   CGO_ENABLED="1", CC="clang", GOOS="android", GOARCH="arm64",
+                   CGO_ENABLED="1", CC="clang" if arch == "aarch64" else os.environ["GODTTY_CLANG"],
+                   GOOS="android", GOARCH=GOARCH[arch], GOARM="7",
                    PATH=str(goroot / "bin") + ":" + os.environ["PATH"])
         if offline:
             env["GOPROXY"] = "off"
@@ -102,4 +107,6 @@ def build(offline):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--offline", action="store_true")
-    build(parser.parse_args().offline)
+    parser.add_argument("--arch", default="aarch64")
+    args = parser.parse_args()
+    build(args.offline, args.arch)

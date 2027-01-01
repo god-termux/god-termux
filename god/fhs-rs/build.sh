@@ -4,8 +4,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 OUT="${1:-$HERE/dist}"
 PFX="${FHS_PFX:-/data/data/com.termux/files/usr}"
-# aarch64, arm или x86_64. Для чужого процессора нужны FHS_CLANG (clang со средой Android) и FHS_GLIBC
-# (папка с libc.so.6 и загрузчиком из Arch), см. README.
+# aarch64, arm или x86_64. Для чужого процессора нужен FHS_CLANG: clang, который собирает под Android на нём.
 ARCH="${FHS_ARCH_NAME:-aarch64}"
 GCC="${PREFIX:-/data/data/com.termux/files/usr}/glibc/bin/aarch64-linux-gnu-gcc"
 CLANG="${FHS_CLANG:-clang}"
@@ -21,9 +20,10 @@ esac
 if [[ ${FHS_SYSROOT:-} ]]; then TARGET+=(--sysroot "$FHS_SYSROOT"); fi
 if [[ $ARCH != aarch64 ]]; then
   GCC=$CLANG
-  # Прямо с libc из Arch: своей glibc для чужого процессора на телефоне нет.
+  # Своей glibc для чужого процессора здесь нет. Хватает пустой библиотеки с её именем:
+  # функции загрузчик найдёт в настоящей.
   GLIBC=(-C linker=clang)
-  for arg in "--target=$gnu" -nostdlib -fuse-ld=lld "${FHS_GLIBC:?}/libc.so.6"; do GLIBC+=(-C "link-arg=$arg"); done
+  for arg in "--target=$gnu" -nostdlib -fuse-ld=lld -Wl,--no-as-needed "$OUT/stub/libc.so.6"; do GLIBC+=(-C "link-arg=$arg"); done
 fi
 EXTRA_CFG=()
 if [[ "${FHS_VM_DEFAULT:-1}" == "0" ]]; then
@@ -37,6 +37,10 @@ fi
 # Panic locations must not carry the build folder into the APK.
 COMMON=(--remap-path-prefix "$HERE=fhs-rs" "${TARGET[@]}")
 mkdir -p "$OUT"
+if [[ $ARCH != aarch64 ]]; then
+  mkdir -p "$OUT/stub"
+  clang "--target=$gnu" -nostdlib -fuse-ld=lld -shared -Wl,-soname,libc.so.6 -o "$OUT/stub/libc.so.6" -x c /dev/null
+fi
 
 # 1. libfhs-bionic.so (Android Bionic ABI)
 FHS_PFX="$PFX" "$RUSTC" "${COMMON[@]}" --edition=2024 --crate-name=fhs_bionic --crate-type=cdylib \
@@ -100,5 +104,6 @@ if [[ $ARCH == arm ]]; then
     printf '\x00\x04\x00\x05' | dd of="$OUT/$lib" bs=1 seek=36 conv=notrunc status=none
   done
 fi
+rm -rf "$OUT/stub"
 (cd "$OUT" && sha256sum libfhs-bionic.so libfhs-glibc.so fhs-run libfhs-nolink.so libvulkan-god.so arch-launch > SHA256SUMS)
 (cd "$OUT" && sha256sum --quiet -c SHA256SUMS)

@@ -432,24 +432,31 @@ fn arch_glibc_requires_a_complete_pair() {
     fs::create_dir_all(&lib).unwrap();
     fs::write(lib.join("libc.so.6"), []).unwrap();
     assert!(!arch_glibc_ready(&root));
-    fs::write(lib.join("ld-linux-aarch64.so.1"), []).unwrap();
+    fs::write(lib.join(ARCH_LOADER), []).unwrap();
     assert!(arch_glibc_ready(&root));
     fs::remove_dir_all(root).unwrap();
 }
 
 fn arch_glibc_ready(root: &Path) -> bool {
-    root.join("usr/lib/ld-linux-aarch64.so.1").is_file() && root.join("usr/lib/libc.so.6").is_file()
+    root.join("usr/lib").join(ARCH_LOADER).is_file() && root.join("usr/lib/libc.so.6").is_file()
 }
 
-/// Arch и шим glibc пока есть только для 64-битного ARM. На остальных процессорах работает Termux.
-const ARCH_READY: bool = cfg!(target_arch = "aarch64");
+/// Arch и шим glibc есть для 64- и 32-битного ARM. На остальных процессорах работает Termux.
+const ARCH_READY: bool = cfg!(any(target_arch = "aarch64", target_arch = "arm"));
+
+/// Загрузчик программ Arch.
+const ARCH_LOADER: &str = if cfg!(target_arch = "arm") { "ld-linux-armhf.so.3" } else { "ld-linux-aarch64.so.1" };
 
 fn arch_missing() -> Vec<StatusRow> {
     vec![row("Arch Linux", tr("Для этого процессора пока недоступен. Работают сессии Termux.", "Not available for this CPU yet. Termux sessions work."), Tone::Warn)]
 }
 
 /// Включена ли видеокарта для Arch. `None` — не Mali и не Adreno, драйвера для неё нет.
+/// Оба драйвера собраны только для 64-битного ARM.
 fn arch_gpu() -> Option<bool> {
+    if cfg!(not(target_arch = "aarch64")) {
+        return None;
+    }
     ["/dev/mali0", "/dev/kgsl-3d0"].iter().any(|device| Path::new(device).exists()).then(|| termux_file("var/lib/garch/gpu/on").is_file())
 }
 

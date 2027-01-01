@@ -90,10 +90,10 @@ def archive(source, cache, offline, arch):
     return source
 
 
-def runtime(temp, package=PACKAGE, linux=True):
+def runtime(temp, package=PACKAGE, cpu=ARCHES["aarch64"]):
     private = f"/data/data/{package}/files/usr"
     scripts = GOD / "runtime"
-    files = linux_files(temp, package, private) if linux else {}
+    files = linux_files(temp, package, private, cpu.name) if cpu.linux else {}
     for name in ("gsh", "dsu", "dsu-tx-server.py", "wlrun", "wlbench", "widget"):
         files["bin/" + name] = (scripts / name).read_bytes().replace(ORIGINAL.encode(), package.encode())
     for path in sorted((GOD / "docs").glob("??/*.md")):
@@ -107,11 +107,11 @@ def runtime(temp, package=PACKAGE, linux=True):
     return files
 
 
-def linux_files(temp, package, private):
+def linux_files(temp, package, private, cpu):
     """Arch Linux with its glibc shim."""
     scripts = GOD / "runtime"
     subprocess.run(["bash", GOD / "fhs-rs/build.sh", temp], check=True,
-                   env=dict(os.environ, FHS_PFX=private))
+                   env=dict(os.environ, FHS_PFX=private, FHS_ARCH_NAME=cpu, FHS_CLANG=os.environ.get("GODTTY_CLANG", "clang")))
     files = {}
     for name in ("libfhs-bionic.so", "libfhs-glibc.so", "fhs-run", "libfhs-nolink.so", "libvulkan-god.so", "arch-launch", "SHA256SUMS"):
         files["libexec/god-fhs/" + name] = (temp / name).read_bytes()
@@ -120,9 +120,10 @@ def linux_files(temp, package, private):
     for name in ("garch", "gpubench", "xfce-wl"):
         files["bin/" + name] = (scripts / name).read_bytes().replace(ORIGINAL.encode(), package.encode())
     arch = ROOT / "app-rust/target/arch"
-    files["libexec/garch-pacman"] = (arch / "garch-pacman").read_bytes()
+    built = arch if cpu == "aarch64" else arch / cpu
+    files["libexec/garch-pacman"] = (built / "garch-pacman").read_bytes()
     for name in ("yay", "pacman-conf", "libalpm.so"):
-        files["libexec/god-yay/" + name] = (arch / name).read_bytes()
+        files["libexec/god-yay/" + name] = (built / name).read_bytes()
     for dest, src in [("god-arch-bin/yay", "yay"), ("god-yay/pacman", "yay-pacman"), ("god-hook-bin/pacman", "hook-pacman"), ("god-hook-bin/setcap", "setcap"), ("garch-client", "client"),
                       ("god-yay/makepkg", "yay-guest"), ("god-yay/git", "yay-guest"), ("god-arch-bin/fakeroot", "fakeroot"),
                       ("god-arch-bin/pacman", "pacman"), ("god-arch-bin/widget", "../runtime/widget"),
@@ -130,7 +131,7 @@ def linux_files(temp, package, private):
                       ("god-arch-bin/termux-open", "termux-open"), ("god-arch-bin/xdg-open", "termux-open"),
                       ("god-arch-bin/termux-setup-storage", "termux-open")]:
         files["libexec/" + dest] = (GOD / "arch" / src).read_bytes().replace(ORIGINAL.encode(), package.encode())
-    files["share/garch/yay.LICENSE"] = (arch / "yay.LICENSE").read_bytes()
+    files["share/garch/yay.LICENSE"] = (built / "yay.LICENSE").read_bytes()
     files["share/garch/archlinuxarm.gpg"] = (arch / "archlinuxarm.gpg").read_bytes()
     for name in ("bash-completion.tar.xz",):
         files["share/garch/" + name] = (arch / name).read_bytes()
@@ -278,7 +279,7 @@ def main():
         print("Using the pinned upstream bootstrap with path relocation")
     compatible(package, args.app_id)
     for builder in ("build.py", "build-yay.py") if arch.linux else ():
-        build = subprocess.run(["python3", GOD / "arch" / builder, *(["--offline"] if args.offline else [])])
+        build = subprocess.run(["python3", GOD / "arch" / builder, "--arch", arch.name, *(["--offline"] if args.offline else [])])
         if build.returncode:
             raise SystemExit(build.returncode)
     with tempfile.TemporaryDirectory() as temp:
@@ -287,7 +288,7 @@ def main():
             extra = extras.Extra(extras.fetch(arch.name, args.offline), arch, package, args.app_id)
         else:
             print(f"adb не встроен: в готовых пакетах нет места для {args.app_id}")
-        pack(args.out, source, runtime(Path(temp), package, arch.linux), from_source=bool(local), package=package,
+        pack(args.out, source, runtime(Path(temp), package, arch), from_source=bool(local), package=package,
              arch=arch, extra=extra, app_id=args.app_id)
 
 

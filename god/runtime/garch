@@ -7,6 +7,11 @@ S=$P/libexec/god-fhs
 state=$P/var/lib/garch
 client=$P/libexec/garch-pacman
 export PATH="$P/bin:/system/bin"
+# The CPU of this Bash: a 32-bit app may run on a 64-bit phone.
+case $HOSTTYPE in
+    arm*) cpu=armv7h loader=ld-linux-armhf.so.3 ;;
+    *) cpu=aarch64 loader=ld-linux-aarch64.so.1 ;;
+esac
 unset FHS_ARCH FHS_OFF FHS_EXE LD_LIBRARY_PATH
 # The language of the app: its own setting, then the system.
 t() {
@@ -22,7 +27,7 @@ t() {
 # die RUSSIAN ENGLISH, or one text for both.
 die() { echo "garch: $(t "$1" "${2:-$1}")" >&2; exit 1; }
 arch_ready() {
-    [[ -x $R/usr/lib/ld-linux-aarch64.so.1 && -f $R/usr/lib/libc.so.6 && -x $R/usr/bin/bash ]]
+    [[ -x $R/usr/lib/$loader && -f $R/usr/lib/libc.so.6 && -x $R/usr/bin/bash ]]
 }
 installed() {
     [[ -f $R/.garch-ready && -f $state/owner ]] && arch_ready
@@ -106,7 +111,9 @@ fi
 # https://github.com/zenithblue-oss/panvk-kbase-android
 gpu=$state/gpu
 gpu_device= gpu_driver= gpu_url= gpu_sum= gpu_size=
-if [[ -e /dev/mali0 ]]; then
+if [[ $cpu != aarch64 ]]; then
+    : # Both drivers exist only for arm64.
+elif [[ -e /dev/mali0 ]]; then
     gpu_device=/dev/mali0 gpu_driver=panvk-26.3.1.so gpu_size=34
     gpu_url=https://github.com/zenithblue-oss/panvk-kbase-android/releases/download/panvk-kbase-v26.3.1/libvulkan_panfrost-glibc-aarch64.so
     gpu_sum=063bcf0cacd6605458f01530e7fc4f4de43cda7d7a995d9518e1a6e38f5d0db6
@@ -314,9 +321,8 @@ setup() {
     fi
     local config
     config=$(mktemp "$state/config.XXXXXXXX")
-    cat > "$config" <<'CONF'
-[options]
-Architecture = aarch64
+    printf '[options]\nArchitecture = %s\n' "$cpu" >"$config"
+    cat >> "$config" <<'CONF'
 SigLevel = Required DatabaseOptional
 LocalFileSigLevel = Optional
 Color

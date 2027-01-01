@@ -182,5 +182,55 @@
    "path": "termux-x11/pool/main/libx/libxkbcommon/libxkbcommon_1.13.3_i686.deb",
    "sha256": "0dfcaccb55f9f13051125178d6292d10675641cb1ee2a6c95b63da09072b7785"
   }
+ ],
+ "dev-arm": [
+  {
+   "package": "libarchive",
+   "version": "3.8.12",
+   "path": "termux-main/pool/main/liba/libarchive/libarchive_3.8.12_arm.deb",
+   "sha256": "f10bece9ed1ecb089bd7348f114b6008c3df70f6c56f901776fe53fde8923ebe"
+  },
+  {
+   "package": "gpgme",
+   "version": "2.3.1",
+   "path": "termux-main/pool/main/g/gpgme/gpgme_2.3.1_arm.deb",
+   "sha256": "329300fda59d5865d0f2576aa310e9070c8c99d07692110d9c870ba0efa30833"
+  },
+  {
+   "package": "libcurl",
+   "version": "8.24.0-1",
+   "path": "termux-main/pool/main/libc/libcurl/libcurl_8.24.0-1_arm.deb",
+   "sha256": "0a13d5bd8d2a4ffcc1c88161b870d86bb9549476586262b715503484c7f9703c"
+  },
+  {
+   "package": "libnettle",
+   "version": "4.0+really3.10.2",
+   "path": "termux-main/pool/main/libn/libnettle/libnettle_4.0+really3.10.2_arm.deb",
+   "sha256": "9b428dd65b3e5a5a732a51430eaea49643da0a9d1445c73d474678275934cf47"
+  },
+  {
+   "package": "libandroid-glob",
+   "version": "0.6-3",
+   "path": "termux-main/pool/main/liba/libandroid-glob/libandroid-glob_0.6-3_arm.deb",
+   "sha256": "a499b313eac0cd712d6196947649cd4390c5c5a0ac5f4b6f52d95b49367faf96"
+  },
+  {
+   "package": "libgpg-error",
+   "version": "1.61",
+   "path": "termux-main/pool/main/libg/libgpg-error/libgpg-error_1.61_arm.deb",
+   "sha256": "5a398b926f49c792d23c1293845e080677c4a458f839be60b075e98886506f1e"
+  },
+  {
+   "package": "libassuan",
+   "version": "3.0.2-1",
+   "path": "termux-main/pool/main/liba/libassuan/libassuan_3.0.2-1_arm.deb",
+   "sha256": "2c7989b6fb6d3778f5b38a2ee4e2a3a51147c39b5776ae1262292affa6014d75"
+  },
+  {
+   "package": "openssl",
+   "version": "1:4.1.1",
+   "path": "termux-main/pool/main/o/openssl/openssl_1:4.1.1_arm.deb",
+   "sha256": "9ef587aa03aa07441a3508759cae89b0fe3aeb5f8c609c8d655b8c87a075eb10"
+  }
  ]
 }

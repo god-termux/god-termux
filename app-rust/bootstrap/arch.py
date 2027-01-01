@@ -24,7 +24,7 @@ ARCHES = {a.name: a for a in (
     Arch("aarch64", "arm64-v8a", "aarch64-linux-android", (2, 183),
          "ea2aeba8819e517db711f8c32369e89e7c52cee73e07930ff91185e1ab93f4f3", True),
     Arch("arm", "armeabi-v7a", "armv7-linux-androideabi", (1, 40),
-         "a38f4d3b2f735f83be2bf54eff463e86dc32a3e2f9f861c1557c4378d249c018", False),
+         "a38f4d3b2f735f83be2bf54eff463e86dc32a3e2f9f861c1557c4378d249c018", True),
     Arch("x86_64", "x86_64", "x86_64-linux-android", (2, 62),
          "b7fd0f2e3a4de534be3144f9f91acc768630fc463eaf134ab2e64c545e834f7a", False),
     Arch("i686", "x86", "i686-linux-android", (1, 3),

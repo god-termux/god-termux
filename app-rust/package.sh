@@ -5,7 +5,7 @@ sdk="$HOME/android-sdk/platforms/android-36/android.jar"
 out=target
 # aarch64, arm, x86_64 or i686, see bootstrap/arch.py.
 export GODTTY_ARCH=${GODTTY_ARCH:-aarch64}
-read -r abi rust linux < <(python3 -c 'import sys; from bootstrap.arch import ARCHES; a = ARCHES[sys.argv[1]]; print(a.abi, a.rust, int(a.linux))' "$GODTTY_ARCH")
+read -r abi rust < <(python3 -c 'import sys; from bootstrap.arch import ARCHES; a = ARCHES[sys.argv[1]]; print(a.abi, a.rust)' "$GODTTY_ARCH")
 [[ ${abi:-} ]] || { echo "Неизвестный процессор $GODTTY_ARCH" >&2; exit 2; }
 variant=()
 repackage=false
@@ -67,7 +67,7 @@ fi
 # The packed GPU driver and its number, see gpu-driver/README.md. Without it the app has no such option.
 driver=$PWD/gpu-driver/driver.xz
 rm -rf "$out/assets/gpu"
-if [[ $linux == 1 && -s $driver ]]; then
+if [[ $GODTTY_ARCH == aarch64 && -s $driver ]]; then
     mkdir -p "$out/assets/gpu"
     cp "$driver" "$out/assets/gpu/"
     sha256sum "$driver" | cut -c1-16 >"$out/assets/gpu/id"

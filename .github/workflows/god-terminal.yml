@@ -1,7 +1,13 @@
 name: God Terminal library
 
 # Запускается вручную. Собирает libterminal_demo.so для каждого процессора. APK из неё делает app-rust/package.sh.
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      tests:
+        description: Собрать и тесты для armv7
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -24,9 +30,13 @@ jobs:
           rustup toolchain install stable --profile minimal --target ${{ matrix.target }}
           rustup default stable
       - name: Build
+        env:
+          GODTTY_TESTS: ${{ inputs.tests && matrix.arch == 'arm' && 1 || 0 }}
         run: ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME" CARGO_TARGET_DIR="$PWD/target" app-rust/build-ndk.sh ${{ matrix.arch }}
       - uses: actions/upload-artifact@v4
         with:
           name: libterminal_demo-${{ matrix.arch }}
-          path: target/${{ matrix.target }}/release/libterminal_demo.so
+          path: |
+            target/${{ matrix.target }}/release/libterminal_demo.so
+            target/${{ matrix.target }}/release/app-tests
           if-no-files-found: error

@@ -2,7 +2,8 @@
 """Add official Termux packages to the bundled environment, with dpkg records, as if apt had installed them.
 
 `extra.py --update [ARCH ...]` pins the current versions in extra.json. The Termux mirror keeps only the newest ones.
-`extra.py --lib ARCH DIR` extracts libxkbcommon.so for the APK."""
+`extra.py --lib ARCH DIR` extracts libxkbcommon.so for the APK.
+`extra.py --dev ARCH DIR` extracts the headers and libraries that pacman is built against."""
 import argparse
 import hashlib
 import json
@@ -32,6 +33,8 @@ WANTED = ["android-tools"]
 RENEWED = ["libc++"]
 # The Wayland compositor links it.
 LIBRARY = "libxkbcommon"
+# pacman for another CPU is built against these.
+DEV = ("libarchive", "gpgme", "libcurl", "libnettle", "libandroid-glob", "libgpg-error", "libassuan", "openssl")
 
 
 def curl(url, path):
@@ -80,6 +83,8 @@ def update(arches):
 
         pins[arch] = [pin(name) for name in closure(index, bundled)]
         pins[f"lib-{arch}"] = [pin(LIBRARY, index_of(X11, arch))]
+        if arch != "aarch64" and ARCHES[arch].linux:
+            pins[f"dev-{arch}"] = [pin(name) for name in DEV]
         print(arch, ", ".join(f"{p['package']} {p['version']}" for p in pins[arch]))
     PINS.write_text(json.dumps(pins, indent=1) + "\n")
 
@@ -125,6 +130,12 @@ def library(arch, out):
     out.mkdir(parents=True, exist_ok=True)
     (out / f"{LIBRARY}.so").write_bytes(data)
     print(out / f"{LIBRARY}.so")
+
+
+def develop(arch, out):
+    for deb in fetch(f"dev-{arch}"):
+        subprocess.run(["dpkg-deb", "-x", deb, out], check=True)
+    print(out)
 
 
 class Extra:
@@ -212,8 +223,11 @@ if __name__ == "__main__":
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--update", nargs="*", choices=ARCHES, metavar="ARCH")
     action.add_argument("--lib", nargs=2, metavar=("ARCH", "DIR"))
+    action.add_argument("--dev", nargs=2, metavar=("ARCH", "DIR"))
     args = parser.parse_args()
     if args.update is not None:
         update(args.update)
+    elif args.dev:
+        develop(args.dev[0], Path(args.dev[1]))
     else:
         library(args.lib[0], Path(args.lib[1]))

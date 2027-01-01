@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Библиотека приложения на Linux x86_64 через Android NDK: ./build-ndk.sh aarch64|arm|x86_64|i686
+# С GODTTY_TESTS=1 рядом с библиотекой ложатся тесты приложения, app-tests. Запускать их на телефоне.
 # Нужны ANDROID_NDK_HOME, dpkg-deb и цель Rust из bootstrap/arch.py.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -19,3 +20,8 @@ cargo build --release --locked --lib --target "$rust"
 so=$CARGO_TARGET_DIR/$rust/release/libterminal_demo.so
 "$bin/llvm-strip" --strip-unneeded "$so"
 "$bin/llvm-readelf" -hd "$so" | grep -E "Class|Machine|NEEDED"
+if [[ ${GODTTY_TESTS:-} == 1 ]]; then
+    tests=$(cargo test --release --locked --lib --no-run --target "$rust" --message-format=json |
+        python3 -c 'import json, sys; print(*filter(None, (json.loads(line).get("executable") for line in sys.stdin)))')
+    "$bin/llvm-strip" --strip-unneeded -o "${so%/*}/app-tests" "$tests"
+fi

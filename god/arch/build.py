@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Build the Bionic pacman client and pin the official Arch Linux ARM signing keyring."""
+"""Build the Bionic pacman client and pin the official Arch Linux ARM signing keyring.
+
+For another CPU (`--arch arm`) GODTTY_CLANG must be a clang that builds for Android on it."""
 import argparse
 import hashlib
 import os
@@ -28,12 +30,42 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def build(offline):
-    OUT.mkdir(parents=True, exist_ok=True)
+def cross(arch, work):
+    """Meson settings for another CPU, with the libraries of Termux for it."""
+    root = work / "dev"
+    subprocess.run(["python3", HERE.parents[1] / "app-rust/bootstrap/extra.py", "--dev", arch, root], check=True)
+    usr = "/data/data/com.termux/files/usr"
+    # Private requirements are for static linking, and those packages are not here.
+    for path in (root / usr[1:] / "lib/pkgconfig").glob("*.pc"):
+        lines = path.read_text().splitlines(keepends=True)
+        path.write_text("".join(line for line in lines if not line.startswith("Requires.private")))
+    clang = os.environ.get("GODTTY_CLANG") or exit("GODTTY_CLANG is not set")
+    family, cpu = {"arm": ("arm", "armv7a"), "x86_64": ("x86_64", "x86_64")}[arch]
+    config = work / "cross.ini"
+    config.write_text(f"""[binaries]
+c = '{clang}'
+ar = 'llvm-ar'
+strip = 'llvm-strip'
+pkg-config = 'pkg-config'
+[properties]
+sys_root = '{root}'
+pkg_config_libdir = '{root}{usr}/lib/pkgconfig'
+[host_machine]
+system = 'android'
+cpu_family = '{family}'
+cpu = '{cpu}'
+endian = 'little'
+""")
+    return ["--cross-file", config], f" -I{root}{usr}/include", f" -L{root}{usr}/lib"
+
+
+def build(offline, arch="aarch64"):
+    sources, out = OUT, OUT if arch == "aarch64" else OUT / arch
+    out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=OUT) as workdir:
         work = Path(workdir)
         for name, (url, expected) in INPUTS.items():
-            path = OUT / name
+            path = sources / name
             if not path.exists():
                 if offline:
                     print(f"SKIP: missing {name}, run python3 god/arch/build.py first")
@@ -46,18 +78,18 @@ def build(offline):
                 download.replace(path)
             if digest(path) != expected:
                 raise SystemExit(f"Incorrect SHA-256 for {path}")
-        result = OUT / "garch-pacman"
-        stamp = OUT / "build.sha256"
+        result = out / "garch-pacman"
+        stamp = out / "build.sha256"
         inputs = digest(PATCH) + digest(Path(__file__)) + INPUTS[SOURCE][1]
-        tools = {"pacman": result, "pacman-conf": OUT / "pacman-conf",
-                 "libalpm.so": OUT / "libalpm.so"}
+        tools = {"pacman": result, "pacman-conf": out / "pacman-conf",
+                 "libalpm.so": out / "libalpm.so"}
 
         def fingerprint():
             return inputs + "".join(digest(path) for path in tools.values())
 
         if all(path.is_file() for path in tools.values()) and stamp.exists() and stamp.read_text() == fingerprint():
             return
-        with tarfile.open(OUT / SOURCE) as archive:
+        with tarfile.open(sources / SOURCE) as archive:
             archive.extractall(work, filter="data")
         src = work / f"pacman-{VERSION}"
         subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "-i", PATCH], cwd=src, check=True)
@@ -68,9 +100,11 @@ def build(offline):
 #undef getpwuid
 #undef getpwuid_r
 """)
-        env = dict(os.environ, CC="clang", CFLAGS=f"-O2 -fno-termux-rpath -I{work}",
-                   LDFLAGS="-fno-termux-rpath")
-        subprocess.run(["meson", "setup", "build", src, "--buildtype=release", "-Ddoc=disabled",
+        options, include, link = ([], "", "") if arch == "aarch64" else cross(arch, work)
+        env = dict(os.environ, CFLAGS=f"-O2 -fno-termux-rpath -I{work}{include}", LDFLAGS=f"-fno-termux-rpath{link}")
+        if not options:
+            env["CC"] = "clang"
+        subprocess.run(["meson", "setup", "build", src, *options, "--buildtype=release", "-Ddoc=disabled",
                         "-Di18n=false", "-Dcrypto=nettle", "-Dgpgme=enabled", "-Dcurl=enabled",
                         "-Dscriptlet-shell=/bin/bash"], env=env, cwd=work, check=True)
         subprocess.run(["ninja", "-C", "build", "-j3", "pacman", "pacman-conf"], cwd=work, env=env, check=True)
@@ -90,4 +124,6 @@ def build(offline):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--offline", action="store_true")
-    build(parser.parse_args().offline)
+    parser.add_argument("--arch", default="aarch64")
+    args = parser.parse_args()
+    build(args.offline, args.arch)
