@@ -237,42 +237,8 @@ impl Core {
             return;
         }
         let was = self.text_menu;
-        let mut paste = None;
-        if command == DraftCommand::Menu(PASTE) {
-            paste = Some(crate::android::get_clipboard());
-        }
-        self.text_menu = self.edit(|line, sel, most| match command {
-            // Ещё одно касание по курсору открывает меню, как у полей Android.
-            DraftCommand::Tap(at) => {
-                let same = *sel == (at, at);
-                *sel = (at, at);
-                same && !was
-            }
-            DraftCommand::Caret(at) => {
-                *sel = (at, at);
-                false
-            }
-            DraftCommand::Select(from, to) => {
-                *sel = (from, to);
-                true
-            }
-            DraftCommand::Menu(SELECT_ALL) => {
-                *sel = (0, line.len());
-                !line.is_empty()
-            }
-            DraftCommand::Menu(item) => {
-                let marked = sel.0.min(sel.1)..sel.0.max(sel.1);
-                if matches!(item, CUT | COPY) && !marked.is_empty() {
-                    crate::android::set_clipboard(&line[marked]);
-                }
-                match item {
-                    CUT => _ = sel.0 != sel.1 && talk::put(line, sel, "\u{7f}", most),
-                    COPY => sel.0 = sel.1,
-                    _ => _ = talk::put(line, sel, &paste.unwrap_or_default(), most),
-                }
-                false
-            }
-        });
+        let paste = (command == DraftCommand::Menu(PASTE)).then(crate::android::get_clipboard);
+        self.text_menu = self.edit(|line, sel, most| talk::apply(line, sel, command, most, was, paste));
         self.repaint();
     }
 }

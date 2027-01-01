@@ -1,6 +1,10 @@
 //! Переводчик своей клавиатуры: набранное идёт в его строку, а не в терминал.
 //! Наружу текст уходит только по Enter, см. `translate`.
-use crate::{i18n::tr, lock, translate, Shared};
+use crate::{
+    draft_field::{DraftCommand, COPY, CUT, SELECT_ALL},
+    i18n::tr,
+    lock, translate, Shared,
+};
 
 /// Откуда и докуда выделено, в байтах. Курсор на втором месте, оно бывает левее первого.
 pub type Sel = (usize, usize);
@@ -77,6 +81,42 @@ pub fn put(line: &mut String, sel: &mut Sel, text: &str, most: usize) -> bool {
     *sel = (at, at);
     true
 }
+/// Касание строки или пункт её меню. `paste` — содержимое буфера для вставки. Возвращает, открыто ли меню, `was` — было ли.
+pub fn apply(line: &mut String, sel: &mut Sel, command: DraftCommand, most: usize, was: bool, paste: Option<String>) -> bool {
+    match command {
+        // Ещё одно касание по курсору открывает меню, как у полей Android.
+        DraftCommand::Tap(at) => {
+            let same = *sel == (at, at);
+            *sel = (at, at);
+            same && !was
+        }
+        DraftCommand::Caret(at) => {
+            *sel = (at, at);
+            false
+        }
+        DraftCommand::Select(from, to) => {
+            *sel = (from, to);
+            true
+        }
+        DraftCommand::Menu(SELECT_ALL) => {
+            *sel = (0, line.len());
+            !line.is_empty()
+        }
+        DraftCommand::Menu(item) => {
+            let marked = sel.0.min(sel.1)..sel.0.max(sel.1);
+            if matches!(item, CUT | COPY) && !marked.is_empty() {
+                crate::android::set_clipboard(&line[marked]);
+            }
+            match item {
+                CUT => _ = sel.0 != sel.1 && put(line, sel, "\u{7f}", most),
+                COPY => sel.0 = sel.1,
+                _ => _ = put(line, sel, &paste.unwrap_or_default(), most),
+            }
+            false
+        }
+    }
+}
+
 /// Двигает курсор строки, с `extend` тянет за ним выделение. `false` — такая клавиша строке не нужна.
 pub fn walk(line: &mut String, sel: &mut Sel, name: &str, extend: bool) -> bool {
     let (from, to) = (sel.0.min(sel.1), sel.0.max(sel.1));

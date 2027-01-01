@@ -1168,6 +1168,14 @@ fn update_page_shows_every_step() {
         };
         end(s);
         s.shot("u2-end");
+        // Список прошлых сборок растёт с каждым выпуском, поэтому верхняя строка ставится на середину экрана.
+        for middle in [false, true] {
+            news_view::probe(|ui, d, _| {
+                let y = if middle { ui.bounds(ui.query(d, ".oldhead").unwrap()).unwrap().y - 300. } else { 0. };
+                ui.set_scroll(ui.query(d, ".page").unwrap(), 0., y)
+            });
+            (0..2).for_each(|_| s.draw());
+        }
         tap_news(s, ".oldhead");
         assert!(news_has(".oldbody"));
         for _ in 0..15 {
@@ -2038,5 +2046,64 @@ fn editor_opened_from_the_keyboard_can_be_left() {
             (0..2).for_each(|_| s.draw());
             assert!(softkeys::shown(), "клавиатура вернулась");
         }
+    });
+}
+
+/// Поиск в настройках — такое же поле, как у Android, а касание мимо него убирает клавиатуру.
+#[test]
+fn settings_field_is_edited_by_touch_and_left_by_a_tap_outside() {
+    screen(|s| {
+        i18n::set(i18n::Lang::Ru);
+        pages::open(&s.core, pages::PageKind::Settings);
+        s.root(|r, _| r.sync_route());
+        s.draw();
+        let core = s.core.clone();
+        let state = || {
+            let c = lock(&core);
+            (c.pages.field.clone(), c.pages.field_sel, c.pages.field_menu, c.pages.field_focused)
+        };
+        let shown = |s: &mut Screen| s.root(|r, _| r.keyboard_shown);
+        let y = s.place("page-field").1;
+        s.tap("page-field");
+        assert!(state().3 && shown(s));
+        lock(&core).commit_text("git bh");
+        s.draw();
+        assert_eq!(state().1, (6, 6));
+        s.shot("s8-typed");
+        // Касание по пустому месту страницы, как на снимке с телефона.
+        s.touch(Started, 270., 500.);
+        s.touch(Ended, 270., 500.);
+        assert!(!state().3 && !shown(s) && state().0 == "git bh");
+        s.shot("s8-left");
+        // Курсор ставится пальцем, буква встаёт на его место.
+        s.touch(Started, 24., y);
+        s.touch(Ended, 24., y);
+        assert!(state().3 && shown(s) && state().1 == (0, 0));
+        lock(&core).commit_text("я");
+        lock(&core).commit_text("\u{7f}");
+        // Клавиши правят поле и не уходят в терминал.
+        for code in [22, 112, 123] {
+            assert!(lock(&core).hardware_key(&keys::Key { code, ..Default::default() }));
+        }
+        assert_eq!((state().0.as_str(), state().1), ("gt bh", (5, 5)));
+        s.draw();
+        s.hold(Started, 34., 34., y);
+        s.hold(Ended, 34., 34., y);
+        assert_eq!((state().1, state().2), ((0, 2), true));
+        s.draw();
+        s.shot("s8-menu");
+        s.tap("page-cut");
+        assert_eq!((state().0.as_str(), state().2, android::get_clipboard().as_str()), (" bh", false, "gt"));
+        assert!(lock(&core).hardware_key(&keys::Key { code: 50, ctrl: true, ..Default::default() }));
+        assert_eq!(state().0, "gt bh");
+        // Крестик стирает, но клавиатуру оставляет.
+        s.draw();
+        s.tap("page-field-clear");
+        assert!(state() == (String::new(), (0, 0), false, true) && shown(s));
+        // В код сопряжения идут только шесть цифр, и из буфера тоже.
+        android::set_clipboard("12-34 567");
+        lock(&core).pages.kind = Some(pages::PageKind::Adb);
+        lock(&core).pages.edit(crate::draft_field::DraftCommand::Menu(crate::draft_field::PASTE));
+        assert_eq!(state().0, "123456");
     });
 }

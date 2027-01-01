@@ -117,7 +117,7 @@ pub struct Look {
     pub font: Pixels,
     pub line: Pixels,
     /// Подсказка в пустой строке.
-    pub hint: Option<(&'static str, Hsla)>,
+    pub hint: Option<(&'static str, Hsla, Pixels)>,
 }
 
 /// Строка целиком: `sel` — откуда и докуда выделено, курсор стоит на втором месте.
@@ -152,8 +152,8 @@ pub fn line(text: &str, sel: (usize, usize), focused: bool, look: Look, sink: im
                 if sel.0 != sel.1 {
                     window.paint_quad(fill(strip(from.min(to), (to - from).abs()), accent.opacity(0.4)));
                 }
-                if let (true, Some((hint, color))) = (shown.is_empty(), hint) {
-                    let hint = shape(hint, px(12.), color, window);
+                if let (true, Some((hint, color, font))) = (shown.is_empty(), hint) {
+                    let hint = shape(hint, font, color, window);
                     let _ = hint.paint(point(left + px(5.), top), high, TextAlign::Left, None, window, cx);
                 }
                 if !shown.is_empty() {

@@ -133,7 +133,7 @@ fn tail(text: String) -> Div {
 
 /// Поле с набранным: касание ставит курсор, долгое нажатие выделяет.
 fn typed(skin: &Skin, text: &str, sel: talk::Sel, hint: &'static str, on_cmd: &CommandSink) -> Div {
-    let look = Look { id: "softdock-line", ink: skin.ink, accent: skin.accent.alpha(1.0), font: px(15.0), line: px(20.0), hint: Some((hint, skin.hint)) };
+    let look = Look { id: "softdock-line", ink: skin.ink, accent: skin.accent.alpha(1.0), font: px(15.0), line: px(20.0), hint: Some((hint, skin.hint, px(12.0))) };
     let send = on_cmd.clone();
     let line = draft_field::line(text, sel, true, look, move |command, window, cx| send(UiCommand::Tool(Tool::Edit(command)), window, cx));
     #[cfg(test)]

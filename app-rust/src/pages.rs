@@ -19,10 +19,12 @@ use gpui::{
 
 use crate::{
     config::{parse_relaxed_json, JsonValue},
+    draft_field::{self, DraftCommand},
     ui_chrome::UiCommand,
     lock,
     paths::paths,
     softkeys::Look,
+    talk,
     theme::argb,
     Shared,
 };
@@ -105,6 +107,10 @@ pub struct PageData {
     pub settings: SettingsInfo,
     pub field: String,
     pub field_focused: bool,
+    /// Откуда и докуда выделено в поле, курсор на втором месте.
+    pub field_sel: talk::Sel,
+    /// Открыто меню «Вырезать, копировать, вставить».
+    pub field_menu: bool,
     pub output: String,
     pub running: bool,
     pub status: Vec<StatusRow>,
@@ -118,6 +124,53 @@ pub struct PageData {
     pub folder: Option<String>,
 }
 
+impl PageData {
+    /// Выделение могло остаться от прежнего текста.
+    fn sel(&self) -> talk::Sel {
+        let fit = |at| self.field.floor_char_boundary(at);
+        (fit(self.field_sel.0), fit(self.field_sel.1))
+    }
+    fn set_field(&mut self, text: String) {
+        self.field_sel = (text.len(), text.len());
+        (self.field, self.field_menu) = (text, false);
+    }
+    /// Код сопряжения — шесть цифр, остальное вводится свободно.
+    fn allowed(&self, text: &str) -> (String, usize) {
+        if self.kind == Some(PageKind::Adb) {
+            (text.chars().filter(char::is_ascii_digit).collect(), 6)
+        } else {
+            (text.into(), usize::MAX)
+        }
+    }
+    /// Набранное на клавиатуре.
+    pub fn type_text(&mut self, text: &str) {
+        self.field_sel = self.sel();
+        self.field_menu = false;
+        for c in text.chars() {
+            match c {
+                '\u{7f}' | '\u{8}' => _ = talk::put(&mut self.field, &mut self.field_sel, "\u{7f}", usize::MAX),
+                '\n' | '\r' => {}
+                c => {
+                    let (c, most) = self.allowed(c.encode_utf8(&mut [0; 4]));
+                    talk::put(&mut self.field, &mut self.field_sel, &c, most);
+                }
+            }
+        }
+    }
+    /// Стрелки, Home, End и Delete. Их же шлёт Gboard, когда ведут по пробелу.
+    pub fn walk(&mut self, name: &str, extend: bool) {
+        self.field_sel = self.sel();
+        self.field_menu = false;
+        talk::walk(&mut self.field, &mut self.field_sel, name, extend);
+    }
+    pub fn edit(&mut self, command: DraftCommand) {
+        let paste = (command == DraftCommand::Menu(draft_field::PASTE)).then(|| self.allowed(&crate::android::get_clipboard()).0);
+        let most = self.allowed("").1;
+        self.field_sel = self.sel();
+        self.field_menu = talk::apply(&mut self.field, &mut self.field_sel, command, most, self.field_menu, paste);
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum PageCmd {
     /// Команда общего интерфейса (переключатели, диалоги): выполняет корневой вид.
@@ -127,6 +180,10 @@ pub enum PageCmd {
     FocusField,
     /// Из середины настроек: перелистнуть вверх и открыть поиск.
     ToSearch,
+    /// Касание поля или пункт его меню.
+    Edit(DraftCommand),
+    /// Коснулись страницы мимо поля.
+    Blur,
     ClearField,
     Language(Lang),
     KeysLook(Look),
@@ -503,11 +560,11 @@ pub fn open(core: &Shared, kind: PageKind) {
         c.pages.parent = c.pages.kind.filter(|k| *k != kind);
         c.pages.kind = Some(kind);
         c.pages.output.clear();
-        c.pages.field.clear();
+        c.pages.set_field(String::new());
         if kind == PageKind::Prefix {
             let prefix = crate::bootstrap::prefix::pending(&c.home);
-            c.pages.field = prefix.ok().flatten()
-                .unwrap_or_else(|| paths().prefix().rsplit('/').next().unwrap_or("usr").into());
+            let name = prefix.ok().flatten().unwrap_or_else(|| paths().prefix().rsplit('/').next().unwrap_or("usr").into());
+            c.pages.set_field(name);
             c.pages.output = crate::bootstrap::prefix::notice().unwrap_or_default().into();
             if !paths().prefix().ends_with(&format!("/{}", c.pages.field)) && c.pages.output.is_empty() {
                 c.pages.output = trf!("После перезапуска — files/{}", "After a restart: files/{}", c.pages.field);
@@ -734,7 +791,18 @@ pub fn handle(core: &Shared, cmd: PageCmd) -> PageEffect {
     let field = lock(core).pages.field.trim().to_string();
     match cmd {
         PageCmd::Ui(_) => {}
-        PageCmd::ClearField => lock(core).pages.field.clear(),
+        PageCmd::ClearField => lock(core).pages.set_field(String::new()),
+        PageCmd::Edit(command) => {
+            let mut c = lock(core);
+            c.pages.field_focused |= matches!(command, DraftCommand::Tap(_) | DraftCommand::Select(..));
+            c.pages.edit(command);
+        }
+        PageCmd::Blur => {
+            let mut c = lock(core);
+            (c.pages.field_focused, c.pages.field_menu) = (false, false);
+            let at = c.pages.sel().1;
+            c.pages.field_sel = (at, at);
+        }
         PageCmd::KeysLook(look) => lock(core).ui.keys_look = look,
         PageCmd::Language(lang) => {
             crate::i18n::set(lang);
@@ -787,7 +855,7 @@ pub fn handle(core: &Shared, cmd: PageCmd) -> PageEffect {
             let name = if matches!(cmd, PageCmd::ResetPrefix) { "usr" } else { &field };
             let result = crate::bootstrap::prefix::request(&files, name);
             let mut c = lock(core);
-            c.pages.field = name.to_owned();
+            c.pages.set_field(name.to_owned());
             c.pages.output = result.unwrap_or_else(|e| e.to_string());
         }
         PageCmd::CopyModsPath => {
@@ -1035,29 +1103,40 @@ fn to_search(p: &Pal, safe_bottom: Pixels, on: PageSink) -> impl IntoElement {
     button
 }
 
-fn field(p: &Pal, d: &PageData, hint: &str, on: PageSink) -> gpui::Stateful<gpui::Div> {
-    let shown = if d.field_focused {
-        crate::caret::line(&d.field, "").into_any_element()
-    } else {
-        if d.field.is_empty() { hint.to_string() } else { d.field.clone() }.into_any_element()
-    };
-    div()
-        .id("page-field")
-        .w_full()
-        .mt(px(10.0))
-        .px(px(14.0))
-        .py(px(12.0))
-        .rounded(px(12.0))
-        .bg(p.mono_bg)
-        .text_size(px(16.0))
-        .text_color(if d.field.is_empty() && !d.field_focused { p.sub } else { p.text })
-        .on_click(move |_: &ClickEvent, w, cx| on(PageCmd::FocusField, w, cx))
-        .child(shown)
-        .map(|el| {
+const FIELD: f32 = 50.0;
+
+/// Поле страницы. Курсор ставят и тянут пальцем, долгое нажатие выделяет и открывает меню под полем.
+fn field(p: &Pal, d: &PageData, hint: &'static str, on: PageSink) -> gpui::Div {
+    let look = draft_field::Look { id: "page-line", ink: p.text, accent: p.accent, font: px(16.0), line: px(24.0), hint: Some((hint, p.sub, px(16.0))) };
+    let send = on.clone();
+    let line = draft_field::line(&d.field, d.sel(), d.field_focused, look, move |command, w, cx| send(PageCmd::Edit(command), w, cx));
+    let inside = div().size_full().overflow_hidden().child(line);
+    #[cfg(test)]
+    let inside = inside.relative().child(crate::macro_ui::spot("page-field".into()));
+    // В настройках справа крестик, под него текст не заходит.
+    let end = if d.kind == Some(PageKind::Settings) && !d.field.is_empty() { 46.0 } else { 6.0 };
+    let frame = div().w_full().h(px(FIELD)).pl(px(6.0)).pr(px(end)).rounded(px(12.0)).bg(p.mono_bg).child(inside);
+    let sel = d.sel();
+    let (marked, any) = (sel.0 != sel.1, !d.field.is_empty());
+    let menu = (d.field_menu && d.field_focused).then(|| {
+        let items = [
+            ("page-cut", tr("Вырезать", "Cut"), draft_field::CUT, marked),
+            ("page-copy", tr("Копировать", "Copy"), draft_field::COPY, marked),
+            ("page-paste", tr("Вставить", "Paste"), draft_field::PASTE, true),
+            ("page-all", tr("Всё", "All"), draft_field::SELECT_ALL, any),
+        ];
+        div().flex().flex_wrap().gap(px(6.0)).pt(px(8.0)).children(items.into_iter().filter(|i| i.3).map(|(id, text, item, _)| {
+            let on = on.clone();
+            let chip = div().id(id).relative().px(px(11.0)).py(px(9.0)).rounded(px(12.0)).bg(p.accent.opacity(0.16)).text_size(px(13.0)).text_color(p.accent).active(|s| s.opacity(0.6));
             #[cfg(test)]
-            let el = el.relative().child(crate::macro_ui::spot("page-field".into()));
-            el
-        })
+            let chip = chip.child(crate::macro_ui::spot(id.into()));
+            chip.child(text).on_click(move |_: &ClickEvent, w, cx| {
+                cx.stop_propagation();
+                on(PageCmd::Edit(DraftCommand::Menu(item)), w, cx)
+            })
+        }))
+    });
+    div().w_full().mt(px(10.0)).child(frame).children(menu)
 }
 
 fn section(p: &Pal, text: &str) -> gpui::Div {
@@ -1305,15 +1384,17 @@ fn search(p: &Pal, d: &PageData, on: PageSink) -> gpui::Div {
                 .id("page-field-clear")
                 .absolute()
                 .right(px(20.0))
-                // По всей высоте строки, без её нижнего отступа: крестик стоит вровень с текстом.
                 .top_0()
-                .bottom(px(4.0))
+                .h(px(FIELD))
                 .w(px(44.0))
                 .flex()
                 .items_center()
                 .justify_center()
                 .active(|s| s.opacity(0.6))
-                .on_click(move |_: &ClickEvent, w, cx| clear(PageCmd::ClearField, w, cx))
+                .on_click(move |_: &ClickEvent, w, cx| {
+                    cx.stop_propagation();
+                    clear(PageCmd::ClearField, w, cx)
+                })
                 .child(crate::icons::icon_control(crate::icons::Control::Close, 18.0, p.sub))
                 .map(|el| {
                     #[cfg(test)]
@@ -1772,8 +1853,12 @@ fn page(d: &PageData, dark: bool, scroll: &ScrollHandle, safe_top: Pixels, safe_
                 );
         }
     }
+    let leave = d.field_focused.then(|| on.clone());
     Some(
         div()
+            .id("page")
+            // Касание мимо поля убирает клавиатуру.
+            .when_some(leave, |el, on| el.on_click(move |_: &ClickEvent, w, cx| on(PageCmd::Blur, w, cx)))
             .absolute()
             .top_0()
             .left_0()

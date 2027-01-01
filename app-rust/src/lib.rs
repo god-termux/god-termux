@@ -340,21 +340,7 @@ impl Core {
             }
             Route::Field => {
                 if self.pages.field_focused {
-                    let digits_only = self.pages.kind == Some(pages::PageKind::Adb);
-                    for ch in text.chars() {
-                        match ch {
-                            '\u{7f}' | '\u{8}' => {
-                                self.pages.field.pop();
-                            }
-                            '\n' | '\r' => {}
-                            c if digits_only => {
-                                if c.is_ascii_digit() && self.pages.field.len() < 6 {
-                                    self.pages.field.push(c);
-                                }
-                            }
-                            c => self.pages.field.push(c),
-                        }
-                    }
+                    self.pages.type_text(text);
                 }
                 self.repaint();
             }
@@ -457,6 +443,31 @@ impl Core {
                 [(code - 131) as usize]),
             _ => None,
         };
+        // Открыта страница: клавиши правят её поле, в терминал под ней они не идут.
+        if self.route == Route::Field && (name.is_some() || ctrl || code == 124) {
+            use draft_field::{COPY, CUT, PASTE, SELECT_ALL};
+            // Буквы A, C, V, X.
+            let item = match code {
+                124 if shift => Some(PASTE),
+                29 if ctrl => Some(SELECT_ALL),
+                31 if ctrl => Some(COPY),
+                50 if ctrl => Some(PASTE),
+                52 if ctrl => Some(CUT),
+                _ => None,
+            };
+            if self.pages.field_focused {
+                match (item, name) {
+                    (Some(item), _) => {
+                        self.pages.edit(DraftCommand::Menu(item));
+                        self.pages.field_menu = false;
+                    }
+                    (None, Some(name)) => self.pages.walk(name, shift),
+                    _ => {}
+                }
+                self.repaint();
+            }
+            return true;
+        }
         if code == 124 && shift {
             self.paste_clipboard();
             return true;
@@ -1761,9 +1772,13 @@ impl Root {
         } else {
             cmd
         };
-        let focus = matches!(cmd, PageCmd::FocusField);
         let language = matches!(cmd, PageCmd::Language(_) | PageCmd::KeysLook(_));
         let typing = lock(&self.core).pages.field_focused;
+        let focus = match cmd {
+            PageCmd::FocusField | PageCmd::Edit(DraftCommand::Tap(_)) => true,
+            PageCmd::Edit(DraftCommand::Select(..)) => !typing,
+            _ => false,
+        };
         match pages::handle(&self.core, cmd) {
             PageEffect::None => {}
             PageEffect::OpenDevSettings => {
