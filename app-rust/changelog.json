@@ -1,6 +1,113 @@
 {
  "builds": [
   {
+   "build": 71,
+   "date": "2027-01-01",
+   "ru": "+ Панель над буквами своей клавиатуры: макросы, поле для текста, переводчик и инженерный калькулятор. Её можно спрятать\n+ Своя клавиатура работает и в окнах программ, в том числе прозрачная. Она ещё новая и по умолчанию выключена: «Настройки → Внешний вид»\n+ В полях ввода панели курсор и выделение двигаются, как в Android\n+ Интерфейс учитывает вырезы и закруглённые углы экрана\n+ Праздничный снег при входе и в настройках. Выключается там же\n! pacman на узком экране больше не повторяет строки и показывает проценты\n! Кеш шрифтов Arch записывается. Если раньше была ошибка, выполните в Arch fc-cache -rs\n! Обновление systemd и других пакетов Arch проходит без десятков ложных ошибок и не закрывает корень Arch для записи\n! Из редактора макросов, открытого с клавиатуры, можно выйти\n! Крестик в поиске настроек стоит вровень с текстом",
+   "en": "+ A panel over the letters of the own keyboard: macros, a text field, a translator and a scientific calculator. It can be hidden\n+ The own keyboard also works in program windows, see-through as well. It is still new and off by default: Settings → Appearance\n+ In the panel's text fields the cursor and the selection move as in Android\n+ The interface respects screen cutouts and rounded corners\n+ Holiday snow at login and in Settings, where it can be turned off\n! pacman no longer repeats its lines on a narrow screen and shows the percentage\n! The font cache of Arch is written. If it failed before, run fc-cache -rs in Arch\n! Upgrading systemd and other Arch packages no longer prints dozens of false errors or makes the Arch root read-only\n! The macro editor opened from the keyboard can be left again\n! The clear button in the settings search is level with the text",
+   "commits": [
+    {
+     "id": "3614c1dd",
+     "date": "2027-01-01",
+     "title": "Право запуска у заглушки setcap",
+     "by": [
+      "CrafterMinecrafter",
+      "Claude Opus 5.6"
+     ]
+    },
+    {
+     "id": "1931a423",
+     "date": "2027-01-01",
+     "title": "Один запуск pacman для garch, yay и команды pacman внутри Arch",
+     "by": [
+      "CrafterMinecrafter",
+      "Claude Opus 5.6"
+     ]
+    },
+    {
+     "id": "1e650150",
+     "date": "2027-01-01",
+     "title": "Обновление Arch без ложных ошибок от скриптов пакетов",
+     "by": [
+      "CrafterMinecrafter",
+      "Claude Opus 5.6"
+     ]
+    },
+    {
+     "id": "b69834d8",
+     "date": "2027-01-01",
+     "title": "pacman на узком экране, кеш шрифтов Arch и крестик в поиске",
+     "by": [
+      "CrafterMinecrafter",
+      "Claude Opus 5.6"
+     ]
+    },
+    {
+     "id": "0eba9ffc",
+     "date": "2027-01-01",
+     "title": "Сборка 68: из редактора макросов, открытого со своей клавиатуры, снова можно выйти",
+     "by": [
+      "CrafterMinecrafter",
+      "Claude Opus 5.6"
+     ]
+    },
+    {
+     "id": "87c92af8",
+     "date": "2027-01-01",
+     "title": "Сборка 67: праздничный снег в настройках и его выключатель",
+     "by": [
+      "CrafterMinecrafter",
+      "Claude Opus 5.6"
+     ]
+    },
+    {
+     "id": "a3f1191b",
+     "date": "2027-01-01",
+     "title": "Окно под прозрачной клавиатурой не прячет верх без нужды",
+     "by": [
+      "CrafterMinecrafter",
+      "Claude Opus 5.6"
+     ]
+    },
+    {
+     "id": "29facc86",
+     "date": "2027-01-01",
+     "title": "Сборка 66: прозрачная клавиатура поверх окон программ",
+     "by": [
+      "CrafterMinecrafter",
+      "Claude Opus 5.6"
+     ]
+    },
+    {
+     "id": "21682eab",
+     "date": "2027-01-01",
+     "title": "Сборка 65: своя клавиатура в окнах программ",
+     "by": [
+      "CrafterMinecrafter",
+      "Claude Opus 5.6"
+     ]
+    },
+    {
+     "id": "260cb138",
+     "date": "2026-12-31",
+     "title": "Праздничный вход: первые строки складываются из снежинок",
+     "by": [
+      "CrafterMinecrafter",
+      "Claude Opus 5.6"
+     ]
+    },
+    {
+     "id": "e347c648",
+     "date": "2026-12-31",
+     "title": "Сборка 63: панелька над клавиатурой и новый README",
+     "by": [
+      "CrafterMinecrafter",
+      "Claude Opus 5.6"
+     ]
+    }
+   ]
+  },
+  {
    "build": 60,
    "date": "2026-12-31",
    "ru": "+ Своя клавиатура поверх терминала: он под ней не сжимается. Включается в «Настройки → Внешний вид», по умолчанию выключена\n+ Языки клавиатуры: русский и английский встроены, ещё 16 скачиваются по одному\n+ Прозрачные клавиши внизу: сквозь них виден терминал. Вид своей прозрачной клавиатуры на выбор: неон или контуры\n! Страницы на HTML прокручиваются с инерцией, как списки Android, и строки при этом не дрожат\n• Приложение теперь называется God Termux",
