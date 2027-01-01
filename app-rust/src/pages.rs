@@ -794,8 +794,11 @@ pub fn handle(core: &Shared, cmd: PageCmd) -> PageEffect {
         PageCmd::ClearField => lock(core).pages.set_field(String::new()),
         PageCmd::Edit(command) => {
             let mut c = lock(core);
+            let entered = !c.pages.field_focused && matches!(command, DraftCommand::Tap(_));
             c.pages.field_focused |= matches!(command, DraftCommand::Tap(_) | DraftCommand::Select(..));
             c.pages.edit(command);
+            // Первое касание только ставит курсор, меню открывает второе.
+            c.pages.field_menu &= !entered;
         }
         PageCmd::Blur => {
             let mut c = lock(core);

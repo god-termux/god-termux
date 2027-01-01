@@ -150,6 +150,9 @@ impl Core {
     /// Ctrl+A, C, X и V: правка без меню.
     pub fn form_shortcut(&mut self, item: i32) {
         self.form_edit(DraftCommand::Menu(item));
+        self.close_menus();
+    }
+    pub fn close_menus(&mut self) {
         self.pages.field_menu = false;
         self.rename.menu = false;
         if let Some(e) = &mut self.editor {

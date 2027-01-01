@@ -791,7 +791,7 @@ impl Root {
         } else if let (Some(_), A::Edit(command)) = (field, action) {
             self.bind_editor(!same);
             if matches!(command, DraftCommand::Tap(_)) {
-                self.set_keyboard(true);
+                self.field_tapped();
             }
         }
         if let Some(i) = run {

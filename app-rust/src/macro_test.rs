@@ -2065,7 +2065,9 @@ fn settings_field_is_edited_by_touch_and_left_by_a_tap_outside() {
         let shown = |s: &mut Screen| s.root(|r, _| r.keyboard_shown);
         let y = s.place("page-field").1;
         s.tap("page-field");
-        assert!(state().3 && shown(s));
+        assert!(state().3 && shown(s) && !state().2, "первое касание только ставит курсор");
+        s.tap("page-field");
+        assert!(state().2, "второе открывает меню");
         lock(&core).commit_text("git bh");
         s.draw();
         assert_eq!(state().1, (6, 6));
@@ -2173,7 +2175,7 @@ fn own_keyboard_serves_every_field() {
         assert!(!softkeys::shown() && field().0 == "Снеог");
         s.tap("page-field");
         s.draw();
-        assert!(softkeys::shown());
+        assert!(softkeys::shown() && !lock(&core).pages.field_menu);
         s.touch(Started, 200., 300.);
         s.touch(Ended, 200., 300.);
         assert!(!softkeys::shown() && !lock(&core).pages.field_focused);

@@ -859,6 +859,14 @@ impl Root {
         }
     }
 
+    /// Касание поля: оно открывает клавиатуру, а если она уже открыта, может открыть меню.
+    fn field_tapped(&mut self) {
+        if !self.keyboard_shown {
+            lock(&self.core).close_menus();
+        }
+        self.set_keyboard(true);
+    }
+
     /// Телефон боком: строк и так мало, всё лишнее убирается.
     fn low(&self) -> bool {
         self.viewport.0 > self.viewport.1 && self.viewport.1 < 480.0
@@ -1559,7 +1567,7 @@ impl Root {
             UiCommand::Rename(command) => {
                 lock(&self.core).form_edit(command);
                 if matches!(command, DraftCommand::Tap(_)) {
-                    self.set_keyboard(true);
+                    self.field_tapped();
                 }
             }
             UiCommand::CancelModal => self.modal = ModalState::None,
@@ -1852,7 +1860,7 @@ impl Root {
         }
         self.sync_route();
         if focus {
-            self.set_keyboard(true);
+            self.field_tapped();
         } else if typing && !lock(&self.core).pages.field_focused {
             self.set_keyboard(false);
         }
