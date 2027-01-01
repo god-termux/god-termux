@@ -1117,24 +1117,9 @@ fn field(p: &Pal, d: &PageData, hint: &'static str, on: PageSink) -> gpui::Div {
     let end = if d.kind == Some(PageKind::Settings) && !d.field.is_empty() { 46.0 } else { 6.0 };
     let frame = div().w_full().h(px(FIELD)).pl(px(6.0)).pr(px(end)).rounded(px(12.0)).bg(p.mono_bg).child(inside);
     let sel = d.sel();
-    let (marked, any) = (sel.0 != sel.1, !d.field.is_empty());
     let menu = (d.field_menu && d.field_focused).then(|| {
-        let items = [
-            ("page-cut", tr("Вырезать", "Cut"), draft_field::CUT, marked),
-            ("page-copy", tr("Копировать", "Copy"), draft_field::COPY, marked),
-            ("page-paste", tr("Вставить", "Paste"), draft_field::PASTE, true),
-            ("page-all", tr("Всё", "All"), draft_field::SELECT_ALL, any),
-        ];
-        div().flex().flex_wrap().gap(px(6.0)).pt(px(8.0)).children(items.into_iter().filter(|i| i.3).map(|(id, text, item, _)| {
-            let on = on.clone();
-            let chip = div().id(id).relative().px(px(11.0)).py(px(9.0)).rounded(px(12.0)).bg(p.accent.opacity(0.16)).text_size(px(13.0)).text_color(p.accent).active(|s| s.opacity(0.6));
-            #[cfg(test)]
-            let chip = chip.child(crate::macro_ui::spot(id.into()));
-            chip.child(text).on_click(move |_: &ClickEvent, w, cx| {
-                cx.stop_propagation();
-                on(PageCmd::Edit(DraftCommand::Menu(item)), w, cx)
-            })
-        }))
+        let state = (sel.0 != sel.1, !d.field.is_empty());
+        draft_field::menu("page", state, p.accent, move |command, w, cx| on(PageCmd::Edit(command), w, cx)).pt(px(8.0))
     });
     div().w_full().mt(px(10.0)).child(frame).children(menu)
 }
@@ -1308,8 +1293,8 @@ const ENTRIES: &[Entry] = &[
     entry("st-glass", LOOK, ("Прозрачные клавиши", "See-through keys"),
         ("Терминал виден сквозь панель внизу. Если строка с курсором под клавишами, она повторяется наверху экрана", "The terminal shows through the bottom panel. When the cursor line is under the keys, it is repeated at the top of the screen"),
         "панель меню снизу прозрачность стекло transparent glass panel toolbar"),
-    entry("st-own-keys", LOOK, ("Своя клавиатура поверх терминала", "Own keyboard over the terminal"),
-        ("Терминал под ней не сжимается, в окнах программ она тоже работает. Долгое нажатие открывает варианты, палец по пробелу двигает курсор. Без неё откроется клавиатура Android", "The terminal does not shrink under it, and it works in program windows too. A long press opens variants, sliding on the space bar moves the cursor. Without it the Android keyboard opens"),
+    entry("st-own-keys", LOOK, ("Своя клавиатура", "Own keyboard"),
+        ("Терминал под ней не сжимается. В окнах программ, настройках и макросах открывается тоже она. Долгое нажатие открывает варианты, палец по пробелу двигает курсор. Без неё откроется клавиатура Android", "The terminal does not shrink under it. It also opens in program windows, settings and macros. A long press opens variants, sliding on the space bar moves the cursor. Without it the Android keyboard opens"),
         "клавиатура экранная прозрачная ввод раскладка keyboard on-screen layout heliboard"),
     entry("st-keys-look", LOOK, ("Вид прозрачной клавиатуры", "Look of the see-through keyboard"), ("", ""),
         "неон контуры стекло свечение цвет neon outline glow glass colour color"),

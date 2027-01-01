@@ -1,5 +1,5 @@
 //! Мигающий курсор полей ввода. Таймер есть только у поля, которое сейчас на экране.
-use gpui::{prelude::*, AnyElement, App, Context, StyledText, Window};
+use gpui::{prelude::*, AnyElement, App, Context, Window};
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
     time::{Duration, Instant},
@@ -95,18 +95,6 @@ pub fn blink(key: impl Hash, paint: impl FnOnce(bool, &mut Window, &mut App) -> 
     let mut hash = DefaultHasher::new();
     key.hash(&mut hash);
     Caret { text: hash.finish(), paint: Box::new(paint) }.into_any_element()
-}
-
-/// Текст с курсором после `before`. Место под курсор занято всегда, поэтому строки не прыгают.
-pub fn line(before: &str, after: &str) -> AnyElement {
-    const MARK: &str = "│";
-    let shown = format!("{before}{MARK}{after}");
-    let place = before.len()..before.len() + MARK.len();
-    blink(before, move |on, _, _| {
-        // Прозрачный `color` GPUI смешал бы с цветом текста, и курсор остался бы виден.
-        let hidden = gpui::HighlightStyle { fade_out: Some(1.0), ..Default::default() };
-        StyledText::new(shown).with_highlights((!on).then_some((place, hidden))).into_any_element()
-    })
 }
 
 #[test]

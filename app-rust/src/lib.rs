@@ -57,6 +57,7 @@ mod translate;
 mod ui_chrome;
 mod update;
 mod snow;
+mod form;
 mod softkeys;
 mod softpanel;
 mod talk;
@@ -110,6 +111,14 @@ enum Route {
     Field,
 }
 
+/// Куда печатает своя клавиатура.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Typing {
+    Terminal,
+    /// Поле приложения, см. `form`.
+    Form,
+}
+
 /// Общее состояние, доступное из потоков PTY, JNI и главного потока GPUI.
 struct Core {
     sessions: SessionManager,
@@ -135,8 +144,10 @@ struct Core {
     /// Выделение в черновике, байты. Одинаковые концы — курсор.
     text_sel: (usize, usize),
     text_menu: bool,
-    rename_buf: String,
+    rename: form::Line,
     rename_id: u64,
+    /// В поле приложения нажали Enter. Что он значит, решает [`Root::finish_form`].
+    form_done: bool,
     wake_lock: bool,
     quit: bool,
     pages: PageData,
@@ -283,11 +294,11 @@ impl Core {
         // Old input connections can finish composing after a page change.
         // Never route a late draft into the shell, or a raw commit into a draft.
         match event {
-            ImeEvent::Macro(token, text) if self.route == Route::Macro => {
-                if let Some(editor) = &mut self.editor { editor.input(token, text); }
+            ImeEvent::Macro(token, text, place) if self.route == Route::Macro => {
+                if let Some(editor) = &mut self.editor { editor.input(token, text, Some(place)); }
                 self.repaint();
             }
-            ImeEvent::Direct(text) if self.route != Route::TextInput => self.commit_text(&text),
+            ImeEvent::Direct(text) if !matches!(self.route, Route::TextInput | Route::Macro) => self.commit_text(&text),
             ImeEvent::Draft(text, [start, end]) if self.route == Route::TextInput => {
                 self.text_menu &= self.text_buf == text;
                 self.text_sel = (draft_field::to_bytes(&text, start), draft_field::to_bytes(&text, end));
@@ -306,7 +317,7 @@ impl Core {
     fn commit_text(&mut self, text: &str) {
     let _p = prof::scope("core.commit");
         match self.route {
-            Route::Macro => return,
+            Route::Macro | Route::Rename | Route::Field => self.form_type(text),
             Route::TextInput => {
                 for ch in text.chars() {
                     match ch {
@@ -320,28 +331,6 @@ impl Core {
                     }
                 }
                 self.text_sel = (self.text_buf.len(), self.text_buf.len());
-                self.repaint();
-            }
-            Route::Rename => {
-                for ch in text.chars() {
-                    match ch {
-                        '\u{7f}' | '\u{8}' => {
-                            self.rename_buf.pop();
-                        }
-                        '\n' | '\r' => self.apply_rename(),
-                        c => self.rename_buf.push(c),
-                    }
-                }
-                self.repaint();
-            }
-            Route::Field if self.pages.kind == Some(pages::PageKind::Rakit) => {
-                rakit_page::text(text);
-                self.repaint();
-            }
-            Route::Field => {
-                if self.pages.field_focused {
-                    self.pages.type_text(text);
-                }
                 self.repaint();
             }
             Route::Terminal => {
@@ -363,7 +352,7 @@ impl Core {
     }
 
     fn apply_rename(&mut self) {
-        let name = self.rename_buf.trim().to_string();
+        let name = self.rename.text.trim().to_string();
         if let Some(s) = self.sessions.by_id_mut(self.rename_id) {
             s.custom_name = if name.is_empty() { None } else { Some(name) };
         }
@@ -410,7 +399,6 @@ impl Core {
             self.repaint();
             return true;
         }
-        if self.route == Route::Macro { return true; }
         if self.pages.kind == Some(pages::PageKind::Rakit) {
             self.repaint();
             return rakit_page::hardware_key(code, unicode, ctrl, shift);
@@ -443,8 +431,8 @@ impl Core {
                 [(code - 131) as usize]),
             _ => None,
         };
-        // Открыта страница: клавиши правят её поле, в терминал под ней они не идут.
-        if self.route == Route::Field && (name.is_some() || ctrl || code == 124) {
+        // Открыты страница, имя сеанса или редактор: клавиши правят поле, в терминал под ними они не идут.
+        if matches!(self.route, Route::Field | Route::Rename | Route::Macro) && (name.is_some() || ctrl || alt || code == 124) {
             use draft_field::{COPY, CUT, PASTE, SELECT_ALL};
             // Буквы A, C, V, X.
             let item = match code {
@@ -455,16 +443,12 @@ impl Core {
                 52 if ctrl => Some(CUT),
                 _ => None,
             };
-            if self.pages.field_focused {
+            if self.in_form() {
                 match (item, name) {
-                    (Some(item), _) => {
-                        self.pages.edit(DraftCommand::Menu(item));
-                        self.pages.field_menu = false;
-                    }
-                    (None, Some(name)) => self.pages.walk(name, shift),
+                    (Some(item), _) => self.form_shortcut(item),
+                    (None, Some(name)) => self.form_walk(name, shift),
                     _ => {}
                 }
-                self.repaint();
             }
             return true;
         }
@@ -699,8 +683,9 @@ struct Root {
     nav_bar: bool,
     glass_keys: bool,
     own_keyboard: bool,
-    was_own: bool,
-    /// Своя клавиатура была открыта, пока её не заслонила страница.
+    /// Куда своя клавиатура печатала в прошлом кадре.
+    was_own: Option<Typing>,
+    /// Своя клавиатура была открыта, когда ушли из терминала: по возвращении она откроется снова.
     keyboard_back: bool,
     keyboard_shown: bool,
     blink_on: bool,
@@ -770,7 +755,7 @@ impl Root {
             nav_bar: ui.nav_bar,
             glass_keys: ui.glass_keys,
             own_keyboard: ui.own_keyboard,
-            was_own: false,
+            was_own: None,
             keyboard_back: false,
             keyboard_shown: false,
             blink_on: true,
@@ -865,7 +850,7 @@ impl Root {
 
     fn set_keyboard(&mut self, show: bool) {
         self.keyboard_shown = show;
-        let own = show && self.uses_own_keyboard();
+        let own = show && self.own_typing().is_some();
         softkeys::show(own);
         if show && !own {
             gpui_mobile::show_keyboard();
@@ -879,16 +864,57 @@ impl Root {
         self.viewport.0 > self.viewport.1 && self.viewport.1 < 480.0
     }
 
-    /// Своя клавиатура пишет в терминал и в окна программ. Полям приложения нужна клавиатура Android.
-    fn uses_own_keyboard(&self) -> bool {
-        self.own_keyboard && lock(&self.core).route == Route::Terminal
+    /// Куда сейчас печатает своя клавиатура: в терминал и окна программ или в поле приложения.
+    fn own_typing(&self) -> Option<Typing> {
+        let c = lock(&self.core);
+        match c.route {
+            _ if !self.own_keyboard => None,
+            Route::Terminal => Some(Typing::Terminal),
+            _ => c.in_form().then_some(Typing::Form),
+        }
+    }
+
+    /// Enter в поле: имя сохраняется, у страницы прячется клавиатура.
+    fn finish_form(&mut self, cx: &mut Context<Self>) {
+        let route = {
+            let mut c = lock(&self.core);
+            if !std::mem::take(&mut c.form_done) {
+                return;
+            }
+            c.route
+        };
+        match route {
+            Route::Field => self.set_keyboard(false),
+            Route::Rename => self.handle(UiCommand::ConfirmRenameSession, cx),
+            Route::Macro => self.handle(UiCommand::EditMacros(macro_editor::Action::Done), cx),
+            Route::Terminal | Route::TextInput => {}
+        }
+    }
+
+    /// Своя клавиатура для поля приложения и её высота. Лежит поверх всего у нижнего края, а страницы и окна
+    /// заканчиваются над ней.
+    fn form_keyboard(&self, eff: gpui::Edges<gpui::Pixels>, width: gpui::Pixels, height: gpui::Pixels) -> Option<(gpui::AnyElement, gpui::Pixels)> {
+        if !softkeys::shown() || !lock(&self.core).in_form() {
+            return None;
+        }
+        let low = self.low();
+        let (left, right) = (eff.left.max(px(3.0)), eff.right.max(px(3.0)));
+        let high = px(softkeys::height(low));
+        let at = gpui::point(left, height - eff.bottom - high);
+        softkeys::place(Some((gpui::Bounds::new(at, gpui::size(width - left - right, high)), self.core.clone())), low, true);
+        let skin = softkeys::Skin::new(self.dark, None);
+        let keys = div().absolute().left_0().right_0().bottom_0().pb(eff.bottom).pl(left).pr(right).bg(skin.back).occlude();
+        Some((keys.child(softkeys::render(&self.core, &skin, low, None)).into_any_element(), high))
     }
 
     /// Открыли страницу или поле: клавиатура меняется на подходящую.
     fn sync_keyboard(&mut self, cx: &mut Context<Self>) {
+        self.finish_form(cx);
         match softkeys::take_asked() {
             Some(softkeys::Ask::Hide) => {
-                softkeys::open(&self.core, None);
+                if self.own_typing() == Some(Typing::Terminal) {
+                    softkeys::open(&self.core, None);
+                }
                 self.set_keyboard(false);
             }
             Some(softkeys::Ask::Dock) => self.handle(UiCommand::Tool(softpanel::Tool::Dock), cx),
@@ -899,28 +925,44 @@ impl Root {
             Some(softkeys::Ask::System) => {
                 self.handle(UiCommand::ToggleOwnKeyboard, cx);
                 jni_bridge::toast(tr("Своя клавиатура включается в настройках", "Turn the own keyboard back on in the settings"));
-                self.was_own = false;
+                self.was_own = None;
+                self.bind_editor(true);
                 self.set_keyboard(true);
             }
             None => {}
         }
-        let own = self.uses_own_keyboard();
-        if own == self.was_own {
+        let own = self.own_typing();
+        let was = std::mem::replace(&mut self.was_own, own);
+        if own == was {
             return;
         }
-        self.was_own = own;
-        if own {
-            if std::mem::take(&mut self.keyboard_back) || jni_bridge::insets_px().2 > 0 {
+        let android = jni_bridge::insets_px().2 > 0;
+        match own {
+            Some(Typing::Terminal) => {
+                let back = std::mem::take(&mut self.keyboard_back);
+                if back || android || softkeys::shown() {
+                    // Ради поля её открывали, а в терминале она была спрятана.
+                    self.set_keyboard(back || android || was != Some(Typing::Form));
+                }
+            }
+            Some(Typing::Form) if android => {
+                self.bind_editor(true);
                 self.set_keyboard(true);
             }
-        } else if softkeys::shown() {
-            softkeys::show(false);
-            let route = lock(&self.core).route;
-            // Своя вернётся, когда вернётся терминал. Если её выключили, терминал и так на месте.
-            self.keyboard_back = route != Route::Terminal;
-            if matches!(route, Route::Terminal | Route::TextInput) {
-                self.set_keyboard(true);
+            Some(Typing::Form) => {}
+            None if softkeys::shown() => {
+                softkeys::show(false);
+                let (route, form) = {
+                    let c = lock(&self.core);
+                    (c.route, c.in_form())
+                };
+                // Свою выключили или открылся черновик: печатать продолжают на клавиатуре Android.
+                if form || matches!(route, Route::Terminal | Route::TextInput) {
+                    self.bind_editor(true);
+                    self.set_keyboard(true);
+                }
             }
+            None => {}
         }
     }
 
@@ -945,7 +987,7 @@ impl Root {
         if !macros || c.pages.kind.is_some() || self.drawer_open || !matches!(self.modal, ModalState::None) {
             c.player.stop_repeats();
         }
-        let was_draft = c.route == Route::TextInput;
+        let was = c.route;
         c.route = if c.editor.is_some() {
             Route::Macro
         } else if c.pages.kind.is_some() {
@@ -957,8 +999,11 @@ impl Root {
         } else {
             Route::Terminal
         };
+        if was == Route::Terminal && c.route != was {
+            self.keyboard_back = softkeys::shown();
+        }
         let draft = c.route == Route::TextInput;
-        if draft != was_draft {
+        if draft != (was == Route::TextInput) {
             let text = draft.then(|| c.text_buf.clone());
             (c.text_sel, c.text_menu) = ((c.text_buf.len(), c.text_buf.len()), false);
             drop(c);
@@ -1350,6 +1395,8 @@ impl Root {
         if self.setup.is_some() {
             return false;
         }
+        // Клавиатура поля прячется первой, как клавиатура Android.
+        let form = softkeys::shown() && self.own_typing() == Some(Typing::Form);
         let above = editor || page.is_some() || self.radial.is_some() || self.drawer_open || !matches!(self.modal, ModalState::None);
         if full {
         } else if softkeys::shown() && !above && {
@@ -1357,7 +1404,7 @@ impl Root {
             c.no_letters() || matches!(c.dock(), Some(softkeys::Tab::Text | softkeys::Tab::Translate))
         } {
             softkeys::open(&self.core, None);
-        } else if softkeys::shown() && !above {
+        } else if form || (softkeys::shown() && !above) {
             self.set_keyboard(false);
         } else if editor {
             self.handle(UiCommand::EditMacros(macro_editor::Action::Back), cx);
@@ -1497,8 +1544,8 @@ impl Root {
             UiCommand::OpenSessionMenu(id) => self.modal = ModalState::SessionMenu(id),
             UiCommand::StartRenameSession(id) => {
                 let mut c = lock(&self.core);
-                let name = c.sessions.by_id(id).map(|s| s.display_name().to_string()).unwrap_or_default();
-                c.rename_buf = name.clone();
+                let name = form::Line::new(c.sessions.by_id(id).map(|s| s.display_name().to_string()).unwrap_or_default());
+                c.rename = name.clone();
                 c.rename_id = id;
                 self.modal = ModalState::RenameSession { session_id: id, buffer: name };
                 drop(c);
@@ -1508,6 +1555,12 @@ impl Root {
             UiCommand::ConfirmRenameSession => {
                 lock(&self.core).apply_rename();
                 self.modal = ModalState::None;
+            }
+            UiCommand::Rename(command) => {
+                lock(&self.core).form_edit(command);
+                if matches!(command, DraftCommand::Tap(_)) {
+                    self.set_keyboard(true);
+                }
             }
             UiCommand::CancelModal => self.modal = ModalState::None,
             UiCommand::OpenDrawer => self.drawer_open = true,
@@ -1541,9 +1594,9 @@ impl Root {
             UiCommand::ClearTextInput | UiCommand::BackspaceTextInput => {
                 let mut c = lock(&self.core);
                 if matches!(cmd, UiCommand::ClearTextInput) {
-                    c.rename_buf.clear();
+                    c.rename = Default::default();
                 } else {
-                    c.rename_buf.pop();
+                    c.form_type("\u{7f}");
                 }
             }
             UiCommand::CopySelection => lock(&self.core).copy_selection(),
@@ -1892,7 +1945,7 @@ impl Root {
         let modal = match &self.modal {
             ModalState::RenameSession { session_id, .. } => ModalState::RenameSession {
                 session_id: *session_id,
-                buffer: c.rename_buf.clone(),
+                buffer: c.rename.clone(),
             },
             other => other.clone(),
         };
@@ -2068,11 +2121,19 @@ impl Render for Root {
         });
         {
             let c = lock(&self.core);
-            if let Some(editor) = &c.editor {
-                softkeys::place(None, self.low());
-                let ins = clear_corners(window);
-                return macro_ui::render(editor, &self.macro_view, &ThemePalette::for_mode(self.dark), ins.safe_area.top,
-                    ins.effective().bottom, on_cmd);
+            if c.editor.is_some() {
+                let (ins, form) = (clear_corners(window), c.in_form());
+                drop(c);
+                let eff = ins.effective();
+                let keys = if form { self.form_keyboard(eff, vp.width, vp.height) } else { None };
+                if keys.is_none() {
+                    softkeys::place(None, self.low(), false);
+                }
+                let (keys, high) = keys.map_or((None, px(0.0)), |(keys, high)| (Some(keys), high));
+                let c = lock(&self.core);
+                let Some(editor) = &c.editor else { return div().into_any_element() };
+                let page = macro_ui::render(editor, &self.macro_view, &ThemePalette::for_mode(self.dark), ins.safe_area.top, eff.bottom + high, on_cmd);
+                return div().size_full().relative().child(page).children(keys).into_any_element();
             }
         }
         // Пока открыт терминал, данные страниц не копируются.
@@ -2114,6 +2175,10 @@ impl Render for Root {
         let ins = clear_corners(window);
         let eff = ins.effective();
         let page_open = page_data.kind.is_some();
+        let (form_keys, form_high) = self.form_keyboard(eff, vp.width, vp.height).map_or((None, px(0.0)), |(keys, high)| (Some(keys), high));
+        // Ниже этого места страницу и окно закрыла бы клавиатура.
+        let form_bottom = eff.bottom + form_high;
+        let form = form_keys.is_some();
         self.scroll_page(page_open, window);
         if page_data.kind != Some(pages::PageKind::Rakit) {
             rakit_page::free(window, cx);
@@ -2230,7 +2295,7 @@ impl Render for Root {
                 }
                 let can_split = pane_meta.len() < MAX_PANES && !split_disabled;
                 let focused_window = pane_meta.iter().find_map(|(_, _, _, focused, _, w)| w.as_ref().filter(|_| *focused));
-                let own_keys = softkeys::shown() && !page_open;
+                let own_keys = softkeys::shown() && !page_open && !form;
                 let bottom_bar = match focused_window {
                     // На своей клавиатуре уже есть всё, что было на панели.
                     _ if page_open || own_keys => None,
@@ -2285,10 +2350,12 @@ impl Render for Root {
                 let bar = if own_keys { keys_height } else { panel };
                 let cover = (alone && bar > 0.0).then(|| vp.height - eff.bottom - px(bar));
                 let free = own_keys && !modal_open && !self.drawer_open && self.radial.is_none() && !(widgets && widget_view::is_open());
-                softkeys::place(free.then(|| {
-                    let at = gpui::point(sides.0, vp.height - eff.bottom - px(keys_height - line));
-                    (gpui::Bounds::new(at, gpui::size(vp.width - sides.0 - sides.1, px(keys_height - line))), self.core.clone())
-                }), low);
+                if !form {
+                    softkeys::place(free.then(|| {
+                        let at = gpui::point(sides.0, vp.height - eff.bottom - px(keys_height - line));
+                        (gpui::Bounds::new(at, gpui::size(vp.width - sides.0 - sides.1, px(keys_height - line))), self.core.clone())
+                    }), low, false);
+                }
                 let mut pane_specs = Vec::with_capacity(pane_meta.len());
                 for (pane_id, title, color, focused, cursor_style, app_window) in pane_meta {
                     let (cache, target) = self.ensure_pane_handles(pane_id);
@@ -2394,7 +2461,7 @@ impl Render for Root {
                 &page_data,
                 self.dark,
                 &self.page_scroll,
-                gpui::Edges { top: ins.safe_area.top, ..eff },
+                gpui::Edges { top: ins.safe_area.top, bottom: form_bottom, ..eff },
                 on_page,
             ))
             .when(!matches!(props.modal, ModalState::None), |root| {
@@ -2403,12 +2470,13 @@ impl Render for Root {
                     div()
                         .absolute()
                         .top(ins.safe_area.top)
-                        .bottom(eff.bottom)
+                        .bottom(form_bottom)
                         .left(eff.left)
                         .right(eff.right)
                         .child(render_modal(&props, &theme, on_cmd)),
                 )
             })
+            .children(form_keys)
             .children(self.radial.as_ref().map(|r| render_radial(r, &theme)))
             .children(panel)
             .into_any_element();
@@ -2485,8 +2553,9 @@ fn android_main(app: android_activity::AndroidApp) {
             text_buf: String::new(),
             text_sel: (0, 0),
             text_menu: false,
-            rename_buf: String::new(),
+            rename: Default::default(),
             rename_id: 0,
+            form_done: false,
             wake_lock: false,
             quit: false,
             pages: PageData::default(),

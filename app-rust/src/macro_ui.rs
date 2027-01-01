@@ -1,6 +1,7 @@
 //! Вид редактора макросов: блоки-пазлы, которые защёлкиваются друг в друга.
 use crate::i18n::tr;
 use crate::{
+    draft_field::{self, DraftCommand, Look},
     icons::{icon_chevron_left, icon_control, Control},
     macro_editor::{depths, span, Action as A, Carry, Editor, Field, Kind, Page, Row, Sheet},
     macros::{self, Book, Mode, MAX_DELAY, MAX_REPEAT},
@@ -581,6 +582,11 @@ impl Ui<'_> {
     fn icon(&self, id: impl Into<SharedString>, icon: Control, color: Hsla, cmd: A) -> Stateful<Div> {
         self.tap(id, cmd).size(px(40.)).rounded(px(12.)).flex().items_center().justify_center().child(icon_control(icon, 20., color))
     }
+    /// Касания открытого поля.
+    fn typed(&self) -> impl Fn(DraftCommand, &mut gpui::Window, &mut gpui::App) + Clone + 'static {
+        let send = self.sink.clone();
+        move |command, w: &mut gpui::Window, cx: &mut gpui::App| send(UiCommand::EditMacros(A::Edit(command)), w, cx)
+    }
     fn hint(&self, text: impl Into<SharedString>) -> Div {
         div().text_color(self.t.text2).text_size(px(13.)).child(text.into())
     }
@@ -646,7 +652,10 @@ impl Ui<'_> {
         let b = e.button();
         let typing = e.focused(Field::Name);
         let name = match (b.name.is_empty(), typing) {
-            (_, true) => crate::caret::line(&b.name, "").into_any_element(),
+            (_, true) => {
+                let look = Look { id: "name-line", ink: white, accent: white, font: px(15.), line: px(20.), hint: None };
+                draft_field::line(&b.name, e.sel(), true, look, self.typed())
+            }
             (false, false) => b.name.clone().into_any_element(),
             (true, false) => e.auto_name().into_any_element(),
         };
@@ -689,13 +698,14 @@ impl Ui<'_> {
                                         .flex_shrink(1.)
                                         .min_w(px(60.))
                                         .h(px(28.))
-                                        .px(px(12.))
                                         .rounded_full()
                                         .bg(argb(0x59000000))
-                                        .when(typing, |el| el.border_1().border_color(white))
-                                        .flex()
-                                        .items_center()
-                                        .child(div().truncate().when(b.name.is_empty() && !typing, |d| d.opacity(0.75)).child(name)),
+                                        .map(|el| {
+                                            if typing {
+                                                return el.flex_1().px(px(4.)).border_1().border_color(white).child(div().size_full().overflow_hidden().child(name));
+                                            }
+                                            el.px(px(12.)).flex().items_center().child(div().truncate().when(b.name.is_empty(), |d| d.opacity(0.75)).child(name))
+                                        }),
                                 ),
                         )
                         .child(modes),
@@ -874,7 +884,8 @@ impl Ui<'_> {
             }
             Sheet::Text => {
                 let (text, enter) = e.text();
-                let empty = text.is_empty();
+                let hint = tr("например, git pull", "for example, git pull");
+                let look = Look { id: "text-line", ink: t.text.into(), accent: t.accent.into(), font: px(16.), line: px(22.), hint: Some((hint, t.text2.into(), px(16.))) };
                 let star = e.starred().is_some();
                 let mut ready = div().id("snippets").flex().gap(px(6.)).overflow_x_scroll();
                 for (i, s) in e.book.snippets.iter().enumerate() {
@@ -890,22 +901,14 @@ impl Ui<'_> {
                             .child(done(tr("Готово", "Done"))),
                     )
                     .child(
-                        self.tap("field", A::Focus)
+                        self.tap("field", A::Edit(DraftCommand::Tap(text.len())))
                             .active(|s| s)
-                            .min_h(px(46.))
-                            .max_h(px(112.))
-                            .overflow_hidden()
-                            .flex()
-                            .flex_col()
-                            .justify_end()
                             .p(px(12.))
                             .rounded(px(12.))
                             .bg(t.bg)
                             .border_1()
                             .border_color(t.accent)
-                            .text_size(px(16.))
-                            .when(empty, |el| el.text_color(t.text2))
-                            .child(crate::caret::line(text, if empty { tr(" например, git pull", " for example, git pull") } else { "" })),
+                            .child(draft_field::area(text, e.sel(), e.typing(), look, px(88.), self.typed())),
                     )
                     .child(ready)
                     .child(
@@ -997,6 +1000,7 @@ impl Ui<'_> {
             .bg(t.surface)
             .rounded_t(px(18.))
             .when(!e.error.is_empty(), |el| el.child(div().pb(px(8.)).text_size(px(13.)).text_color(t.danger).child(e.error.clone())))
+            .children((e.menu && e.typing()).then(|| draft_field::menu("macro", e.marked(), t.accent.into(), self.typed()).pb(px(8.))))
             .child(body)
     }
 

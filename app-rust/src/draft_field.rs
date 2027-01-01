@@ -3,12 +3,13 @@
 //! клавиатуры — `talk`. Здесь только вид и касания.
 use crate::{
     caret,
+    i18n::tr,
     theme::ThemePalette,
     ui_chrome::{CommandSink, UiCommand},
 };
 use gpui::{
-    canvas, div, fill, point, prelude::*, px, size, AnyElement, App, Bounds, DispatchPhase, HitboxBehavior, Hsla, LongPressEvent, Pixels,
-    ShapedLine, TextAlign, TextRun, TouchDragEvent, TouchPhase, Window,
+    canvas, div, fill, point, prelude::*, px, size, AnyElement, App, Bounds, ClickEvent, DispatchPhase, Div, HighlightStyle, HitboxBehavior, Hsla,
+    LongPressEvent, Pixels, Point, ScrollHandle, ShapedLine, SharedString, StyledText, TextAlign, TextLayout, TextRun, TouchDragEvent, TouchPhase, Window,
 };
 use std::{ops::Range, time::{Duration, Instant}};
 
@@ -292,6 +293,123 @@ pub fn line(text: &str, sel: (usize, usize), focused: bool, look: Look, sink: im
             .child(paper)
             .into_any_element()
     })
+}
+
+/// Буква под пальцем в тексте из нескольких строк: ближний к касанию промежуток между буквами.
+fn place_in(layout: &TextLayout, text: &str, at: Point<Pixels>) -> usize {
+    let (Ok(i) | Err(i)) = layout.index_for_position(at);
+    let i = text.floor_char_boundary(i);
+    let next = i + text[i..].chars().next().filter(|c| *c != '\n').map_or(0, char::len_utf8);
+    match (layout.position_for_index(i), layout.position_for_index(next)) {
+        (Some(a), Some(b)) if a.y == b.y && (b.x - at.x).abs() < (a.x - at.x).abs() => next,
+        _ => i,
+    }
+}
+
+/// То же поле, но с переносом строк: растёт до `most`, дальше прокручивается за курсором.
+pub fn area(text: &str, sel: (usize, usize), focused: bool, look: Look, most: Pixels, sink: impl Fn(DraftCommand, &mut Window, &mut App) + Clone + 'static) -> AnyElement {
+    let shown = text.to_owned();
+    caret::blink((text, sel), move |on, window, cx| {
+        let Look { id, ink, accent, font, line: high, hint } = look;
+        // Последние текст и выделение: пока они прежние, поле листает палец. И слово, с которого началось выделение.
+        type Seen = (Option<(String, (usize, usize))>, Option<Range<usize>>);
+        let scroll = window.use_keyed_state((id, 0usize), cx, |_, _| ScrollHandle::new()).read(cx).clone();
+        let seen = window.use_keyed_state((id, 1usize), cx, |_, _| Seen::default());
+        let (from, to) = (sel.0.min(sel.1), sel.0.max(sel.1));
+        let (words, color) = match hint {
+            Some((hint, color, _)) if shown.is_empty() => (StyledText::new(hint), color),
+            _ => (StyledText::new(shown.clone()), ink),
+        };
+        let marked = (from < to).then(|| (from..to, HighlightStyle { background_color: Some(accent.opacity(0.4)), ..Default::default() }));
+        let words = words.with_highlights(marked);
+        let layout = words.layout().clone();
+        let (tapped, tap, held) = (layout.clone(), sink.clone(), shown.clone());
+        let view = scroll.clone();
+        let paper = canvas(
+            |b, window, _| window.insert_hitbox(b, HitboxBehavior::Normal),
+            move |_, hitbox, window, cx| {
+                let Some(at) = layout.position_for_index(sel.1.min(layout.len())) else { return };
+                if focused && on && from == to {
+                    window.paint_quad(fill(Bounds::new(at, size(px(2.), high)), ink));
+                }
+                let now = Some((shown.clone(), sel));
+                if seen.read(cx).0 != now {
+                    seen.update(cx, |s, _| s.0 = now);
+                    let (area, offset) = (view.bounds(), view.offset());
+                    let hidden = (area.top() - at.y).max(px(0.)) - (at.y + high - area.bottom()).max(px(0.));
+                    if hidden != px(0.) {
+                        view.set_offset(point(offset.x, offset.y + hidden));
+                        window.request_animation_frame();
+                    }
+                }
+                window.on_mouse_event(move |e: &LongPressEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Bubble {
+                        return;
+                    }
+                    if e.phase == TouchPhase::Started {
+                        if window.default_prevented() || !hitbox.is_hovered(window) {
+                            return;
+                        }
+                        window.capture_long_press(&seen);
+                        window.prevent_default();
+                        crate::jni_bridge::haptic(1);
+                        let word = if shown.is_empty() { 0..0 } else { word_at(&shown, place_in(&layout, &shown, e.start_position)) };
+                        seen.update(cx, |s, _| s.1 = Some(word.clone()));
+                        sink(DraftCommand::Select(word.start, word.end), window, cx);
+                    } else if window.has_long_press_capture(&seen) {
+                        let word = seen.read(cx).1.clone().filter(|w| e.phase == TouchPhase::Moved && !w.is_empty());
+                        if let Some(word) = word {
+                            let at = place_in(&layout, &shown, e.position);
+                            let next = (word.start.min(at), word.end.max(at));
+                            if next != sel {
+                                sink(DraftCommand::Select(next.0, next.1), window, cx);
+                            }
+                        }
+                    } else {
+                        return;
+                    }
+                    cx.stop_propagation();
+                });
+            },
+        );
+        div()
+            .id(id)
+            .w_full()
+            .max_h(most)
+            .overflow_y_scroll()
+            .track_scroll(&scroll)
+            .text_size(font)
+            .line_height(high)
+            .text_color(color)
+            .on_click(move |e: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                let at = if held.is_empty() { 0 } else { place_in(&tapped, &held, e.position()) };
+                tap(DraftCommand::Tap(at), window, cx);
+            })
+            // Справа место для курсора в конце полной строки.
+            .child(div().relative().w_full().pr(px(2.)).child(words).child(paper.absolute().inset_0()))
+            .into_any_element()
+    })
+}
+
+/// Меню правки: пункты в ряд. `state` — есть ли выделенное и есть ли что выделять.
+pub fn menu(id: &'static str, (marked, any): (bool, bool), accent: Hsla, sink: impl Fn(DraftCommand, &mut Window, &mut App) + Clone + 'static) -> Div {
+    let items = [
+        ("cut", tr("Вырезать", "Cut"), CUT, marked),
+        ("copy", tr("Копировать", "Copy"), COPY, marked),
+        ("paste", tr("Вставить", "Paste"), PASTE, true),
+        ("all", tr("Всё", "All"), SELECT_ALL, any),
+    ];
+    div().flex().flex_wrap().gap(px(6.)).children(items.into_iter().filter(|i| i.3).map(|(name, text, item, _)| {
+        let (sink, id) = (sink.clone(), SharedString::from(format!("{id}-{name}")));
+        let chip = div().id(id.clone()).relative().px(px(8.)).py(px(9.)).rounded(px(12.)).bg(accent.opacity(0.16)).text_size(px(13.)).text_color(accent).active(|s| s.opacity(0.6));
+        #[cfg(test)]
+        let chip = chip.child(crate::macro_ui::spot(id.to_string()));
+        chip.child(text).on_click(move |_: &ClickEvent, window, cx| {
+            cx.stop_propagation();
+            sink(DraftCommand::Menu(item), window, cx)
+        })
+    }))
 }
 
 /// Страница «Ввод текста» на нижней панели.

@@ -195,9 +195,9 @@ pub enum Tab {
     Calc,
 }
 impl Core {
-    /// Открытая вкладка. `None` — панелька убрана.
+    /// Открытая вкладка. `None` — панелька убрана, у полей приложения её нет.
     pub fn dock(&self) -> Option<Tab> {
-        self.ui.keys_dock.then_some(self.dock_tab)
+        (self.ui.keys_dock && !self.in_form()).then_some(self.dock_tab)
     }
     /// На месте букв сейчас другое: цифры калькулятора или сетка макросов.
     pub fn no_letters(&self) -> bool {
@@ -329,6 +329,17 @@ const REST: [(f32, Key); 8] = [
     (0.9, Ask(Ask::Hide)),
 ];
 
+/// Полоска над полем приложения: Esc, Tab и панелька там ни к чему.
+const FORM: [(f32, Key); 7] = [
+    (1.1, Mod(0)),
+    (1.2, Named("HOME", "Home")),
+    (1.0, Named("LEFT", "←")),
+    (1.0, Named("RIGHT", "→")),
+    (1.0, Named("END", "End")),
+    (1.0, Named("DEL", "Del")),
+    (0.9, Ask(Ask::Hide)),
+];
+
 fn rows(low: bool, page: usize, layout: &Layout, second: bool) -> Vec<Row> {
     let row = |before: &[(f32, Key)], keys: Row, after: &[(f32, Key)]| -> Row { [before, &keys, after].concat() };
     let strip = match (low, second) {
@@ -456,6 +467,8 @@ struct Board {
     /// Вторая половина полоски.
     second: bool,
     low: bool,
+    /// Печатают в поле приложения.
+    form: bool,
     page: usize,
     /// Пусто, пока поверх клавиатуры что-то открыто.
     place: Option<(Bounds<Pixels>, Shared)>,
@@ -508,12 +521,12 @@ pub fn take_asked() -> Option<Ask> {
     BOARD.with_borrow_mut(|b| b.asked.take())
 }
 /// Где клавиатура лежит в этом кадре.
-pub fn place(place: Option<(Bounds<Pixels>, Shared)>, low: bool) {
+pub fn place(place: Option<(Bounds<Pixels>, Shared)>, low: bool, form: bool) {
     BOARD.with_borrow_mut(|b| {
-        if place.is_none() || b.low != low {
+        if place.is_none() || (b.low, b.form) != (low, form) {
             b.release();
         }
-        (b.place, b.low) = (place, low);
+        (b.place, b.low, b.form) = (place, low, form);
         if b.place.is_some() {
             b.refresh();
         }
@@ -537,7 +550,11 @@ impl Board {
         self.layouts.get(self.now).cloned().unwrap_or_else(layouts::english)
     }
     fn rows(&self) -> Vec<Row> {
-        rows(self.low, self.page, &self.layout(), self.second)
+        let mut rows = rows(self.low, self.page, &self.layout(), self.second);
+        if self.form {
+            rows[0] = FORM.to_vec();
+        }
+        rows
     }
 
     /// Набирает знак, если он ещё не набран. Вызывается, когда палец поднят или когда нажат следующий.
@@ -555,8 +572,9 @@ impl Board {
                 let mut c = lock(core);
                 let shift = c.mods.shift.is_active();
                 // В строке панельки Ctrl+A, C, X и V действуют на неё, если есть на что. Остальное идёт терминалу.
-                if c.line().is_some() && c.mods.ctrl.is_active() {
-                    let (marked, any) = c.edit(|line, sel, _| (sel.0 != sel.1, !line.is_empty()));
+                let form = c.in_form();
+                if (form || c.line().is_some()) && c.mods.ctrl.is_active() {
+                    let (marked, any) = if form { c.form_state() } else { c.edit(|line, sel, _| (sel.0 != sel.1, !line.is_empty())) };
                     let item = match layout.latin(plain) {
                         'a' if any => Some(SELECT_ALL),
                         'c' if marked => Some(COPY),
@@ -565,7 +583,11 @@ impl Board {
                         _ => None,
                     };
                     if let Some(item) = item {
-                        c.line_command(DraftCommand::Menu(item));
+                        if form {
+                            c.form_shortcut(item);
+                        } else {
+                            c.line_command(DraftCommand::Menu(item));
+                        }
                         return self.commit(&mut c, "");
                     }
                 }
@@ -735,13 +757,19 @@ fn later(core: Shared, key: Key, options: bool, on: Arc<AtomicBool>) {
     });
 }
 
-/// Набранное: в строку панельки, когда она открыта, иначе в терминал.
+/// Набранное: в поле приложения или в строку панельки, когда они открыты, иначе в терминал.
 fn say(c: &mut Core, text: &str) {
-    if c.line().is_none() || c.mods.alt.is_active() || (c.mods.ctrl.is_active() && !text.is_empty()) {
+    let form = c.in_form();
+    if !form && (c.line().is_none() || c.mods.alt.is_active() || (c.mods.ctrl.is_active() && !text.is_empty())) {
         return c.commit_text(text);
     }
-    type_in(c, text);
-    for state in [&mut c.mods.shift, &mut c.mods.ctrl] {
+    if !form {
+        type_in(c, text);
+    } else if text == "\u{7f}" || !(c.mods.ctrl.is_active() || c.mods.alt.is_active()) {
+        // С Ctrl буква ничего не печатает.
+        c.form_type(text);
+    }
+    for state in [&mut c.mods.shift, &mut c.mods.ctrl, &mut c.mods.alt] {
         if *state == ModState::OneShot {
             *state = ModState::Off;
         }
@@ -752,6 +780,9 @@ fn type_in(c: &mut Core, text: &str) {
 }
 fn go(c: &mut Core, name: &str) {
     let extend = c.mods.shift.is_active();
+    if c.in_form() {
+        return c.form_walk(name, extend);
+    }
     if c.line().is_some() && c.edit(|line, sel, _| talk::walk(line, sel, name, extend)) {
         c.text_menu = false;
         return;

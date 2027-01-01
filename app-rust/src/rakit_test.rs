@@ -226,6 +226,30 @@ fn html_page_draws_and_takes_input() {
         assert!(lock(&core).hardware_key(&keys::Key { unicode: 'X' as i32, shift: true, ..Default::default() }));
         s.draw();
         assert_eq!(rakit_page::probe(|ui, _, _| ui.get("app", "command")).unwrap().to_string(), "datXe");
+        // То же поле со своей клавиатурой: она встаёт под страницей и прячется вместе с фокусом.
+        {
+            let root = s.w.root::<Root>().flatten().unwrap();
+            root.update(s.cx, |r, _| r.own_keyboard = true);
+        }
+        let tall = s.w.viewport_size().height.as_f32();
+        s.tap("#name");
+        s.draw();
+        assert!(softkeys::shown());
+        for key in ["End", "стереть", "пробел"] {
+            let position = softkeys::spot(key);
+            assert!(position.y.as_f32() > tall - softkeys::height(false));
+            for phase in [Started, Ended] {
+                assert!(softkeys::touch(&TouchEvent { id: TouchId(9), phase, position, ..Default::default() }));
+            }
+            s.draw();
+        }
+        assert_eq!(rakit_page::probe(|ui, _, _| ui.get("app", "command")).unwrap().to_string(), "datX ");
+        {
+            let root = s.w.root::<Root>().flatten().unwrap();
+            root.update(s.cx, |r, cx| { r.handle_page(pages::PageCmd::Blur, cx); r.own_keyboard = false });
+        }
+        s.draw();
+        assert!(!softkeys::shown());
 
         // Ползунок идёт за пальцем и не прокручивает страницу.
         let (x, y) = s.middle("#level");

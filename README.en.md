@@ -39,6 +39,7 @@ Linux programs run directly on the phone's kernel, windowed programs open in tab
 **Built-in keyboard** (off by default, Settings → Appearance)
 - It lies over the terminal, which does not shrink under it. The keys can be see-through.
 - It works in Linux program windows too, see-through over the window if you like, where arrows and Enter can be held down as on a real keyboard.
+- It also opens in the settings, the macro editor and when renaming a session.
 - A panel above the letters holds macros, extra keys, text input, a translator and a scientific calculator. The ▦ button hides it.
 - English and Russian layouts are built in, 16 more can be downloaded one by one.
 

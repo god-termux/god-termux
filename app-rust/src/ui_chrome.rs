@@ -89,7 +89,7 @@ pub enum ModalState {
     },
     RenameSession {
         session_id: u64,
-        buffer: String,
+        buffer: crate::form::Line,
     },
     NewSession,
     StyleDialog,
@@ -125,6 +125,8 @@ pub enum UiCommand {
     OpenSessionMenu(u64),
     StartRenameSession(u64),
     ConfirmRenameSession,
+    /// Касание имени сеанса или пункт его меню.
+    Rename(DraftCommand),
     CancelModal,
     OpenDrawer,
     CloseDrawer,
@@ -2204,20 +2206,20 @@ fn render_confirm_paste_modal(text: &str, theme: &ThemePalette, on_cmd: CommandS
 }
 
 fn render_rename_session_modal(
-    buffer: &str,
+    buffer: &crate::form::Line,
     theme: &ThemePalette,
     on_cmd: CommandSink,
 ) -> AnyElement {
-    let has_text = !buffer.is_empty();
-    let display = if has_text {
-        buffer.to_owned()
-    } else {
-        tr("Нажмите, чтобы ввести имя сеанса...", "Tap to enter a session name...").to_owned()
-    };
-
-    let cmd_kb = on_cmd.clone();
     let cmd_bs = on_cmd.clone();
     let cmd_clr = on_cmd.clone();
+    let send = on_cmd.clone();
+    let typed = move |command, window: &mut Window, cx: &mut App| send(UiCommand::Rename(command), window, cx);
+    let hint = tr("Имя сеанса", "Session name");
+    let look = draft_field::Look { id: "rename-line", ink: theme.text.into(), accent: theme.accent.into(), font: px(15.0), line: px(22.0), hint: Some((hint, theme.text2.into(), px(15.0))) };
+    let (text, sel) = (&buffer.text, buffer.sel);
+    let field = div().size_full().overflow_hidden().child(draft_field::line(text, sel, true, look, typed.clone()));
+    #[cfg(test)]
+    let field = field.relative().child(crate::macro_ui::spot("rename-field".into()));
 
     let body = div()
         .flex()
@@ -2225,35 +2227,16 @@ fn render_rename_session_modal(
         .gap(px(8.0))
         .child(
             div()
-                .id("rename-session-input")
                 .w_full()
-                .min_h(px(42.0))
-                .px(px(12.0))
-                .py(px(8.0))
+                .h(px(46.0))
+                .px(px(4.0))
                 .bg(theme.surface2)
                 .border_1()
                 .border_color(theme.accent.opacity(0.65))
                 .rounded(px(12.0))
-                .flex()
-                .items_center()
-                .active(|s| s.opacity(0.8))
-                .on_click(move |_, window, cx| {
-                    cx.stop_propagation();
-                    cmd_kb(UiCommand::ToggleKeyboard, window, cx);
-                })
-                .child(
-                    div()
-                        .w_full()
-                        .text_size(px(14.0))
-                        .text_color(if has_text {
-                            theme.text
-                        } else {
-                            theme.text2.opacity(0.75)
-                        })
-                        .truncate()
-                        .child(display),
-                ),
+                .child(field),
         )
+        .children(buffer.menu.then(|| draft_field::menu("rename", (sel.0 != sel.1, !text.is_empty()), theme.accent.into(), typed)))
         .child(
             div()
                 .flex()

@@ -441,10 +441,7 @@ pub fn render(look: Look, info: Info, top: Pixels, bottom: Pixels, on: PageSink)
         }));
     let sink = on.clone();
     let field = on.clone();
-    let typing = Rc::new(move |on: bool, window: &mut Window, cx: &mut App| match on {
-        true => field(PageCmd::FocusField, window, cx),
-        false => gpui_mobile::hide_keyboard(),
-    });
+    let typing = Rc::new(move |on: bool, window: &mut Window, cx: &mut App| field(if on { PageCmd::FocusField } else { PageCmd::Blur }, window, cx));
     let body = rakit_view::surface(Slot::Page, typing, move |size, k, window, cx| {
         let (orders, stale) = with(|s| {
             let orders = s.frame(size, k, info);
@@ -465,10 +462,7 @@ pub fn render(look: Look, info: Info, top: Pixels, bottom: Pixels, on: PageSink)
                         Order::Settings => PageCmd::OpenMod(crate::pages::PageKind::Settings),
                         Order::Close => PageCmd::Close,
                         Order::Keyboard(true) => PageCmd::FocusField,
-                        Order::Keyboard(false) => {
-                            gpui_mobile::hide_keyboard();
-                            continue;
-                        }
+                        Order::Keyboard(false) => PageCmd::Blur,
                     };
                     sink(cmd, window, cx);
                     if last {

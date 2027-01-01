@@ -2107,3 +2107,184 @@ fn settings_field_is_edited_by_touch_and_left_by_a_tap_outside() {
         assert_eq!(state().0, "123456");
     });
 }
+
+/// Своя клавиатура открывается у любого поля приложения, правит его и ничего не шлёт в терминал.
+#[test]
+fn own_keyboard_serves_every_field() {
+    use crate::{draft_field::{DraftCommand, PASTE}, form::Line, macro_editor::Action as A};
+    screen(|s| {
+        i18n::set(i18n::Lang::Ru);
+        let (tx, typed) = std::sync::mpsc::channel();
+        let id = {
+            let mut c = lock(&s.core);
+            c.config.macros = book().into();
+            let session = c.sessions.active_mut().unwrap();
+            (session.running, session.writer_tx) = (true, Some(tx));
+            session.id
+        };
+        let core = s.core.clone();
+        let tap = |s: &mut Screen, name: &str| {
+            let position = softkeys::spot(name);
+            for phase in [Started, Ended] {
+                assert!(softkeys::touch(&TouchEvent { id: TouchId(9), phase, position, ..Default::default() }), "{name}");
+            }
+            (0..2).for_each(|_| s.draw());
+        };
+        let open = |s: &mut Screen| {
+            s.root(|r, _| { (r.own_keyboard, r.toolbar_visible) = (true, false); r.set_keyboard(true) });
+            (0..2).for_each(|_| s.draw());
+            while softkeys::language() != "ru" {
+                let position = softkeys::spot("язык");
+                [Started, Ended].map(|phase| softkeys::touch(&TouchEvent { id: TouchId(9), phase, position, ..Default::default() }));
+                s.draw();
+            }
+        };
+        open(s);
+        // Панелька была открыта на тексте и такой останется.
+        s.root(|r, cx| r.handle(UiCommand::KeysPanel(Some(softkeys::Tab::Text)), cx));
+
+        // Страница: клавиатура уступает место и возвращается уже к полю.
+        s.root(|r, cx| r.handle_page(PageCmd::OpenMod(pages::PageKind::Settings), cx));
+        (0..2).for_each(|_| s.draw());
+        assert!(!softkeys::shown());
+        s.tap("page-field");
+        (0..2).for_each(|_| s.draw());
+        assert!(softkeys::shown());
+        let field = || { let c = lock(&core); (c.pages.field.clone(), c.pages.field_sel) };
+        for key in ["shift", "с", "н", "е", "г", "пробел", "стереть", "←", "о"] {
+            tap(s, key);
+        }
+        assert_eq!(field(), ("Снеог".into(), (8, 8)));
+        s.shot("f0-settings");
+        for key in ["Ctrl", "ф", "Ctrl", "ч"] {
+            tap(s, key);
+        }
+        assert_eq!((field().0.as_str(), android::get_clipboard().as_str()), ("", "Снеог"));
+        // Ctrl с другой буквой ничего не печатает.
+        ["Ctrl", "к", "Ctrl", "м"].map(|key| tap(s, key));
+        assert_eq!(field().0, "Снеог");
+        // «Назад» прячет клавиатуру, страница остаётся. Касание поля её возвращает, Enter снова прячет.
+        assert!(s.root(|r, cx| r.back(cx)));
+        s.draw();
+        assert!(!softkeys::shown() && lock(&core).pages.kind.is_some());
+        s.tap("page-field");
+        s.draw();
+        tap(s, "ввод");
+        assert!(!softkeys::shown() && field().0 == "Снеог");
+        s.tap("page-field");
+        s.draw();
+        assert!(softkeys::shown());
+        s.touch(Started, 200., 300.);
+        s.touch(Ended, 200., 300.);
+        assert!(!softkeys::shown() && !lock(&core).pages.field_focused);
+        s.root(|r, cx| r.handle_page(PageCmd::OpenMod(pages::PageKind::Adb), cx));
+        s.draw();
+        s.tap("page-field");
+        (0..2).for_each(|_| s.draw());
+        ["?123", "1", "-", "2", "спрятать"].map(|key| tap(s, key));
+        assert_eq!(field().0, "12");
+        assert!(!softkeys::shown());
+        while lock(&core).pages.kind.is_some() {
+            s.root(|r, cx| r.handle_page(PageCmd::Close, cx));
+        }
+        (0..2).for_each(|_| s.draw());
+        assert!(softkeys::shown() && lock(&core).dock() == Some(softkeys::Tab::Text), "в терминале всё как было");
+
+        // Имя сеанса. Сначала клавиатура в терминале спрятана, после окна она опять спрятана.
+        s.root(|r, _| r.set_keyboard(false));
+        s.root(|r, cx| r.handle(UiCommand::StartRenameSession(id), cx));
+        (0..2).for_each(|_| s.draw());
+        assert!(softkeys::shown());
+        let name = || lock(&core).rename.clone();
+        lock(&core).rename = Line::new("сервер".into());
+        ["Home", "м", "о", "й", "пробел"].map(|key| tap(s, key));
+        assert_eq!((name().text.as_str(), name().sel), ("мой сервер", (7, 7)));
+        let (x, y) = s.place("rename-field");
+        s.hold(Started, x - 100., x - 100., y);
+        s.hold(Ended, x - 100., x - 100., y);
+        (0..2).for_each(|_| s.draw());
+        assert!(name().menu && name().sel.0 != name().sel.1, "{:?}", name());
+        s.shot("f1-rename");
+        s.tap("rename-copy");
+        assert!(!name().menu && !android::get_clipboard().is_empty());
+        tap(s, "ввод");
+        assert!(s.root(|r, _| r.modal == ModalState::None));
+        assert_eq!(lock(&core).sessions.by_id(id).unwrap().custom_name.as_deref(), Some("мой сервер"));
+        (0..2).for_each(|_| s.draw());
+        assert!(!softkeys::shown());
+
+        // Макрос: имя и текст, Enter в тексте начинает строку.
+        open(s);
+        s.root(|r, cx| r.handle(UiCommand::EditMacros(A::New), cx));
+        (0..2).for_each(|_| s.draw());
+        assert!(!softkeys::shown());
+        s.tap("name");
+        (0..2).for_each(|_| s.draw());
+        ["д", "а", "←", "в"].map(|key| tap(s, key));
+        assert_eq!(s.editor(|e| e.button().name.clone()), "два");
+        s.shot("f2-macro-name");
+        tap(s, "ввод");
+        assert!(!softkeys::shown() && !s.editor(|e| e.typing()));
+        s.tap("add-Text");
+        (0..2).for_each(|_| s.draw());
+        assert!(softkeys::shown());
+        ["п", "ввод", "ы", "ь", "Home", "End", "←", "стереть"].map(|key| tap(s, key));
+        assert_eq!(s.editor(|e| e.text().0.to_owned()), "п\nь");
+        android::set_clipboard(&"длинная строка ".repeat(14));
+        s.root(|r, cx| r.handle(UiCommand::EditMacros(A::Edit(DraftCommand::Menu(PASTE))), cx));
+        (0..3).for_each(|_| s.draw());
+        let end = s.editor(|e| e.sel().1);
+        let (x, y) = s.place("field");
+        s.touch(Started, x, y);
+        s.touch(Ended, x, y);
+        let at = s.editor(|e| e.sel());
+        assert!(at.0 == at.1 && at.1 > 3 && at.1 < end, "{at:?} {end}");
+        s.hold(Started, x, x, y);
+        s.hold(Ended, x, x, y);
+        (0..2).for_each(|_| s.draw());
+        assert!(s.editor(|e| e.menu && e.marked().0));
+        s.shot("f3-macro-text");
+        let long = s.editor(|e| e.text().0.len());
+        s.tap("macro-cut");
+        assert!(s.editor(|e| !e.menu && e.text().0.len() < long));
+        // Клавиатура Android, включённая посреди набора, получает то же поле.
+        s.root(|r, cx| r.handle(UiCommand::ToggleOwnKeyboard, cx));
+        s.draw();
+        assert!(!softkeys::shown() && s.root(|r, _| r.keyboard_shown) && s.editor(|e| e.typing()));
+        s.root(|r, cx| { r.handle(UiCommand::ToggleOwnKeyboard, cx); r.handle(UiCommand::EditMacros(A::Discard), cx) });
+        (0..2).for_each(|_| s.draw());
+        assert!(lock(&core).editor.is_none() && softkeys::shown(), "в терминале она была открыта");
+        assert!(typed.try_recv().is_err(), "в терминал ничего не ушло");
+    });
+}
+
+/// Телефон боком: поле, в которое печатают, видно над клавиатурой.
+#[test]
+fn fields_stay_above_the_keyboard_sideways() {
+    use crate::macro_editor::Action as A;
+    screen_sized(800., 360., |s| {
+        i18n::set(i18n::Lang::Ru);
+        let id = lock(&s.core).sessions.active().unwrap().id;
+        let top = 360. - softkeys::height(true);
+        let seen = |s: &mut Screen, name: &str| {
+            (0..3).for_each(|_| s.draw());
+            s.shot(&format!("g-{name}"));
+            let y = s.place(name).1;
+            assert!(softkeys::shown() && (10. ..top - 10.).contains(&y), "{name}: {y}, клавиши с {top}");
+        };
+        s.root(|r, _| (r.own_keyboard, r.toolbar_visible) = (true, false));
+        s.root(|r, cx| r.handle_page(PageCmd::OpenMod(pages::PageKind::Settings), cx));
+        s.draw();
+        s.tap("page-field");
+        seen(s, "page-field");
+        s.root(|r, cx| r.handle_page(PageCmd::Close, cx));
+        s.root(|r, cx| r.handle(UiCommand::StartRenameSession(id), cx));
+        seen(s, "rename-field");
+        s.root(|r, cx| r.handle(UiCommand::CancelModal, cx));
+        s.root(|r, cx| r.handle(UiCommand::EditMacros(A::New), cx));
+        s.root(|r, cx| r.handle(UiCommand::EditMacros(A::Name), cx));
+        seen(s, "name");
+        s.root(|r, cx| r.handle(UiCommand::EditMacros(A::Add(macro_editor::Kind::Text)), cx));
+        seen(s, "field");
+    }, |_, _, _| {});
+}

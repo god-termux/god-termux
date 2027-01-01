@@ -37,8 +37,9 @@ static INSET_IME_BOTTOM_PX: AtomicI32 = AtomicI32::new(0);
 
 pub enum ImeEvent {
     Direct(String),
-    Macro(i32, String),
-    /// Текст и выделение в единицах UTF-16.
+    /// Поле редактора макросов, текст и выделение в единицах UTF-16.
+    Macro(i32, String, [usize; 2]),
+    /// Черновик и выделение в нём.
     Draft(String, [usize; 2]),
     SendDraft(String),
 }

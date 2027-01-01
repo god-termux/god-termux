@@ -339,8 +339,8 @@ pub fn event(env: &mut Env, act: Option<&Activity>, name: &str, this: &JObject, 
                 };
                 if token == DRAFT && (changed || moved) {
                     crate::commit(ImeEvent::Draft(text, place));
-                } else if changed {
-                    crate::commit(ImeEvent::Macro(token, text));
+                } else if changed || moved {
+                    crate::commit(ImeEvent::Macro(token, text, place));
                 }
                 Ok(false)
             }

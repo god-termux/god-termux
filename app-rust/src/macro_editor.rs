@@ -3,9 +3,12 @@
 //! сохранении. Рисует редактор `macro_ui`.
 use crate::i18n::tr;
 use crate::{
+    draft_field::{to_bytes, to_units, DraftCommand},
+    form::Line,
     jni_bridge, lock,
     macro_player::{self, Trigger},
     macros::{self, Book, Button, Mode, Snippet, MAX_DELAY, MAX_REPEAT},
+    talk::Sel,
     Root,
 };
 use serde_json::{json, Value};
@@ -87,7 +90,8 @@ pub enum Action {
     Star,
     /// Закрыть нижнюю панель.
     Done,
-    Focus,
+    /// Касание поля или пункт его меню.
+    Edit(DraftCommand),
     /// Перестановка в списке и растягивание повтора за нижний край.
     Grab(usize),
     Drag(usize),
@@ -128,6 +132,9 @@ pub struct Editor {
     pub cur: Option<usize>,
     pub sheet: Sheet,
     field: Option<(Field, i32)>,
+    /// Выделение в открытом поле и открыто ли его меню.
+    sel: Sel,
+    pub menu: bool,
     pub mods: Vec<&'static str>,
     pub drag: Option<usize>,
     pub carry: Option<Carry>,
@@ -237,6 +244,8 @@ impl Editor {
             cur: None,
             sheet: Sheet::None,
             field: None,
+            sel: (0, 0),
+            menu: false,
             mods: vec![],
             drag: None,
             carry: None,
@@ -252,6 +261,30 @@ impl Editor {
     fn focus(&mut self, field: Field) {
         static TOKEN: AtomicI32 = AtomicI32::new(3);
         self.field = Some((field, TOKEN.fetch_add(1, Ordering::Relaxed)));
+        let end = self.value().len();
+        (self.sel, self.menu) = ((end, end), false);
+    }
+    /// Открыто ли поле, в которое печатают.
+    pub fn typing(&self) -> bool {
+        self.field.is_some()
+    }
+    /// Выделение открытого поля. Оно могло остаться от прежнего текста, поэтому подгоняется.
+    pub fn sel(&self) -> Sel {
+        let text = self.value();
+        (text.floor_char_boundary(self.sel.0), text.floor_char_boundary(self.sel.1))
+    }
+    pub fn marked(&self) -> (bool, bool) {
+        let sel = self.sel();
+        (sel.0 != sel.1, !self.value().is_empty())
+    }
+    /// Правит открытое поле. Второе значение — можно ли в нём начинать новую строку.
+    pub fn line<T>(&mut self, f: impl FnOnce(&mut Line, bool) -> T) -> Option<T> {
+        let (field, token) = self.field?;
+        let mut line = Line { text: self.value(), sel: self.sel(), menu: self.menu };
+        let result = f(&mut line, field == Field::Text);
+        self.input(token, line.text, None);
+        (self.sel, self.menu) = (line.sel, line.menu);
+        Some(result)
     }
     /// Текст блока, который сейчас настраивают, и нажимается ли после него Enter.
     pub fn text(&self) -> (&str, bool) {
@@ -272,7 +305,14 @@ impl Editor {
             None => String::new(),
         }
     }
-    pub fn input(&mut self, token: i32, text: String) {
+    /// Новый текст поля. `place` — выделение в единицах Android, без него курсор встаёт в конец.
+    pub fn input(&mut self, token: i32, text: String, place: Option<[usize; 2]>) {
+        if self.field.is_none_or(|f| f.1 != token) {
+            return;
+        }
+        self.menu &= self.value() == text;
+        let [start, end] = place.map_or([text.len(); 2], |p| p.map(|at| to_bytes(&text, at)));
+        self.sel = (start, end);
         match self.field {
             Some((Field::Name, t)) if t == token => self.book.items[self.index].name = text,
             Some((Field::Text, t)) if t == token => self.set_text(&text, self.text().1),
@@ -281,7 +321,7 @@ impl Editor {
     }
     #[cfg(test)]
     pub fn type_text(&mut self, text: &str) {
-        self.input(self.field.unwrap().1, text.into());
+        self.input(self.field.unwrap().1, text.into(), None);
     }
     fn set_text(&mut self, text: &str, enter: bool) {
         if let Some(Row::Step(s)) = self.cur.and_then(|i| self.rows.get_mut(i)) {
@@ -326,7 +366,7 @@ impl Editor {
                 self.remove(i);
             }
         }
-        (self.sheet, self.cur, self.field) = (Sheet::None, None, None);
+        (self.sheet, self.cur, self.field, self.menu) = (Sheet::None, None, None, false);
         self.mods.clear();
     }
     /// Закрывает панель перед действием со строкой `i` и говорит, где она теперь.
@@ -587,10 +627,11 @@ impl Editor {
                 }
             }
             A::Done => self.close_sheet(),
-            A::Focus => {
+            A::Edit(command) => {
                 if self.field.is_none() && self.sheet == Sheet::Text {
                     self.focus(Field::Text);
                 }
+                self.line(|line, lines| line.edit(command, lines));
             }
             A::Grab(i) => {
                 self.drag = if self.page == Page::List { Some(i).filter(|&i| i < self.book.items.len()) } else { self.settle(i) };
@@ -648,6 +689,21 @@ impl Editor {
 }
 
 impl Root {
+    /// Клавиатура Android печатает в своё невидимое поле, ему нужен тот же текст и курсор. Своей клавиатуре
+    /// и настоящим клавишам оно только мешало бы. Без `text` сообщается один курсор.
+    pub(super) fn bind_editor(&mut self, text: bool) {
+        let c = lock(&self.core);
+        let Some((e, (field, token))) = c.editor.as_ref().and_then(|e| Some((e, e.field?))) else { return };
+        let (value, sel) = (e.value(), e.sel());
+        drop(c);
+        if self.own_keyboard {
+            return jni_bridge::set_draft(None);
+        }
+        if text {
+            jni_bridge::set_editor(Some(&value), token, field == Field::Text);
+        }
+        jni_bridge::select_draft(to_units(&value, sel.0.min(sel.1)), to_units(&value, sel.0.max(sel.1)));
+    }
     pub(super) fn edit_macros(&mut self, action: Action) {
         let (previous, windows) = {
             let mut c = lock(&self.core);
@@ -684,6 +740,7 @@ impl Root {
         }
         let old = editor.field;
         let (rows, page) = (editor.rows.len(), editor.page);
+        let before = editor.value();
         let mut run = None;
         let mut close = false;
         match editor.update(action) {
@@ -717,20 +774,24 @@ impl Root {
             self.macro_view.scroll.scroll_to_item(editor.at);
         }
         let field = editor.field.filter(|_| !close);
-        let value = editor.value();
+        let same = editor.value() == before;
         if !close {
             lock(&self.core).editor = Some(editor);
         }
-        if field.is_some() && matches!(action, A::Focus) {
-            self.set_keyboard(true);
-        }
+        // Какая клавиатура нужна, зависит от того, куда теперь печатают.
+        self.sync_route();
         if old != field {
-            if let Some((field, token)) = field {
-                jni_bridge::set_editor(Some(&value), token, field == Field::Text);
+            if field.is_some() {
+                self.bind_editor(true);
                 self.set_keyboard(true);
             } else {
                 self.set_keyboard(false);
                 jni_bridge::set_draft(None);
+            }
+        } else if let (Some(_), A::Edit(command)) = (field, action) {
+            self.bind_editor(!same);
+            if matches!(command, DraftCommand::Tap(_)) {
+                self.set_keyboard(true);
             }
         }
         if let Some(i) = run {
@@ -767,9 +828,9 @@ mod tests {
         assert!(!e.dirty());
         assert!(e.update(A::Save).is_err(), "пустой макрос не сохраняется");
         e.update(A::Add(Kind::Text)).unwrap();
-        e.input(token(&e) - 1, "не то поле".into());
+        e.input(token(&e) - 1, "не то поле".into(), None);
         assert_eq!(e.text(), ("", true));
-        e.input(token(&e), "git fetch".into());
+        e.input(token(&e), "git fetch".into(), None);
         e.update(A::Star).unwrap();
         assert_eq!((e.book.snippets[0].text.as_str(), e.starred()), ("git fetch", Some(0)));
         e.update(A::Enter(true)).unwrap();
