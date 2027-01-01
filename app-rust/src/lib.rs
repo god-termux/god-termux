@@ -2054,6 +2054,7 @@ impl Render for Root {
         {
             let c = lock(&self.core);
             if let Some(editor) = &c.editor {
+                softkeys::place(None, self.low());
                 let ins = clear_corners(window);
                 return macro_ui::render(editor, &self.macro_view, &ThemePalette::for_mode(self.dark), ins.safe_area.top,
                     ins.effective().bottom, on_cmd);

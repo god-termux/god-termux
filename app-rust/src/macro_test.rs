@@ -24,7 +24,10 @@ impl Screen<'_> {
     }
     fn touch(&mut self, phase: gpui::TouchPhase, x: f32, y: f32) {
         let e = TouchEvent { id: TouchId(1), phase, position: point(px(x), px(y)), ..Default::default() };
-        self.w.dispatch_event(PlatformInput::Touch(e), self.cx);
+        // Как в `platform_wrap`: первой касание видит своя клавиатура.
+        if !softkeys::touch(&e) {
+            self.w.dispatch_event(PlatformInput::Touch(e), self.cx);
+        }
         self.draw();
     }
     fn hold(&mut self, phase: gpui::TouchPhase, from: f32, to: f32, y: f32) {
@@ -1998,5 +2001,38 @@ fn snow_falls_over_the_settings_page() {
         s.draw();
         s.shot("w3-off");
         snow::HOLIDAY.set(false);
+    });
+}
+
+/// Редактор, открытый с панельки своей клавиатуры, закрывается кнопками внизу, где только что были буквы.
+#[test]
+fn editor_opened_from_the_keyboard_can_be_left() {
+    screen(|s| {
+        i18n::set(i18n::Lang::Ru);
+        lock(&s.core).config.macros = book().into();
+        for answer in ["Не сохранять", "из списка"] {
+            s.root(|r, cx| { r.own_keyboard = true; r.set_keyboard(true); r.handle(UiCommand::KeysPanel(Some(softkeys::Tab::Macros)), cx) });
+            (0..2).for_each(|_| s.draw());
+            s.tap(if answer == "из списка" { "softdock-edit" } else { "softdock-add" });
+            (0..2).for_each(|_| s.draw());
+            assert!(!softkeys::shown());
+            if answer == "из списка" {
+                s.root(|r, cx| r.handle(UiCommand::EditMacros(macro_editor::Action::Open(0)), cx));
+                s.draw();
+            }
+            s.root(|r, cx| r.handle(UiCommand::EditMacros(macro_editor::Action::Mode(Mode::Loop)), cx));
+            s.draw();
+            assert!(s.root(|r, cx| r.back(cx)));
+            s.draw();
+            s.shot(&format!("x-leave-{}", answer.len()));
+            s.tap("no");
+            if answer == "из списка" {
+                assert!(s.root(|r, cx| r.back(cx)), "из списка выходит «Назад»");
+                s.draw();
+            }
+            assert!(lock(&s.core).editor.is_none(), "{answer}");
+            (0..2).for_each(|_| s.draw());
+            assert!(softkeys::shown(), "клавиатура вернулась");
+        }
     });
 }
