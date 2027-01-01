@@ -584,7 +584,7 @@ mod tests {
     /// Файл в самой ветке: приложение не примет его, если `release.sh` напишет что-то не то.
     #[test]
     fn our_own_list_is_valid() {
-        let raw = fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/update.json")).unwrap();
+        let raw = fs::read(Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("update.json")).unwrap();
         let news = parse(&raw).unwrap();
         assert!(LIST.contains(BRANCH) && !news.ru.is_empty() && !news.en.is_empty());
     }

@@ -77,3 +77,39 @@ jobs:
             target/${{ matrix.target }}/release/libterminal_demo.so
             target/${{ matrix.target }}/release/app-tests
           if-no-files-found: error
+
+  emulator:
+    needs: library
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, abi: x86_64, api: 34 }
+          - { arch: i686, abi: x86, api: 30 }
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v4
+        with: { name: "apk-${{ matrix.arch }}", path: in }
+      - name: Подпись на один раз
+        run: |
+          tools=$(ls -d /usr/local/lib/android/sdk/build-tools/* | sort -V | tail -1)
+          keytool -genkeypair -alias t -keystore t.p12 -storetype PKCS12 -storepass 123456 -keyalg RSA -validity 9 -dname CN=test
+          "$tools/apksigner" sign --ks t.p12 --ks-pass pass:123456 --out t.apk "$(find in -name '*.apk')"
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          arch: ${{ matrix.abi }}
+          cores: 4
+          ram-size: 4096M
+          disk-size: 6G
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: bash app-rust/tests/emulator.sh t.apk shots
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with: { name: "emulator-${{ matrix.arch }}", path: shots }

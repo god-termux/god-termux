@@ -23,7 +23,7 @@ impl Place {
         Worker::new(self.0.join("usr/var/run/god-widgets"), self.0.join("home/.config/god-termux/widgets")).unwrap()
     }
     fn widget(&self, args: &[&str]) -> (bool, String) {
-        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../god/runtime/widget");
+        let script = Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("../god/runtime/widget");
         let out = Command::new("bash").arg(script).args(args).env("HOME", self.0.join("home")).env("PREFIX", self.0.join("usr")).output().unwrap();
         (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr))
     }
@@ -104,7 +104,7 @@ fn command_drives_the_strip() {
     // Описание для агентов: чужие записи в AGENTS.md остаются на месте, повтор ничего не копит.
     let share = place.0.join("usr/share/god-terminal");
     fs::create_dir_all(&share).unwrap();
-    let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../god/docs");
+    let docs = Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("../god/docs");
     assert!(Command::new("cp").arg("-r").arg(docs.join("ru")).arg(docs.join("en")).arg(&share).status().unwrap().success());
     let project = place.0.join("my project");
     fs::create_dir(&project).unwrap();
@@ -272,7 +272,7 @@ impl Drop for Filled {
 /// Примеры из описания для агентов работают, а названные там ключи и команды существуют.
 #[test]
 fn documents_match_the_app() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../god");
+    let root = Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("../god");
     let script = fs::read_to_string(root.join("runtime/widget")).unwrap();
     for lang in ["ru", "en"] {
         let read = |name: &str| fs::read_to_string(root.join("docs").join(lang).join(name)).unwrap();

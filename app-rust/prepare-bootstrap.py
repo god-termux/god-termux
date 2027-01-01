@@ -246,6 +246,7 @@ def reuse_assets(out, app_id, arch):
 
 
 def main():
+    global PACKAGE, PRIVATE
     parser = argparse.ArgumentParser()
     parser.add_argument("--offline", action="store_true", help="Never download a missing bootstrap")
     archives = parser.add_mutually_exclusive_group()
@@ -257,6 +258,9 @@ def main():
     parser.add_argument("--out", type=Path, default=Path(__file__).parent / "target/standalone/assets/termux")
     args = parser.parse_args()
     arch = ARCHES[args.arch]
+    if arch.name != native.ARCH.name and len(args.app_id) == len(ORIGINAL):
+        # Ready packages have room for exactly this many bytes, so any such ID fits, not only ours.
+        PACKAGE, PRIVATE = args.app_id, f"/data/data/{args.app_id}/files/usr"
     if args.reuse_assets:
         return reuse_assets(args.out, args.app_id, arch)
     upstream = args.archive or os.environ.get("TERMUX_BOOTSTRAP")
