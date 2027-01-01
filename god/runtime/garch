@@ -336,21 +336,7 @@ if [[ ${1:-} == --yes ]]; then opts+=(--noconfirm); shift; fi
 pc() {
     # Chromium of Arch Linux ARM needs libatomic, but its package does not say so.
     if [[ ${1:-} == -Syu && " $* " == *" chromium "* ]]; then set -- "$@" libatomic; fi
-    # The stable usr path may be a symlink after moving the app prefix.
-    local root
-    root=$(cd "$R" && pwd -P)
-    # Android creates folders closed to others, and pacman warns that the package wants 755.
-    chmod 755 "$root/var" "$root/var/lib" "$root/var/lib/pacman" 2>/dev/null || :
-    # There is no running systemd or udev to talk to: a link to /dev/null switches a hook off.
-    local hook
-    for hook in 25-systemd-{binfmt,sysctl} 30-systemd-daemon-reload-{system,user} 35-systemd-{enqueue-marked,udev-reload} 36-systemd-modules-load dbus-reload; do
-        [[ -e $state/hooks/$hook.hook ]] || ln -s /dev/null "$state/hooks/$hook.hook" 2>/dev/null || :
-    done
-    /system/bin/env -i HOME="$HOME" PREFIX="$P" PATH="$P/libexec/god-hook-bin:$PATH" TMPDIR="$P/tmp" LANG=C.UTF-8 \
-        GARCH_ROOT="$root" LD_PRELOAD="$S/libfhs-nolink.so:$S/libfhs-bionic.so" \
-        "$client" --root "$root" --config "$state/pacman.conf" --dbpath "$root/var/lib/pacman" \
-        --gpgdir "$state/gnupg" --cachedir "$state/pkg" --hookdir "$state/hooks" \
-        --logfile "$state/pacman.log" "${opts[@]}" "$@"
+    PREFIX="$P" "$BASH" "$P/libexec/garch-client" "${opts[@]}" "$@"
 }
 # Unpack the pinned completion and line editor from the APK. Safe to race.
 shell_assets() {

@@ -75,6 +75,7 @@ for name in makepkg git; do cp god/arch/yay-guest "$A/libexec/god-yay/$name"; do
 cp god/arch/{fakeroot,pacman} "$A/libexec/god-arch-bin/"
 for name in bash sh git; do cp "$A/libexec/god-fhs/arch-launch" "$A/libexec/god-arch-bin/$name"; done
 cp app-rust/target/arch/garch-pacman "$A/libexec/"
+cp god/arch/client "$A/libexec/garch-client"
 cp app-rust/target/arch/archlinuxarm.gpg god/arch/bashrc "$A/share/garch/"
 cp god/runtime/gpubench "$A/libexec/god-arch-bin/"
 cp god/runtime/{garch,gpubench,gsh,dsu,dsu-tx-server.py,wlrun,wlbench,xfce-wl} "$A/bin/"

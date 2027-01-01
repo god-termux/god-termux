@@ -1,0 +1,23 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# The only way to start the package client: garch, yay and `pacman` inside Arch all come here.
+set -eu
+P=${PREFIX:?}
+state=$P/var/lib/garch
+S=$P/libexec/god-fhs
+# The stable usr path may be a symlink after moving the app prefix.
+root=$(cd "$P/arch" && pwd -P)
+# Android creates folders closed to others, and pacman warns that the package wants 755.
+chmod 755 "$root" "$root/var" "$root/var/lib" "$root/var/lib/pacman" 2>/dev/null || :
+# There is no running systemd, udev or dbus to talk to: a link to /dev/null switches a hook off.
+for hook in 25-systemd-{binfmt,sysctl} 30-systemd-daemon-reload-{system,user} 35-systemd-{enqueue-marked,udev-reload} 36-systemd-modules-load dbus-reload; do
+    [[ -e $state/hooks/$hook.hook ]] || ln -s /dev/null "$state/hooks/$hook.hook" 2>/dev/null || :
+done
+code=0
+/system/bin/env -i HOME="$HOME" PREFIX="$P" PATH="$P/libexec/god-hook-bin:$PATH" TMPDIR="$P/tmp" LANG=C.UTF-8 \
+    GARCH_ROOT="$root" LD_PRELOAD="$S/libfhs-nolink.so:$S/libfhs-bionic.so" \
+    "$P/libexec/garch-pacman" --root "$root" --config "$state/pacman.conf" --dbpath "$root/var/lib/pacman" \
+    --gpgdir "$state/gnupg" --cachedir "$state/pkg" --hookdir "$state/hooks" \
+    --logfile "$state/pacman.log" "$@" || code=$?
+# systemd-tmpfiles makes the root read-only. That suits real root, here the app could not add a folder.
+chmod 755 "$root" 2>/dev/null || :
+exit "$code"

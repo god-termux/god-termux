@@ -43,6 +43,9 @@ with tempfile.TemporaryDirectory(prefix="fhs-arch-", dir=host.parents[1] / "cach
     for lib in ["libarchive.so", "libgpgme.so", "libandroid-glob.so", "libnettle.so.8"]:
         (prefix / "lib" / lib).touch()
     (prefix / "libexec/garch-pacman").symlink_to(host / "bin/true")
+    client = prefix / "libexec/garch-client"
+    client.write_bytes((repo / "god/arch/client").read_bytes())
+    client.chmod(0o700)
     root = prefix / "arch"
     root.mkdir()
     (root / "keep").write_text("original")
@@ -143,6 +146,7 @@ mkdir -p "$PREFIX/arch/usr/"{bin,lib}
 ln -sf "$PREFIX/bin/bash" "$PREFIX/arch/usr/bin/bash"
 ln -sf "$PREFIX/bin/bash" "$PREFIX/arch/usr/lib/ld-linux-aarch64.so.1"
 touch "$PREFIX/arch/usr/lib/libc.so.6"
+chmod 555 "$PREFIX/arch"  # as systemd-tmpfiles does
 ''')
     stub(shim / "fhs-run", '[[ $1 == --prepare-arch-loader ]]; mkdir -p "$PREFIX/var/lib/garch/runtime"')
     stub(bindir / "sh", 'exit 159')
@@ -154,6 +158,7 @@ touch "$PREFIX/arch/usr/lib/libc.so.6"
     stub(bindir / "sh", 'echo "GUEST $FHS_ARCH $*"')
     first = start()
     assert "GUEST 1" in first.stdout and (root / ".garch-ready").is_file(), first
+    assert root.stat().st_mode & 0o777 == 0o755
     assert "/usr/bin/true" in first.stdout and "Arch Linux ARM готов" in first.stdout
     history = events.read_text()
     assert history.count("dpkg --force-confold --configure -a\ninstall -y") == 1
@@ -270,6 +275,15 @@ printf "%s\\n" "$@"
                            env={"PREFIX": tmp, "HOME": tmp, "FHS_ARCH": "1"}, text=True, capture_output=True, timeout=10)
     assert inner.returncode == 0 and inner.stdout.splitlines()[-3:] == ["-T", "glibc>=2", "a b"], inner
     assert inner.stdout.splitlines()[:-3] == flags[:-5], inner
+    # This way has the same preparation as garch: no hooks for a running system, a root that can be written to.
+    hooks = prefix / "var/lib/garch/hooks"
+    for hook in hooks.iterdir():
+        hook.unlink()
+    (root / "var").chmod(0o700)
+    root.chmod(0o555)
+    assert yay("-Q").returncode == 0 and len(list(hooks.iterdir())) == 8
+    assert os.readlink(hooks / "dbus-reload.hook") == "/dev/null"
+    assert [(d.stat().st_mode & 0o777) for d in (root, root / "var")] == [0o755, 0o755]
     assert yay().stdout.splitlines()[-1] == "-Syu"
     # Chromium of Arch Linux ARM does not name libatomic among its packages.
     assert yay("-S", "extra/chromium").stdout.splitlines()[-1] == "libatomic"

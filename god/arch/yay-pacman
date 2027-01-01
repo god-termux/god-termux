@@ -3,7 +3,6 @@
 set -eu
 P=${PREFIX:?}
 state=$P/var/lib/garch
-S=$P/libexec/god-fhs
 root=$(cd "$P/arch" && pwd -P)
 [[ $root == "${GARCH_ROOT:?}" && ! -L $P/arch && ! -L $state && -f $state/owner ]] || exit 1
 args=()
@@ -28,8 +27,4 @@ done
 # Chromium of Arch Linux ARM needs libatomic, but its package does not say so.
 line=" ${args[*]} "
 if [[ $line =~ \ -S[yu]*\  && $line =~ [\ /]chromium\  ]]; then args+=(libatomic); fi
-exec /system/bin/env -i HOME="$HOME" PREFIX="$P" PATH="$P/libexec/god-hook-bin:$P/bin:/system/bin" TMPDIR="$P/tmp" LANG=C.UTF-8 \
-    GARCH_ROOT="$root" LD_PRELOAD="$S/libfhs-nolink.so:$S/libfhs-bionic.so" \
-    "$P/libexec/garch-pacman" --root "$root" --config "$state/pacman.conf" --dbpath "$root/var/lib/pacman" \
-    --gpgdir "$state/gnupg" --cachedir "$state/pkg" --hookdir "$state/hooks" \
-    --logfile "$state/pacman.log" "${args[@]}"
+PREFIX="$P" PATH="$P/bin:/system/bin" exec "$P/libexec/garch-client" "${args[@]}"
