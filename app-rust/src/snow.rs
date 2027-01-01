@@ -1,13 +1,15 @@
 //! Праздничный вход: с 20 декабря по 14 января первые строки терминала складываются из снежинок.
 //! Один раз за запуск приложения. Буквы рисует терминал, здесь только прикрытые места и снег поверх,
 //! поэтому после последней снежинки ничего не остаётся: ни кадров, ни памяти.
+//! В те же дни снег несколько секунд падает на открытой странице настроек, там же его выключают.
 use crate::{
     config::ColorPalette,
     renderer::{resolve_cell_colors, rgb_u32},
     session::Session,
 };
-use gpui::{fill, point, px, size, App, Bounds, Hsla, Pixels, ShapedLine, SharedString, TextAlign, TextRun, Window};
+use gpui::{canvas, fill, point, prelude::*, px, size, AnyElement, App, Bounds, Hsla, Pixels, ShapedLine, SharedString, TextAlign, TextRun, Window};
 use std::{
+    cell::Cell,
     sync::atomic::{AtomicBool, Ordering::Relaxed},
     time::{Duration, Instant},
 };
@@ -45,21 +47,81 @@ fn noise(row: usize, col: usize, salt: u32) -> f32 {
     ((n ^ (n >> 15)) & 0xffff) as f32 / 65535.0
 }
 
-/// Снег для первого сеанса, если сейчас праздники.
-pub fn first() -> Option<Snow> {
-    static SEEN: AtomicBool = AtomicBool::new(false);
-    if SEEN.swap(true, Relaxed) || cfg!(test) {
-        return None;
-    }
+// В тестах дату не спрашиваем, иначе кадры зависели бы от дня запуска.
+#[cfg(test)]
+thread_local!(pub static HOLIDAY: Cell<bool> = const { Cell::new(false) });
+
+/// Сейчас праздники?
+pub fn holiday() -> bool {
+    #[cfg(test)]
+    return HOLIDAY.get();
+    #[cfg(not(test))]
     // SAFETY: структура заполняется целиком, если ответ не пустой.
-    let (month, day) = unsafe {
+    unsafe {
         let (now, mut t) = (libc::time(std::ptr::null_mut()), std::mem::zeroed::<libc::tm>());
-        if libc::localtime_r(&now, &mut t).is_null() {
-            return None;
+        !libc::localtime_r(&now, &mut t).is_null() && season(t.tm_mon + 1, t.tm_mday)
+    }
+}
+
+/// Снег для первого сеанса, если сейчас праздники.
+pub fn first(on: bool) -> Option<Snow> {
+    static SEEN: AtomicBool = AtomicBool::new(false);
+    (!SEEN.swap(true, Relaxed) && on && !cfg!(test) && holiday()).then(Snow::default)
+}
+
+/// Снежинок на странице, и за сколько секунд они все начинают падать.
+const FLAKES: usize = 54;
+const FALL: f32 = 7.0;
+thread_local!(static PAGE: Cell<Option<Instant>> = const { Cell::new(None) });
+
+/// Страницу закрыли или снег выключили: в следующий раз он пойдёт сначала.
+pub fn stop() {
+    PAGE.set(None);
+}
+
+/// Снег поверх страницы. Касаний не берёт, а после последней снежинки не просит кадров.
+pub fn over_page(dark: bool) -> AnyElement {
+    let since = PAGE.get().unwrap_or_else(Instant::now);
+    PAGE.set(Some(since));
+    let ink = rgb_u32(if dark { 0xdcecff } else { 0x4a86e8 });
+    canvas(|_, _, _| (), move |area, (), window, cx| {
+        let t = since.elapsed().as_secs_f32();
+        let (w, h) = (area.size.width.as_f32(), area.size.height.as_f32());
+        let font = window.text_style().font();
+        let mut flying = false;
+        for i in 0..FLAKES {
+            let n = |salt| noise(i, 0, salt);
+            // Ближние снежинки крупнее, ярче и падают быстрее.
+            let near = n(1);
+            let age = t - i as f32 / FLAKES as f32 * FALL;
+            let y = age * (90.0 + near * 110.0) - 24.0;
+            flying |= y < h;
+            if age < 0.0 || y >= h {
+                continue;
+            }
+            let x = n(2) * w + (age * (0.8 + n(3)) + n(4) * 6.3).sin() * (6.0 + near * 12.0);
+            // У нижнего края снежинка тает.
+            let ink = ink.opacity((0.3 + near * 0.45) * ((h - y) / 90.0).min(1.0));
+            let at = area.origin + point(px(x), px(y));
+            if near > 0.45 {
+                // «❄» берётся из цветных смайлов и закрывает буквы.
+                let text = ["❅", "❆"][i % 2];
+                let run = TextRun { len: text.len(), font: font.clone(), color: ink, background_color: None, underline: None, strikethrough: None };
+                let high = px(10.0 + near * 12.0);
+                let flake = window.text_system().shape_line(text.into(), high, &[run], None);
+                let _ = flake.paint(at, high * 1.2, TextAlign::Left, None, window, cx);
+            } else {
+                let d = px(2.0 + near * 5.0);
+                window.paint_quad(fill(Bounds::new(at, size(d, d)), ink).corner_radii(d / 2.0));
+            }
         }
-        (t.tm_mon + 1, t.tm_mday)
-    };
-    season(month, day).then(Snow::default)
+        if flying {
+            window.request_animation_frame();
+        }
+    })
+    .absolute()
+    .inset_0()
+    .into_any_element()
 }
 
 /// Кадр поверх нарисованного терминала. `false` — снег кончился, больше он не нужен.

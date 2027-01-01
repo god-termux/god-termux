@@ -95,6 +95,7 @@ pub struct SettingsInfo {
     pub background: bool,
     pub language: Lang,
     pub updates: bool,
+    pub snow: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -143,6 +144,7 @@ pub enum PageCmd {
     UpdateDsu,
     /// Проверять обновления при запуске.
     UpdateAuto(bool),
+    Snow(bool),
     OpenMod(PageKind),
     CopyModsPath,
     RequestStorage,
@@ -775,6 +777,7 @@ pub fn handle(core: &Shared, cmd: PageCmd) -> PageEffect {
         PageCmd::UpdateInstall => crate::update::install(),
         PageCmd::UpdateDsu => crate::update::download(core, true),
         PageCmd::UpdateAuto(on) => lock(core).ui.updates = on,
+        PageCmd::Snow(on) => lock(core).ui.snow = on,
         PageCmd::OpenMod(kind) => open(core, kind),
         PageCmd::SavePrefix | PageCmd::ResetPrefix => {
             let files = lock(core).home.clone();
@@ -1237,6 +1240,8 @@ const ENTRIES: &[Entry] = &[
         ("Названия сеансов в мини-шапке панелей", "Session names in the small pane headers"), "разделение экрана окна window"),
     entry("st-font", LOOK, ("Размер шрифта", "Font size"), ("", ""), "текст буквы крупнее мельче text zoom"),
     entry("st-style", LOOK, ("Шрифт и тема (Style)", "Font and theme (Style)"), ("Размер шрифта и цветовая схема", "Font size and colour scheme"), "цвета оформление color"),
+    entry("st-snow", LOOK, ("Снежинки на праздники", "Holiday snowflakes"),
+        ("С 20 декабря по 14 января: при запуске терминала и на этой странице", "From 20 December to 14 January: when the terminal starts and on this page"), "снег новый год рождество анимация snow new year christmas animation"),
     entry("st-prefix", TOOLS, ("Путь окружения", "Environment path"), ("", ""), "prefix папка usr folder"),
     entry("st-rakit", TOOLS, ("Своя страница", "Custom page"),
         ("Экран на HTML и CSS из ~/.config/god-termux/rakit", "An HTML and CSS screen from ~/.config/god-termux/rakit"), "свой экран виджет widget"),
@@ -1330,6 +1335,7 @@ fn settings(p: &Pal, d: &PageData, mut col: gpui::Div, on: PageSink) -> gpui::Di
         let shown = match e.id {
             "st-storage" | "st-background" | "st-prefix" | "st-arch" => paths().standalone(),
             "st-gpu" => st.gpu_driver.is_some(),
+            "st-snow" => crate::snow::holiday(),
             "st-update" | "st-update-auto" => crate::update::available(),
             _ => true,
         };
@@ -1366,6 +1372,7 @@ fn settings(p: &Pal, d: &PageData, mut col: gpui::Div, on: PageSink) -> gpui::Di
             "st-langs" => page(PageKind::Keyboard),
             "st-nav" => toggle(st.toolbar_nav, UiCommand::ToggleToolbarNav),
             "st-pane-titles" => toggle(st.show_pane_titles, UiCommand::TogglePaneTitles),
+            "st-snow" => toggle_row(p, e.id, title, sub, st.snow, PageCmd::Snow(!st.snow), on.clone()).into_any_element(),
             "st-font" => {
                 let step = |id: &'static str, text: &str, by: f32| {
                     div().w(px(56.0)).child(button(id, text, false, p, PageCmd::Ui(UiCommand::ChangeFontSize(by)), on.clone()))
@@ -1423,10 +1430,15 @@ fn close_group(p: &Pal, col: gpui::Div, group: Option<(Both, gpui::Div)>) -> gpu
 }
 
 pub fn render_page(d: &PageData, dark: bool, scroll: &ScrollHandle, edges: gpui::Edges<Pixels>, on: PageSink) -> Option<AnyElement> {
+    // С вложенной страницы возвращаются в те же настройки, снег там не начинается заново.
+    if d.kind.is_none() || (d.kind == Some(PageKind::Settings) && !d.settings.snow) {
+        crate::snow::stop();
+    }
+    let snow = (d.kind == Some(PageKind::Settings) && d.settings.snow && crate::snow::holiday()).then(|| crate::snow::over_page(dark));
     let page = page(d, dark, scroll, edges.top, edges.bottom, on)?;
     // Телефон боком: по краям камера и кнопки Android.
     let inside = div().absolute().inset_0().left(edges.left).right(edges.right).child(page);
-    Some(div().absolute().inset_0().bg(pal(dark).bg).occlude().child(inside).into_any_element())
+    Some(div().absolute().inset_0().bg(pal(dark).bg).occlude().child(inside).children(snow).into_any_element())
 }
 
 fn page(d: &PageData, dark: bool, scroll: &ScrollHandle, safe_top: Pixels, safe_bottom: Pixels, on: PageSink) -> Option<AnyElement> {

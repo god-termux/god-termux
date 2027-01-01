@@ -578,8 +578,9 @@ fn spawn_session_inner(
                 c.panes = Some(PaneManager::new(id));
             }
         }
+        let snowing = c.ui.snow;
         if let Some(s) = c.sessions.by_id_mut(id) {
-            s.snow = snow::first();
+            s.snow = snow::first(snowing);
         }
         (id, c.home.clone())
     };
@@ -2081,6 +2082,7 @@ impl Render for Root {
                 profiler: self.hud,
                 language: c.ui.language,
                 updates: c.ui.updates,
+                snow: c.ui.snow,
                 gpu_driver: gpu_driver::status().map(|status| (c.ui.gpu_driver == Some(true), status)),
                 ..page_data.settings
             };

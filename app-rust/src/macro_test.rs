@@ -1963,3 +1963,40 @@ fn keyboard_types_into_program_windows() {
         assert_eq!(lock(&s.core).active_window(), Some(70));
     });
 }
+
+/// Праздничный снег на странице настроек: падает, не мешает нажимать, кончается и выключается.
+#[test]
+fn snow_falls_over_the_settings_page() {
+    screen(|s| {
+        i18n::set(i18n::Lang::Ru);
+        pages::open(&s.core, pages::PageKind::Settings);
+        s.draw();
+        snow::HOLIDAY.set(true);
+        snow::stop();
+        let start = Instant::now();
+        let mut longest = Duration::ZERO;
+        for (i, at) in [1500, 3500].into_iter().enumerate() {
+            while start.elapsed() < Duration::from_millis(at) {
+                let t = Instant::now();
+                s.draw();
+                longest = longest.max(t.elapsed());
+                std::thread::sleep(Duration::from_millis(40));
+            }
+            s.root(|r, _| r.dark = i == 1);
+            s.draw();
+            s.shot(&format!("w{i}-snow"));
+        }
+        eprintln!("снег в настройках: самый долгий кадр {longest:?}");
+        // Снег лежит поверх, но выключатель под ним нажимается.
+        lock(&s.core).pages.field = "снежинки".into();
+        s.draw();
+        s.shot("w2-switch");
+        // В найденном одна строка, ползунок справа.
+        s.touch(Started, 305., 286.);
+        s.touch(Ended, 305., 286.);
+        assert!(!lock(&s.core).ui.snow);
+        s.draw();
+        s.shot("w3-off");
+        snow::HOLIDAY.set(false);
+    });
+}

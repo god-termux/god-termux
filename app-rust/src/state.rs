@@ -25,6 +25,8 @@ pub(crate) struct Ui {
     /// На какой язык переводит клавиатура.
     pub translate_to: String,
     pub windows: crate::wayland::Settings,
+    /// Снежинки на праздники, см. `snow`.
+    pub snow: bool,
     /// Драйвер PanVK вместо системного, см. `gpu_driver`. Пусто, пока не решено, подходит ли он.
     pub gpu_driver: Option<bool>,
     pub language: crate::i18n::Lang,
@@ -52,6 +54,7 @@ impl Default for Ui {
             keys_dock: true,
             translate_to: "en".into(),
             windows: Default::default(),
+            snow: true,
             gpu_driver: None,
             language: Default::default(),
             asked_background: false,
