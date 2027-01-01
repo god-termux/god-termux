@@ -1,13 +1,13 @@
 {
-  "build": 71,
+  "build": 73,
   "date": "2027-01-01",
-  "ru": "• Панель над буквами своей клавиатуры: макросы, поле для текста, переводчик и инженерный калькулятор. Её можно спрятать\n• Своя клавиатура работает и в окнах программ, в том числе прозрачная. Она ещё новая и по умолчанию выключена: «Настройки → Внешний вид»\n• В полях ввода панели курсор и выделение двигаются, как в Android\n• Интерфейс учитывает вырезы и закруглённые углы экрана\n• Праздничный снег при входе и в настройках. Выключается там же\n• pacman на узком экране больше не повторяет строки и показывает проценты\n• Кеш шрифтов Arch записывается. Если раньше была ошибка, выполните в Arch fc-cache -rs\n• Обновление systemd и других пакетов Arch проходит без десятков ложных ошибок и не закрывает корень Arch для записи\n• Из редактора макросов, открытого с клавиатуры, можно выйти\n• Крестик в поиске настроек стоит вровень с текстом",
-  "en": "• A panel over the letters of the own keyboard: macros, a text field, a translator and a scientific calculator. It can be hidden\n• The own keyboard also works in program windows, see-through as well. It is still new and off by default: Settings → Appearance\n• In the panel's text fields the cursor and the selection move as in Android\n• The interface respects screen cutouts and rounded corners\n• Holiday snow at login and in Settings, where it can be turned off\n• pacman no longer repeats its lines on a narrow screen and shows the percentage\n• The font cache of Arch is written. If it failed before, run fc-cache -rs in Arch\n• Upgrading systemd and other Arch packages no longer prints dozens of false errors or makes the Arch root read-only\n• The macro editor opened from the keyboard can be left again\n• The clear button in the settings search is level with the text",
+  "ru": "• Своя клавиатура открывается во всех полях приложения: в настройках, имени сеанса, редакторе макросов и на своей HTML-странице. По умолчанию она выключена: «Настройки → Внешний вид»\n• В этих полях курсор ставится пальцем, долгое нажатие выделяет слово и открывает меню правки\n• Длинный текст макроса переносится по строкам\n• Касание мимо поля в настройках убирает клавиатуру\n• Курсор в поле поиска стоит вплотную к тексту\n• Стрелки и Ctrl+C с физической клавиатуры больше не уходят из настроек в терминал\n• Enter в окне «Переименовать сеанс» сохраняет имя и закрывает окно",
+  "en": "• The own keyboard opens in every field of the app: settings, session name, macro editor and your own HTML page. It is off by default: Settings → Appearance\n• In these fields a tap places the cursor, and a long press selects a word and opens the edit menu\n• Long macro text wraps onto several lines\n• Tapping outside a settings field hides the keyboard\n• The cursor in the search field is right next to the text\n• Arrows and Ctrl+C from a hardware keyboard no longer go from the settings to the terminal\n• Enter in the Rename session window saves the name and closes the window",
   "apk": {
     "aarch64": {
-      "url": "https://github.com/god-termux/god-termux/releases/download/arch-linux-arm-71/God-Termux-71-aarch64.apk",
-      "size": 61068517,
-      "sha256": "c020cea4744fbbbf25e2caab6e91c92fdbcb6533ef6214386f0a2a8cf1ef4c3c"
+      "url": "https://github.com/god-termux/god-termux/releases/download/arch-linux-arm-73/God-Termux-73-aarch64.apk",
+      "size": 61109477,
+      "sha256": "662c5352075bb7fcc9a284b4a01bf5befd350931610e78fde36892d3839720d5"
     }
   }
 }
