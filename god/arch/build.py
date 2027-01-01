@@ -30,6 +30,10 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+# Only the clang of Termux adds its own library path and knows the option against it.
+RPATH = " -fno-termux-rpath" if os.environ.get("PREFIX", "").startswith("/data/data/") else ""
+
+
 def cross(arch, work):
     """Meson settings for another CPU, with the libraries of Termux for it."""
     root = work / "dev"
@@ -56,7 +60,7 @@ cpu_family = '{family}'
 cpu = '{cpu}'
 endian = 'little'
 """)
-    return ["--cross-file", config], f" -I{root}{usr}/include", f" -L{root}{usr}/lib"
+    return ["--cross-file", config], f" -I{root}{usr}/include", f" -L{root}{usr}/lib -landroid-glob"
 
 
 def build(offline, arch="aarch64"):
@@ -101,7 +105,7 @@ def build(offline, arch="aarch64"):
 #undef getpwuid_r
 """)
         options, include, link = ([], "", "") if arch == "aarch64" else cross(arch, work)
-        env = dict(os.environ, CFLAGS=f"-O2 -fno-termux-rpath -I{work}{include}", LDFLAGS=f"-fno-termux-rpath{link}")
+        env = dict(os.environ, CFLAGS=f"-O2{RPATH} -I{work}{include}", LDFLAGS=f"{RPATH}{link}".strip())
         if not options:
             env["CC"] = "clang"
         subprocess.run(["meson", "setup", "build", src, *options, "--buildtype=release", "-Ddoc=disabled",

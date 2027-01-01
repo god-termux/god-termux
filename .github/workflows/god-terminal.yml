@@ -1,6 +1,7 @@
 name: God Terminal library
 
-# Запускается вручную. Собирает libterminal_demo.so для каждого процессора. APK из неё делает app-rust/package.sh.
+# Запускается вручную. Собирает libterminal_demo.so для каждого процессора и APK для всех, кроме arm64:
+# его среду Termux собирает app-rust/bootstrap/source.py. APK без подписи, подписывает app-rust/sign.sh у владельца ключа.
 on:
   workflow_dispatch:
     inputs:
@@ -33,7 +34,43 @@ jobs:
         env:
           GODTTY_TESTS: ${{ inputs.tests && matrix.arch == 'arm' && 1 || 0 }}
         run: ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME" CARGO_TARGET_DIR="$PWD/target" app-rust/build-ndk.sh ${{ matrix.arch }}
+      - uses: actions/setup-go@v6
+        if: matrix.arch == 'arm'
+        with: { go-version: stable, cache: false }
+      - name: APK
+        if: matrix.arch != 'aarch64'
+        env:
+          GODTTY_ARCH: ${{ matrix.arch }}
+          GODTTY_UNSIGNED: 1
+          GPUI_NATIVE_LIB: ${{ github.workspace }}/target/${{ matrix.target }}/release/libterminal_demo.so
+          GODTTY_SDK: /usr/local/lib/android/sdk
+          GOPATH: ${{ runner.temp }}/go
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq meson ninja-build patchelf gettext
+          bin=$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin
+          export PATH="$bin:$(ls -d "$GODTTY_SDK"/build-tools/* | sort -V | tail -1):$PATH"
+          [[ -e $GODTTY_SDK/platforms/android-36 ]] || yes | sdkmanager "platforms;android-36"
+          case $GODTTY_ARCH in arm) target=armv7a-linux-androideabi28 ;; *) target=${{ matrix.target }}28 ;; esac
+          export GODTTY_CLANG=$bin/$target-clang GOROOT=$(go env GOROOT 2>/dev/null || true)
+          mkdir apk
+          # dev.godarm ставится рядом с обычным приложением, для проверки на 64-битном телефоне.
+          ids=(dev.godtty)
+          if [[ $GODTTY_ARCH == arm ]]; then ids+=(dev.godarm); fi
+          for id in "${ids[@]}"; do
+            app-rust/package.sh --standalone "$id"
+            mv "app-rust/target/standalone-$GODTTY_ARCH/unsigned.apk" "apk/$id-$GODTTY_ARCH-unsigned.apk"
+          done
       - uses: actions/upload-artifact@v4
+        if: matrix.arch != 'aarch64'
+        with:
+          name: apk-${{ matrix.arch }}
+          path: |
+            apk/*.apk
+            app-rust/target/arch/arm/*
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
         with:
           name: libterminal_demo-${{ matrix.arch }}
           path: |

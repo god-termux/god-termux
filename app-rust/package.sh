@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")"
-sdk="$HOME/android-sdk/platforms/android-36/android.jar"
+sdk="${GODTTY_SDK:-$HOME/android-sdk}/platforms/android-36/android.jar"
 out=target
 # aarch64, arm, x86_64 or i686, see bootstrap/arch.py.
 export GODTTY_ARCH=${GODTTY_ARCH:-aarch64}
@@ -78,6 +78,11 @@ zip -q unsigned.apk classes.dex lib/$abi/*.so
 if [[ -d assets/gpu ]]; then zip -q unsigned.apk assets/gpu/{id,driver.xz}; fi
 if [[ ${1:-} == --standalone ]]; then
     zip -q unsigned.apk assets/termux/{manifest.json,bootstrap.bin,runtime.bin}
+    # GitHub stops here: the signing key stays with its owner, see sign.sh.
+    if [[ ${GODTTY_UNSIGNED:-} == 1 ]]; then
+        echo "Готово без подписи: $PWD/unsigned.apk"
+        exit 0
+    fi
     # A separate key keeps this clean-install build away from the companion's public test key.
     umask 077
     keys="${GPUI_SIGNING_DIR:-$HOME/.config/god-termux/standalone}"

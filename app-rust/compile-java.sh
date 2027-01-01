@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")"
-sdk="$HOME/android-sdk/platforms/android-36/android.jar"
+sdk="${GODTTY_SDK:-$HOME/android-sdk}/platforms/android-36/android.jar"
 out=${1:?output directory required}
 shift
 mkdir -p "$out"/{classes,gen,res}

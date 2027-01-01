@@ -74,7 +74,7 @@ def build(offline, arch="aarch64"):
         with tarfile.open(archive) as tar:
             tar.extractall(work, filter="data")
         # Never resolve 'go' via PATH. On some phones it is a desktop launcher.
-        goroot = Path(os.environ.get("GOROOT", Path(os.environ["PREFIX"]) / "lib/go"))
+        goroot = Path(os.environ.get("GOROOT") or Path(os.environ["PREFIX"]) / "lib/go")
         go = goroot / "bin/go"
         if not go.is_file():
             if offline:
@@ -93,7 +93,9 @@ def build(offline, arch="aarch64"):
         if offline:
             env["GOPROXY"] = "off"
         src = work / f"yay-{VERSION}"
-        flags = f"-s -w -X main.yayVersion={VERSION} -extldflags=-fno-termux-rpath"
+        flags = f"-s -w -X main.yayVersion={VERSION}"
+        if os.environ.get("PREFIX", "").startswith("/data/data/"):
+            flags += " -extldflags=-fno-termux-rpath"
         overlay = go_overlay(goroot, work)
         subprocess.run([go, "build", "-overlay", overlay, "-mod=readonly", "-trimpath", "-buildvcs=false",
                         "-ldflags", flags, "-o", work / "yay", "."], cwd=src, env=env, check=True)

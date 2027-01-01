@@ -10,6 +10,9 @@ GCC="${PREFIX:-/data/data/com.termux/files/usr}/glibc/bin/aarch64-linux-gnu-gcc"
 CLANG="${FHS_CLANG:-clang}"
 RUSTC="${RUSTC:-rustc}"
 TARGET=()
+# Только clang из Termux сам добавляет свой путь к библиотекам и знает этот ключ.
+RPATH=()
+if [[ ${PREFIX:-} == /data/data/* ]]; then RPATH=(-C link-arg=-fno-termux-rpath); fi
 GLIBC=(-C "linker=$GCC" -C link-arg=-fuse-ld=bfd -C link-arg=-lc -C link-arg=-ldl)
 case $ARCH in
   aarch64) ;;
@@ -46,7 +49,7 @@ fi
 FHS_PFX="$PFX" "$RUSTC" "${COMMON[@]}" --edition=2024 --crate-name=fhs_bionic --crate-type=cdylib \
   -C opt-level=2 -C panic=abort -C codegen-units=1 -C strip=debuginfo \
   -C "linker=$CLANG" \
-  -C link-arg=-fno-termux-rpath \
+  "${RPATH[@]}" \
   -C "link-arg=-Wl,-rpath=$PFX/lib" \
   -C link-arg=-lc -C link-arg=-ldl \
   "$HERE/src/lib.rs" \
@@ -56,7 +59,7 @@ FHS_PFX="$PFX" "$RUSTC" "${COMMON[@]}" --edition=2024 --crate-name=fhs_bionic --
 FHS_PFX="$PFX" "$RUSTC" "${COMMON[@]}" --edition=2024 --crate-name=fhs_run --crate-type=bin \
   -C opt-level=2 -C panic=abort -C codegen-units=1 -C strip=debuginfo \
   -C "linker=$CLANG" \
-  -C link-arg=-fno-termux-rpath \
+  "${RPATH[@]}" \
   -C "link-arg=-Wl,-rpath=$PFX/lib" \
   -C link-arg=-lc \
   "${EXTRA_CFG[@]}" \
@@ -67,7 +70,7 @@ FHS_PFX="$PFX" "$RUSTC" "${COMMON[@]}" --edition=2024 --crate-name=fhs_run --cra
 FHS_PFX="$PFX" "$RUSTC" "${COMMON[@]}" --edition=2024 --crate-name=fhs_nolink --crate-type=cdylib \
   -C opt-level=2 -C panic=abort -C codegen-units=1 -C strip=debuginfo \
   -C "linker=$CLANG" \
-  -C link-arg=-fno-termux-rpath \
+  "${RPATH[@]}" \
   -C "link-arg=-Wl,-rpath=$PFX/lib" \
   -C link-arg=-lc -C link-arg=-ldl \
   "$HERE/src/nolink.rs" \
@@ -93,7 +96,7 @@ PATH="$(dirname "$GCC"):$PATH" "$RUSTC" "${COMMON[@]}" --edition=2024 --crate-na
 "$RUSTC" "${COMMON[@]}" --edition=2024 --crate-name=arch_launch --crate-type=bin -A linker_messages \
   -C opt-level=2 -C panic=abort -C codegen-units=1 -C strip=symbols -C relocation-model=static \
   -C "linker=$CLANG" \
-  -C link-arg=-fno-termux-rpath -C link-arg=-nostdlib -C link-arg=-static \
+  "${RPATH[@]}" -C link-arg=-nostdlib -C link-arg=-static \
   "$HERE/src/bin/launch.rs" \
   -o "$OUT/arch-launch"
 
