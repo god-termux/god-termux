@@ -3,10 +3,11 @@
 //! Under fhs-run the shim translates a path itself and makes the syscall from a fixed
 //! 3-instruction trampoline mapped at `FHS_FAST_TRAMP` (0x46480000). The seccomp filter
 //! lets through every call whose instruction pointer equals `FHS_FAST_IP` (`FHS_FAST_TRAMP + 8`).
+//!
+//! Only arm64 has it: on other CPUs programs under fhs-run go through the supervisor, which is slower.
 
 #![allow(dead_code)]
 use crate::sys::*;
-use core::arch::asm;
 use core::ffi::{c_char, c_int, c_long};
 use core::sync::atomic::{AtomicI32, Ordering};
 
@@ -28,7 +29,14 @@ pub unsafe fn fhs_fast_init() {
         return;
     }
     FHS_FAST_STATE.store(0, Ordering::Relaxed);
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        make_trampoline();
+    }
+}
 
+#[cfg(target_arch = "aarch64")]
+unsafe fn make_trampoline() {
     let abi = unsafe { getenv(c"FHS_FAST_ABI".as_ptr()) };
     if abi.is_null() || !unsafe { c_eq(abi, FHS_FAST_ABI_VALUE) } {
         return;
@@ -100,8 +108,10 @@ fn page_size() -> usize {
     if p > 0 { p as usize } else { 4096 }
 }
 
+#[cfg(target_arch = "aarch64")]
 #[inline]
 unsafe fn clear_icache(start: usize, end: usize) {
+    use core::arch::asm;
     let mut p = start & !63usize;
     while p < end {
         unsafe {

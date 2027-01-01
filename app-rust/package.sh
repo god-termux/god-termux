@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 sdk="$HOME/android-sdk/platforms/android-36/android.jar"
 out=target
-# aarch64 or arm, see bootstrap/arch.py.
+# aarch64, arm, x86_64 or i686, see bootstrap/arch.py.
 export GODTTY_ARCH=${GODTTY_ARCH:-aarch64}
 read -r abi rust linux < <(python3 -c 'import sys; from bootstrap.arch import ARCHES; a = ARCHES[sys.argv[1]]; print(a.abi, a.rust, int(a.linux))' "$GODTTY_ARCH")
 [[ ${abi:-} ]] || { echo "Неизвестный процессор $GODTTY_ARCH" >&2; exit 2; }

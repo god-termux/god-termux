@@ -10,12 +10,22 @@
 #![no_std]
 #![no_main]
 
-use core::arch::{asm, global_asm};
+use core::arch::global_asm;
+use core::ffi::c_long;
 use core::ptr;
 
 type Str = *const u8;
 
+#[cfg(target_arch = "aarch64")]
 global_asm!(".globl _start", "_start:", "mov x29, xzr", "mov x30, xzr", "mov x0, sp", "and sp, x0, #-16", "b launch");
+#[cfg(target_arch = "arm")]
+global_asm!(".arm", ".globl _start", "_start:", "mov r11, #0", "mov lr, #0", "mov r0, sp", "bic sp, sp, #15", "ldr r1, =launch", "bx r1", ".ltorg");
+#[cfg(target_arch = "x86_64")]
+global_asm!(".globl _start", "_start:", "xor ebp, ebp", "mov rdi, rsp", "and rsp, -16", "call launch");
+
+#[path = "../sys.rs"]
+mod sys;
+use sys::*;
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
@@ -25,21 +35,16 @@ fn panic(_: &core::panic::PanicInfo) -> ! {
 #[unsafe(no_mangle)]
 extern "C" fn rust_eh_personality() {}
 
-fn call(nr: usize, a: [usize; 6]) -> isize {
-    let ret: isize;
-    unsafe {
-        asm!("svc #0", in("x8") nr, inlateout("x0") a[0] as isize => ret, in("x1") a[1], in("x2") a[2],
-            in("x3") a[3], in("x4") a[4], in("x5") a[5], options(nostack));
-    }
-    ret
+fn call(nr: c_long, a: [usize; 6]) -> isize {
+    unsafe { raw_syscall6(nr, a[0] as c_long, a[1] as c_long, a[2] as c_long, a[3] as c_long, a[4] as c_long, a[5] as c_long) as isize }
 }
 
 fn fail(what: &[u8]) -> ! {
     for part in [&b"god-arch-launch: "[..], what, b"\n"] {
-        call(64, [2, part.as_ptr() as usize, part.len(), 0, 0, 0]);
+        call(SYS_write, [2, part.as_ptr() as usize, part.len(), 0, 0, 0]);
     }
     loop {
-        call(94, [127, 0, 0, 0, 0, 0]);
+        call(SYS_exit_group, [127, 0, 0, 0, 0, 0]);
     }
 }
 
@@ -64,10 +69,11 @@ unsafe fn note(name: Str, to: *mut u8) -> Option<usize> {
                 }
             }
             join(path.as_mut_ptr(), &[b"/proc/self/fd/", &digits[20 - n..]]);
-            let len = call(78, [-100isize as usize, path.as_ptr() as usize, to as usize, 64, 0, 0]);
+            let len = call(SYS_readlinkat, [-100isize as usize, path.as_ptr() as usize, to as usize, 64, 0, 0]);
             if len > 15 && starts(to, b"/memfd:god-exec") {
-                let len = call(67, [fd, to as usize, 2 * 4096, 0, 0, 0]);
-                call(57, [fd, 0, 0, 0, 0, 0]);
+                // Без `pread` из `sys`: ей нужна errno, а libc здесь нет. Место в файле — ноль при любом порядке аргументов.
+                let len = call(SYS_pread64, [fd, to as usize, 2 * 4096, 0, 0, 0]);
+                call(SYS_close, [fd, 0, 0, 0, 0, 0]);
                 return (len > 0).then_some(len as usize);
             }
         }
@@ -111,14 +117,14 @@ unsafe extern "C" fn launch(stack: *const usize) -> ! {
         }
         // Room for the pointers, the path of this file and the four strings made of it.
         let pointers = (argc + 6 + envc + 3) * size_of::<Str>();
-        let memory = call(222, [0, pointers + 8 * 4096, 3, 0x22, usize::MAX, 0]);
-        if memory <= 0 {
+        let memory = call(SYS_mmap, [0, pointers + 8 * 4096, 3, 0x22, usize::MAX, 0]);
+        if memory as usize > -4096isize as usize {
             fail(b"no memory");
         }
         let args = memory as *mut Str;
         let env = args.add(argc + 6);
         let exe = (memory as *mut u8).add(pointers);
-        let len = call(78, [-100isize as usize, c"/proc/self/exe".as_ptr() as usize, exe as usize, 4000, 0, 0]);
+        let len = call(SYS_readlinkat, [-100isize as usize, c"/proc/self/exe".as_ptr() as usize, exe as usize, 4000, 0, 0]);
         if len <= 0 {
             fail(b"cannot read /proc/self/exe");
         }
@@ -133,7 +139,9 @@ unsafe extern "C" fn launch(stack: *const usize) -> ! {
         }
         let text = exe.as_ptr().add(5 * 4096) as *mut u8;
         let noted = note(own, text);
-        let Some(at) = exe.windows(DIR.len()).rposition(|part| part == DIR).or_else(|| exe.windows(SHIM.len()).rposition(|part| part == SHIM)) else {
+        // Сравнение срезов стало бы вызовом memcmp, которого здесь нет.
+        let find = |name: &[u8]| exe.windows(name.len()).rposition(|part| starts(part.as_ptr(), name));
+        let Some(at) = find(DIR).or_else(|| find(SHIM)) else {
             fail(b"must be in $PREFIX/libexec/god-arch-bin");
         };
         let prefix = &exe[..at];
@@ -194,7 +202,7 @@ unsafe extern "C" fn launch(stack: *const usize) -> ! {
             env.add(n).write_volatile(var);
             n += 1;
         }
-        call(221, [sh as usize, args as usize, env as usize, 0, 0, 0]);
+        call(SYS_execve, [sh as usize, args as usize, env as usize, 0, 0, 0]);
         fail(b"cannot start sh")
     }
 }

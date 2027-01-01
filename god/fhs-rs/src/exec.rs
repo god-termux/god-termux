@@ -5,7 +5,7 @@
 //! - Clean `LD_PRELOAD` and `FHS_TERMUX_EXEC=1` transitions across Bionic <-> glibc boundaries.
 //! - `FHS_EXE` + `FHS_ARCH=1` setup for glibc processes launched via `ld.so`.
 
-use crate::arch_loader::{read_runpath, Elf64Ehdr, Elf64Phdr, LIB_DIRS_MAX, PT_INTERP};
+use crate::arch_loader::{read_runpath, LIB_DIRS_MAX, PT_INTERP};
 use crate::cache::{K_BIONIC, K_CUSTOM, K_STATIC, K_STD, fc_get, fc_put};
 use crate::fast::fhs_sys5;
 use crate::fhsmap::*;
@@ -375,7 +375,7 @@ unsafe fn arch_libpath(mem: &mut PrepMem, file: *const c_char) -> *mut c_char {
     let mut shared_len = 0;
     let fd = open(arch_lib_dirs_cstr());
     if fd >= 0 {
-        let n = unsafe { syscall4(SYS_pread64, fd, shared.as_mut_ptr() as c_long, shared.len() as c_long, 0) };
+        let n = unsafe { pread(fd, shared.as_mut_ptr(), shared.len(), 0) };
         shared_len = n.max(0) as usize;
         let _ = unsafe { syscall1(SYS_close, fd) };
     }
@@ -622,9 +622,9 @@ pub unsafe fn prepare(
                 continue;
             }
 
-            // ELF64
-            if n > 64 && h[..4] == [0x7f, b'E', b'L', b'F'] && h[4] == 2 {
-                let eh = unsafe { &*(h.as_ptr() as *const Elf64Ehdr) };
+            // ELF for this CPU
+            if n > 64 && h[..4] == [0x7f, b'E', b'L', b'F'] && h[4] == ELF_CLASS {
+                let eh = unsafe { &*(h.as_ptr() as *const ElfEhdr) };
                 let mut ibuf = [0u8; 256];
                 let mut interp_slice: Option<&[u8]> = None;
 
@@ -632,10 +632,10 @@ pub unsafe fn prepare(
                     // Header values are untrusted: a wrapped sum would pass the bounds check.
                     let off = (eh.e_phoff as usize)
                         .saturating_add(i * (eh.e_phentsize as usize));
-                    if off > n - core::mem::size_of::<Elf64Phdr>() {
+                    if off > n - core::mem::size_of::<ElfPhdr>() {
                         break;
                     }
-                    let ph = unsafe { &*(h.as_ptr().add(off) as *const Elf64Phdr) };
+                    let ph = unsafe { &*(h.as_ptr().add(off) as *const ElfPhdr) };
                     if ph.p_type == PT_INTERP {
                         let poff = ph.p_offset as usize;
                         let pfilesz = ph.p_filesz as usize;
@@ -657,13 +657,7 @@ pub unsafe fn prepare(
                             };
                             if f2 >= 0 {
                                 let k = unsafe {
-                                    syscall4(
-                                        SYS_pread64,
-                                        f2,
-                                        ibuf.as_mut_ptr() as c_long,
-                                        (ibuf.len() - 1) as c_long,
-                                        ph.p_offset as c_long,
-                                    )
+                                    pread(f2, ibuf.as_mut_ptr(), ibuf.len() - 1, ph.p_offset as u64)
                                 };
                                 let _ = unsafe { syscall1(SYS_close, f2) };
                                 if k > 0 {
@@ -982,11 +976,11 @@ unsafe fn exec_args(
     search: bool,
     with_env: bool,
 ) -> c_int {
-    let mut va_count = unsafe { Aarch64VaList::from_valist(&ap) };
+    let mut va_count = ap.clone();
     let mut n = 0usize;
     if !arg.is_null() {
         n = 1;
-        while unsafe { va_count.next_usize() } != 0 {
+        while !unsafe { va_count.next_arg::<*mut c_char>() }.is_null() {
             n += 1;
         }
     }
@@ -997,18 +991,18 @@ unsafe fn exec_args(
         return -1;
     }
 
-    let mut va = unsafe { Aarch64VaList::from_valist(&ap) };
+    let mut va = ap;
     if !arg.is_null() {
         unsafe { *av = arg as *mut c_char };
         for i in 1..=n {
-            unsafe { *av.add(i) = va.next_usize() as *mut c_char };
+            unsafe { *av.add(i) = va.next_arg::<*mut c_char>() };
         }
     } else {
         unsafe { *av = ptr::null_mut() };
     }
 
     let env = if with_env {
-        unsafe { va.next_usize() as *const *mut c_char }
+        unsafe { va.next_arg::<*const *mut c_char>() }
     } else {
         unsafe { environ as *const *mut c_char }
     };
@@ -1039,7 +1033,7 @@ pub unsafe extern "C" fn execlp(path: *const c_char, arg: *const c_char, ap: ...
     unsafe { exec_args(path, arg, ap, true, false) }
 }
 
-/// `posix_spawn_file_actions_t` и её записи в glibc для arm64.
+/// `posix_spawn_file_actions_t` и её записи в glibc.
 #[cfg(feature = "glibc")]
 #[repr(C)]
 struct SpawnActions {
@@ -1053,7 +1047,11 @@ struct SpawnActions {
 struct SpawnAction {
     tag: c_int,
     value: *const c_char,
+    /// Остаток самой длинной записи, `open`.
+    #[cfg(target_pointer_width = "64")]
     rest: [u64; 2],
+    #[cfg(target_pointer_width = "32")]
+    rest: [u32; 3],
 }
 
 /// Относительный путь программы считается от папки, в которую дочерний процесс перейдёт перед запуском.
@@ -1082,19 +1080,25 @@ unsafe fn after_chdir(path: *const c_char, fa: *const c_void, out: &mut [c_char;
     out.as_ptr()
 }
 
+/// `posix_spawnattr_t`: 336 байт и на 64, и на 32 битах.
+#[cfg(feature = "glibc")]
+const SPAWN_ATTR: usize = 336 / size_of::<c_long>();
+#[cfg(feature = "glibc")]
+type SpawnAttr = [c_long; SPAWN_ATTR];
+
 /// У приложения Android настоящий и действующий пользователь всегда совпадают, а за сам вызов
 /// с заблокированными сигналами система убивает дочерний процесс.
 #[cfg(feature = "glibc")]
-unsafe fn without_reset_ids(at: *const c_void, copy: &mut [u64; 42]) -> *const c_void {
+unsafe fn without_reset_ids(at: *const c_void, copy: &mut SpawnAttr) -> *const c_void {
     const RESET_IDS: u16 = 1;
     if at.is_null() || unsafe { *(at as *const u16) } & RESET_IDS == 0 {
         return at;
     }
     unsafe {
-        ptr::copy_nonoverlapping(at as *const u64, copy.as_mut_ptr(), copy.len());
-        *(copy.as_mut_ptr() as *mut u16) &= !RESET_IDS;
+        ptr::copy_nonoverlapping(at as *const SpawnAttr, copy, 1);
+        *(copy as *mut SpawnAttr as *mut u16) &= !RESET_IDS;
     }
-    copy.as_ptr() as *const c_void
+    copy as *const SpawnAttr as *const c_void
 }
 
 /// Ядро само загрузчик Arch не найдёт, поэтому открытый файл запускается по его пути.
@@ -1168,7 +1172,7 @@ pub unsafe extern "C" fn posix_spawn(
         REAL_SPAWN.store(sp, Ordering::Relaxed);
     }
     #[cfg(feature = "glibc")]
-    let (mut moved, mut plain) = ([0 as c_char; PATH_MAX], [0u64; 42]);
+    let (mut moved, mut plain) = ([0 as c_char; PATH_MAX], [0 as c_long; SPAWN_ATTR]);
     #[cfg(feature = "glibc")]
     let (path, at) = unsafe { (after_chdir(path, fa, &mut moved), without_reset_ids(at, &mut plain)) };
     let mut mem = PrepMem::new();

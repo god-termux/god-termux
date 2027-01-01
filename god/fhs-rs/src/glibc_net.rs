@@ -4,7 +4,7 @@
 use crate::fhsmap::fhs_arch_mode;
 use crate::glibc_io::load_sym;
 use crate::sys::*;
-use core::ffi::{c_char, c_int, c_long, c_void};
+use core::ffi::{c_char, c_int, c_long, c_ulong, c_void};
 use core::ptr;
 use core::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
 
@@ -74,7 +74,7 @@ fn ipv4(word: &[u8]) -> Option<u32> {
 pub struct ResState {
     retrans: c_int,
     retry: c_int,
-    options: u64,
+    options: c_ulong,
     count: c_int,
     servers: [SockAddrIn; 3],
 }
@@ -135,7 +135,7 @@ unsafe fn prepare() {
     if state.is_null() {
         return;
     }
-    const RES_INIT: u64 = 1;
+    const RES_INIT: c_ulong = 1;
     if unsafe { (*state).options } & RES_INIT == 0 {
         {
         let real = real!(__res_init: () -> c_int);
@@ -377,4 +377,40 @@ pub unsafe extern "C" fn gethostbyname2_r(name: Str, family: c_int, out: *mut Ho
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gethostbyname_r(name: Str, out: *mut HostEnt, buf: *mut c_char, size: usize, found: *mut *mut HostEnt, error: *mut c_int) -> c_int {
     unsafe { gethostbyname2_r(name, AF_INET, out, buf, size, found, error) }
+}
+
+// ------------------------------------------------------------------ короткие вызовы сокетов
+
+/// Android запрещает 32-битным программам `send`, `recv` и `accept`, а длинные варианты разрешает.
+/// Их обработал бы и SIGSYS, но сигнал на каждый пакет слишком дорог.
+#[cfg(target_arch = "arm")]
+mod short {
+    use super::*;
+
+    unsafe extern "C" {
+        fn sendto(fd: c_int, buf: *const c_void, len: usize, flags: c_int, to: *const c_void, size: u32) -> isize;
+        fn recvfrom(fd: c_int, buf: *mut c_void, len: usize, flags: c_int, from: *mut c_void, size: *mut u32) -> isize;
+        fn accept4(fd: c_int, from: *mut c_void, size: *mut u32, flags: c_int) -> c_int;
+        fn __recvfrom_chk(fd: c_int, buf: *mut c_void, len: usize, room: usize, flags: c_int, from: *mut c_void, size: *mut u32) -> isize;
+    }
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn send(fd: c_int, buf: *const c_void, len: usize, flags: c_int) -> isize {
+        unsafe { sendto(fd, buf, len, flags, ptr::null(), 0) }
+    }
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn recv(fd: c_int, buf: *mut c_void, len: usize, flags: c_int) -> isize {
+        unsafe { recvfrom(fd, buf, len, flags, ptr::null_mut(), ptr::null_mut()) }
+    }
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn __recv_chk(fd: c_int, buf: *mut c_void, len: usize, room: usize, flags: c_int) -> isize {
+        unsafe { __recvfrom_chk(fd, buf, len, room, flags, ptr::null_mut(), ptr::null_mut()) }
+    }
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn accept(fd: c_int, from: *mut c_void, size: *mut u32) -> c_int {
+        unsafe { accept4(fd, from, size, 0) }
+    }
 }

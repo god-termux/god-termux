@@ -15,6 +15,8 @@ jobs:
         include:
           - { arch: aarch64, target: aarch64-linux-android }
           - { arch: arm, target: armv7-linux-androideabi }
+          - { arch: x86_64, target: x86_64-linux-android }
+          - { arch: i686, target: i686-linux-android }
     steps:
       - uses: actions/checkout@v6
       - name: Rust target

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Add official Termux packages to the bundled environment, with dpkg records, as if apt had installed them.
 
-`extra.py --update` pins the current versions in extra.json. The Termux mirror keeps only the newest ones.
+`extra.py --update [ARCH ...]` pins the current versions in extra.json. The Termux mirror keeps only the newest ones.
 `extra.py --lib ARCH DIR` extracts libxkbcommon.so for the APK."""
 import argparse
 import hashlib
@@ -68,10 +68,10 @@ def index_of(repo, arch):
                 for f in map(fields, Path(tmp.name).read_text().split("\n\n")) if f}
 
 
-def update():
+def update(arches):
     bundled = set((HERE / "packages.txt").read_text().split())
-    pins = {}
-    for arch in ARCHES:
+    pins = json.loads(PINS.read_text())
+    for arch in arches or ARCHES:
         index = index_of(MAIN, arch)
 
         def pin(name, index=index):
@@ -210,10 +210,10 @@ class Extra:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     action = parser.add_mutually_exclusive_group(required=True)
-    action.add_argument("--update", action="store_true")
+    action.add_argument("--update", nargs="*", choices=ARCHES, metavar="ARCH")
     action.add_argument("--lib", nargs=2, metavar=("ARCH", "DIR"))
     args = parser.parse_args()
-    if args.update:
-        update()
+    if args.update is not None:
+        update(args.update)
     else:
         library(args.lib[0], Path(args.lib[1]))

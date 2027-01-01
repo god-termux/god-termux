@@ -41,7 +41,7 @@ const ARCH_ROOT_BUF: ([u8; 512], usize) = make_cstr(&[PFX, b"/arch"]);
 const FHS_DIR_BUF: ([u8; 512], usize) = make_cstr(&[PFX, b"/libexec/god-fhs"]);
 const ARCH_RUNTIME_BUF: ([u8; 512], usize) = make_cstr(&[PFX, b"/var/lib/garch/runtime"]);
 const ARCH_LDSO_BUF: ([u8; 512], usize) =
-    make_cstr(&[PFX, b"/var/lib/garch/runtime/ld-linux-aarch64.so.1"]);
+    make_cstr(&[PFX, b"/var/lib/garch/runtime/", LOADER.as_bytes()]);
 const SHIM_G_BUF: ([u8; 512], usize) =
     make_cstr(&[PFX, b"/libexec/god-fhs/libfhs-glibc.so"]);
 const SHIM_B_BUF: ([u8; 512], usize) =
@@ -68,7 +68,7 @@ const ARCH_SRC_LIBC_BUF: ([u8; 512], usize) =
 const ARCH_DST_LIBC_BUF: ([u8; 512], usize) =
     make_cstr(&[PFX, b"/var/lib/garch/runtime/libc.so.6"]);
 const ARCH_SRC_LDSO_BUF: ([u8; 512], usize) =
-    make_cstr(&[PFX, b"/arch/usr/lib/ld-linux-aarch64.so.1"]);
+    make_cstr(&[PFX, b"/arch/usr/lib/", LOADER.as_bytes()]);
 const ARCH_TMP_TMPL_BUF: ([u8; 512], usize) =
     make_cstr(&[PFX, b"/var/lib/garch/runtime/.tmp.XXXXXX"]);
 

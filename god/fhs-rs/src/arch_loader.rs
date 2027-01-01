@@ -1,8 +1,8 @@
 //! Arch Linux ARM `ld.so` and `libc.so.6` binary adapter for Android app seccomp filters.
 //!
 //! Android sends `SIGSYS` before any `LD_PRELOAD` constructor can run, or while signals are blocked
-//! during `_Fork`, `posix_spawn` and `pthread` startup. Replaces optional `set_robust_list`, `rseq`, `clone3` and `close_range` `svc #0`
-//! instructions with `mov x0, #-ENOSYS` (`0x928004a0`) in private copies under `$PFX/var/lib/garch/runtime`.
+//! during `_Fork`, `posix_spawn` and `pthread` startup. `patch/` replaces optional `set_robust_list`, `rseq`, `clone3` and `close_range`
+//! system calls with the answer `-ENOSYS` in private copies under `$PFX/var/lib/garch/runtime`.
 
 #![allow(dead_code)]
 use crate::fhsmap::{
@@ -11,194 +11,66 @@ use crate::fhsmap::{
 };
 use crate::sys::*;
 use core::ffi::{c_char, c_int, c_long};
-use core::ptr;
+
+#[cfg(target_arch = "aarch64")]
+#[path = "patch/aarch64.rs"]
+mod patch;
+#[cfg(target_arch = "arm")]
+#[path = "patch/arm.rs"]
+mod patch;
+#[cfg(target_arch = "x86_64")]
+#[path = "patch/x86_64.rs"]
+mod patch;
+use patch::{Found, patch};
 
 const ELFMAG: [u8; 4] = [0x7f, b'E', b'L', b'F'];
-const ELFCLASS64: u8 = 2;
 const ELFDATA2LSB: u8 = 1;
 const ET_DYN: u16 = 3;
-const EM_AARCH64: u16 = 183;
 const PT_LOAD: u32 = 1;
 const PF_X: u32 = 1;
 
-#[repr(C)]
-#[derive(Copy, Clone)]
-pub struct Elf64Ehdr {
-    pub e_ident: [u8; 16],
-    pub e_type: u16,
-    pub e_machine: u16,
-    pub e_version: u32,
-    pub e_entry: u64,
-    pub e_phoff: u64,
-    pub e_shoff: u64,
-    pub e_flags: u32,
-    pub e_ehsize: u16,
-    pub e_phentsize: u16,
-    pub e_phnum: u16,
-    pub e_shentsize: u16,
-    pub e_shnum: u16,
-    pub e_shstrndx: u16,
-}
-
-#[repr(C)]
-#[derive(Copy, Clone)]
-pub struct Elf64Phdr {
-    pub p_type: u32,
-    pub p_flags: u32,
-    pub p_offset: u64,
-    pub p_vaddr: u64,
-    pub p_paddr: u64,
-    pub p_filesz: u64,
-    pub p_memsz: u64,
-    pub p_align: u64,
-}
-
-#[repr(C)]
-#[derive(Copy, Clone)]
-pub struct Elf64Dyn {
-    pub d_tag: i64,
-    pub d_val: u64,
-}
-
 pub const PT_INTERP: u32 = 3;
 pub const PT_DYNAMIC: u32 = 2;
-pub const DT_NULL: i64 = 0;
-pub const DT_STRTAB: i64 = 5;
-pub const DT_RPATH: i64 = 15;
-pub const DT_RUNPATH: i64 = 29;
-
-struct Site {
-    libc: bool,
-    count: usize,
-    insn: [u32; 7],
-}
-
-const SITES: [Site; 6] = [
-    Site {
-        libc: false,
-        count: 7,
-        insn: [
-            0xd2800c68, 0xf9007681, 0x39400000, 0xd2800301, 0x39104680, 0xd1190260, 0xa90d8280,
-        ],
-    }, // ld.so: robust
-    Site {
-        libc: false,
-        count: 3,
-        insn: [0xd2978003, 0xd28024a8, 0xf2ba8503, 0, 0, 0, 0],
-    }, // ld.so: rseq
-    Site {
-        libc: true,
-        count: 3,
-        insn: [0xd2800301, 0xd2800c68, 0xa90d80c0, 0, 0, 0, 0],
-    }, // _Fork: robust
-    Site {
-        libc: true,
-        count: 4,
-        insn: [0xd2800301, 0xd2800c68, 0xf9400000, 0x91038000, 0, 0, 0],
-    }, // pthread: robust
-    Site {
-        libc: true,
-        count: 4,
-        insn: [0xf2ba8503, 0xd28024a8, 0xb9000480, 0xaa0403e0, 0, 0, 0],
-    }, // pthread: rseq
-    // Старый Android убивает за clone3, а glibc зовёт его при заблокированных сигналах. С ENOSYS она берёт clone.
-    Site {
-        libc: true,
-        count: 2,
-        insn: [0xaa0a03e0, 0xd2803668, 0, 0, 0, 0, 0],
-    }, // clone3
-];
-/// В старых glibc для arm64 этого вызова нет, его отсутствие не ошибка.
-const CLONE3: usize = 5;
-/// `mov x8, #436`. `posix_spawn` зовёт `close_range`, когда сигналы заблокированы, а обработчики сняты, и старый
-/// Android убивает дочерний процесс (так запускает программы Python 3.14). С ENOSYS glibc закрывает файлы по списку.
-const CLOSE_RANGE: u32 = 0xd280_3688;
-const NO_SYSCALL: u32 = 0x9280_04a0; // mov x0, #-ENOSYS
+pub const DT_NULL: isize = 0;
+pub const DT_STRTAB: isize = 5;
+pub const DT_RPATH: isize = 15;
+pub const DT_RUNPATH: isize = 29;
 
 pub unsafe fn adapt_arch_elf(data: *mut u8, size: usize, is_libc: bool) -> i32 {
-    if size < core::mem::size_of::<Elf64Ehdr>() {
+    if size < core::mem::size_of::<ElfEhdr>() {
         return -1;
     }
-    let e = unsafe { &*(data as *const Elf64Ehdr) };
+    let e = unsafe { &*(data as *const ElfEhdr) };
     if e.e_ident[..4] != ELFMAG
-        || e.e_ident[4] != ELFCLASS64
+        || e.e_ident[4] != ELF_CLASS
         || e.e_ident[5] != ELFDATA2LSB
         || e.e_type != ET_DYN
-        || e.e_machine != EM_AARCH64
-        || (e.e_phentsize as usize) != core::mem::size_of::<Elf64Phdr>()
-        || (e.e_phoff as usize) % core::mem::align_of::<Elf64Phdr>() != 0
+        || e.e_machine != ELF_MACHINE
+        || (e.e_phentsize as usize) != core::mem::size_of::<ElfPhdr>()
+        || (e.e_phoff as usize) % core::mem::align_of::<ElfPhdr>() != 0
         || (e.e_phoff as usize) > size
-        || (e.e_phnum as usize) > (size - e.e_phoff as usize) / core::mem::size_of::<Elf64Phdr>()
+        || (e.e_phnum as usize) > (size - e.e_phoff as usize) / core::mem::size_of::<ElfPhdr>()
     {
         return -1;
     }
 
-    let ph = unsafe { data.add(e.e_phoff as usize) as *const Elf64Phdr };
-    let mut found: [*mut u32; SITES.len()] = [ptr::null_mut(); SITES.len()];
-
+    let ph = unsafe { data.add(e.e_phoff as usize) as *const ElfPhdr };
+    let mut found = Found::default();
     for i in 0..(e.e_phnum as usize) {
         let p = unsafe { &*ph.add(i) };
         if p.p_type != PT_LOAD || (p.p_flags & PF_X) == 0 {
             continue;
         }
-        let off = p.p_offset as usize;
-        let len = p.p_filesz as usize;
+        let (off, len) = (p.p_offset, p.p_filesz);
         if off % 4 != 0 || off > size || len > size - off {
             return -1;
         }
-        let words = unsafe { data.add(off) as *mut u32 };
-        let nwords = len / 4;
-        for j in 3..nwords {
-            let cur = unsafe { words.add(j) };
-            if unsafe { *cur } != 0xd400_0001 {
-                continue; // svc #0
-            }
-            if is_libc && (1..=3).any(|back| unsafe { *words.add(j - back) } == CLOSE_RANGE) {
-                unsafe { *cur = NO_SYSCALL };
-                continue;
-            }
-            for (k, site) in SITES.iter().enumerate() {
-                let n = site.count;
-                if site.libc != is_libc || j < n {
-                    continue;
-                }
-                let mut matched = true;
-                for m in 0..n {
-                    let mut word = unsafe { *words.add(j - n + m) };
-                    if k == 0 && m == 2 {
-                        word &= 0xffc0_03ff;
-                    }
-                    if word != site.insn[m] {
-                        matched = false;
-                        break;
-                    }
-                }
-                if !matched {
-                    continue;
-                }
-                if !found[k].is_null() {
-                    return -1; // ambiguous duplicate site
-                }
-                found[k] = cur;
-            }
-        }
-    }
-
-    for (k, site) in SITES.iter().enumerate() {
-        if site.libc != is_libc {
-            continue;
-        }
-        if found[k].is_null() {
-            if k == CLONE3 {
-                continue;
-            }
+        // SAFETY: границы куска проверены, файл отображён с правом записи в свою копию.
+        if !patch(unsafe { core::slice::from_raw_parts_mut(data.add(off), len) }, is_libc, &mut found) {
             return -1;
         }
-        unsafe {
-            *found[k] = NO_SYSCALL;
-        }
     }
-    0
+    if found.complete(is_libc) { 0 } else { -1 }
 }
 
 /// Предел длины списка из `libdirs`.
@@ -206,14 +78,14 @@ pub const LIB_DIRS_MAX: usize = 4096;
 
 /// Читает RUNPATH (или старый RPATH) файла ELF и возвращает его длину.
 pub unsafe fn read_runpath(fd: c_long, out: &mut [u8]) -> usize {
-    let read = |to: *mut u8, size: usize, at: u64| -> usize {
-        unsafe { syscall4(SYS_pread64, fd, to as c_long, size as c_long, at as c_long) }.max(0) as usize
+    let read = |to: *mut u8, size: usize, at: usize| -> usize {
+        unsafe { pread(fd, to, size, at as u64) }.max(0) as usize
     };
-    let mut eh: Elf64Ehdr = unsafe { core::mem::zeroed() };
-    let mut ph: [Elf64Phdr; 32] = unsafe { core::mem::zeroed() };
-    let eh_sz = core::mem::size_of::<Elf64Ehdr>();
-    let ph_sz = core::mem::size_of::<Elf64Phdr>();
-    if read((&mut eh as *mut Elf64Ehdr).cast(), eh_sz, 0) != eh_sz
+    let mut eh: ElfEhdr = unsafe { core::mem::zeroed() };
+    let mut ph: [ElfPhdr; 32] = unsafe { core::mem::zeroed() };
+    let eh_sz = core::mem::size_of::<ElfEhdr>();
+    let ph_sz = core::mem::size_of::<ElfPhdr>();
+    if read((&mut eh as *mut ElfEhdr).cast(), eh_sz, 0) != eh_sz
         || eh.e_ident[..4] != ELFMAG
         || eh.e_phentsize as usize != ph_sz
         || eh.e_phnum as usize > ph.len()
@@ -227,12 +99,12 @@ pub unsafe fn read_runpath(fd: c_long, out: &mut [u8]) -> usize {
     let ph = &ph[..count];
     let Some(dynamic) = ph.iter().find(|p| p.p_type == PT_DYNAMIC) else { return 0 };
 
-    let (mut strtab, mut rpath, mut runpath) = (0u64, 0u64, 0u64);
-    let mut block: [Elf64Dyn; 32] = unsafe { core::mem::zeroed() };
-    let dyn_sz = core::mem::size_of::<Elf64Dyn>();
-    let mut at = 0u64;
+    let (mut strtab, mut rpath, mut runpath) = (0usize, 0usize, 0usize);
+    let mut block: [ElfDyn; 32] = unsafe { core::mem::zeroed() };
+    let dyn_sz = core::mem::size_of::<ElfDyn>();
+    let mut at = 0usize;
     'table: while at < dynamic.p_filesz {
-        let size = (block.len() * dyn_sz).min((dynamic.p_filesz - at) as usize);
+        let size = (block.len() * dyn_sz).min(dynamic.p_filesz - at);
         let n = read(block.as_mut_ptr().cast(), size, dynamic.p_offset + at) / dyn_sz;
         if n == 0 {
             break;
@@ -246,7 +118,7 @@ pub unsafe fn read_runpath(fd: c_long, out: &mut [u8]) -> usize {
                 _ => {}
             }
         }
-        at += (n * dyn_sz) as u64;
+        at += n * dyn_sz;
     }
     if runpath == 0 {
         runpath = rpath;

@@ -4,14 +4,9 @@
 //! Те же сведения открыты в других местах: простой каждого ядра лежит в `/sys`, остальное отдают
 //! `sysinfo`, `uname` и часы. Закрытые папки с устройствами выглядят пустыми. Подстановка включается, только когда настоящий файл не открылся.
 use crate::sys::*;
-use core::ffi::{c_char, c_int, c_long, c_void};
+use core::ffi::{c_char, c_int, c_long, c_ulong, c_void};
 use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
-const SYS_LSEEK: c_long = 62;
-const SYS_CLOCK_GETTIME: c_long = 113;
-const SYS_UNAME: c_long = 160;
-const SYS_SYSINFO: c_long = 179;
-const SYS_MEMFD_CREATE: c_long = 279;
 const MFD_CLOEXEC: c_long = 1;
 
 const CLOCK_REALTIME: c_long = 0;
@@ -99,7 +94,7 @@ impl Text {
 fn clock(id: c_long) -> u64 {
     let mut t = timespec { tv_sec: 0, tv_nsec: 0 };
     // SAFETY: ядро только заполняет структуру.
-    unsafe { raw_syscall6(SYS_CLOCK_GETTIME, id, (&raw mut t) as c_long, 0, 0, 0, 0) };
+    unsafe { raw_syscall6(SYS_clock_gettime, id, (&raw mut t) as c_long, 0, 0, 0, 0) };
     t.tv_sec as u64 * 1_000_000 + t.tv_nsec as u64 / 1000
 }
 
@@ -188,10 +183,10 @@ fn uptime(out: &mut Text) -> bool {
 /// Средняя нагрузка в долях 1/65536 и число процессов.
 fn system_load() -> Option<([u64; 3], u16)> {
     // struct sysinfo: время, три нагрузки, шесть размеров памяти, число процессов.
-    let mut info = [0u64; 16];
-    // SAFETY: буфер больше структуры ядра (112 байт).
-    let result = unsafe { raw_syscall6(SYS_SYSINFO, info.as_mut_ptr() as c_long, 0, 0, 0, 0, 0) };
-    (result == 0).then(|| ([info[1], info[2], info[3]], info[10] as u16))
+    let mut info = [0 as c_ulong; 16];
+    // SAFETY: буфер больше структуры ядра: 112 байт, на 32 битах 64.
+    let result = unsafe { raw_syscall6(SYS_sysinfo, info.as_mut_ptr() as c_long, 0, 0, 0, 0, 0) };
+    (result == 0).then(|| ([info[1] as u64, info[2] as u64, info[3] as u64], info[10] as u16))
 }
 
 fn load_average(out: &mut Text) -> bool {
@@ -207,7 +202,7 @@ fn version(out: &mut Text) -> bool {
     // struct utsname: шесть строк по 65 байт.
     let mut names = [0u8; 65 * 6];
     // SAFETY: буфер равен структуре ядра.
-    if unsafe { raw_syscall6(SYS_UNAME, names.as_mut_ptr() as c_long, 0, 0, 0, 0, 0) } != 0 {
+    if unsafe { raw_syscall6(SYS_uname, names.as_mut_ptr() as c_long, 0, 0, 0, 0, 0) } != 0 {
         return false;
     }
     let field = |i: usize| {
@@ -230,8 +225,9 @@ fn fill(fd: c_long, file: File) -> bool {
     // SAFETY: пишет в собственный memfd из живого буфера.
     unsafe {
         let len = text.len as c_long;
+        let [a, b, c] = offset_args(text.len as u64);
         raw_syscall6(SYS_pwrite64, fd, text.bytes.as_ptr() as c_long, len, 0, 0, 0) == len
-            && raw_syscall6(SYS_ftruncate, fd, len, 0, 0, 0, 0) == 0
+            && raw_syscall6(SYS_ftruncate, fd, a, b, c, 0, 0) == 0
     }
 }
 
@@ -268,7 +264,7 @@ pub unsafe fn open(path: *const c_char, flags: c_int) -> c_int {
         return -1;
     }
     // SAFETY: имя оканчивается нулём.
-    let fd = unsafe { raw_syscall6(SYS_MEMFD_CREATE, c"god-proc".as_ptr() as c_long, MFD_CLOEXEC, 0, 0, 0, 0) };
+    let fd = unsafe { raw_syscall6(SYS_memfd_create, c"god-proc".as_ptr() as c_long, MFD_CLOEXEC, 0, 0, 0, 0) };
     if fd < 0 {
         return -1;
     }
@@ -353,28 +349,26 @@ unsafe fn rewound_stream(stream: *mut c_void) {
     set_errno(saved);
 }
 
-unsafe fn seek_stream(real: *mut c_void, stream: *mut c_void, offset: c_long, whence: c_int) -> c_int {
-    // SAFETY: fseek, fseeko и fseeko64 на AArch64 имеют одну подпись.
-    unsafe {
-        if offset == 0 && whence == 0 {
-            rewound_stream(stream);
-        }
-        let real: unsafe extern "C" fn(*mut c_void, c_long, c_int) -> c_int = core::mem::transmute(real);
-        real(stream, offset, whence)
-    }
-}
-
 macro_rules! seek_stream_hooks {
-    ($($name:ident $symbol:literal),*) => {$(
+    ($($name:ident $symbol:literal $offset:ty),*) => {$(
         #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn $name(stream: *mut c_void, offset: c_long, whence: c_int) -> c_int {
+        pub unsafe extern "C" fn $name(stream: *mut c_void, offset: $offset, whence: c_int) -> c_int {
             static REAL: core::sync::atomic::AtomicPtr<c_void> = core::sync::atomic::AtomicPtr::new(core::ptr::null_mut());
             // SAFETY: имя принадлежит функции glibc с этой же подписью.
-            unsafe { seek_stream(crate::glibc_io::load_sym(&REAL, $symbol.as_ptr()), stream, offset, whence) }
+            unsafe {
+                if offset == 0 && whence == 0 {
+                    rewound_stream(stream);
+                }
+                let real = crate::glibc_io::load_sym(&REAL, $symbol.as_ptr());
+                let real: unsafe extern "C" fn(*mut c_void, $offset, c_int) -> c_int = core::mem::transmute(real);
+                real(stream, offset, whence)
+            }
         }
     )*};
 }
-seek_stream_hooks!(fseek c"fseek", fseeko c"fseeko", fseeko64 c"fseeko64");
+seek_stream_hooks!(fseek c"fseek" c_long, fseeko c"fseeko" c_long, fseeko64 c"fseeko64" i64);
+#[cfg(target_pointer_width = "32")]
+seek_stream_hooks!(__fseeko64 c"__fseeko64" i64);
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lseek(fd: c_int, offset: c_long, whence: c_int) -> c_long {
@@ -382,11 +376,14 @@ pub unsafe extern "C" fn lseek(fd: c_int, offset: c_long, whence: c_int) -> c_lo
         rewound(fd);
     }
     // SAFETY: аргументы передаются без изменений.
-    unsafe { syscall3(SYS_LSEEK, fd.into(), offset, whence.into()) }
+    unsafe { syscall3(SYS_lseek, fd.into(), offset, whence.into()) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lseek64(fd: c_int, offset: c_long, whence: c_int) -> c_long {
-    // SAFETY: на AArch64 это та же функция.
-    unsafe { lseek(fd, offset, whence) }
+pub unsafe extern "C" fn lseek64(fd: c_int, offset: i64, whence: c_int) -> i64 {
+    if offset == 0 && whence == 0 {
+        rewound(fd);
+    }
+    // SAFETY: аргументы передаются без изменений.
+    unsafe { seek(fd.into(), offset, whence.into()) }
 }

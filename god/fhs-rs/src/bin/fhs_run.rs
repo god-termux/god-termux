@@ -31,7 +31,6 @@ fn panic(_info: &core::panic::PanicInfo) -> ! {
 #[unsafe(no_mangle)]
 pub extern "C" fn rust_eh_personality() {}
 
-const AUDIT_ARCH_AARCH64: u32 = 0xc000_00b7;
 const PR_SET_NO_NEW_PRIVS: c_long = 38;
 
 const SECCOMP_SET_MODE_FILTER: c_long = 1;
@@ -155,13 +154,11 @@ struct Iovec {
 struct Msghdr {
     msg_name: *mut c_void,
     msg_namelen: u32,
-    __pad1: u32,
     msg_iov: *mut Iovec,
     msg_iovlen: usize,
     msg_control: *mut c_void,
     msg_controllen: usize,
     msg_flags: c_int,
-    __pad2: c_int,
 }
 
 #[repr(C)]
@@ -170,8 +167,11 @@ struct CmsghdrFd {
     cmsg_level: c_int,
     cmsg_type: c_int,
     fd: c_int,
-    __pad: c_int,
 }
+
+/// `CMSG_LEN(sizeof(int))` и `CMSG_SPACE(sizeof(int))`.
+const CMSG_LEN: usize = size_of::<usize>() + 12;
+const CMSG_SPACE: usize = CMSG_LEN.next_multiple_of(size_of::<usize>());
 
 #[repr(C)]
 struct SockaddrUn {
@@ -189,8 +189,8 @@ struct PollFd {
 const _: () = assert!(core::mem::size_of::<SeccompNotif>() == 80);
 const _: () = assert!(core::mem::size_of::<SeccompNotifResp>() == 24);
 const _: () = assert!(core::mem::size_of::<SeccompNotifAddfd>() == 24);
-const _: () = assert!(core::mem::size_of::<Msghdr>() == 56);
-const _: () = assert!(core::mem::size_of::<CmsghdrFd>() == 24);
+const _: () = assert!(core::mem::size_of::<Msghdr>() == if cfg!(target_pointer_width = "64") { 56 } else { 28 });
+const _: () = assert!(core::mem::size_of::<CmsghdrFd>() == CMSG_SPACE);
 const _: () = assert!(core::mem::size_of::<SockaddrUn>() == 110);
 
 #[inline(always)]
@@ -215,22 +215,19 @@ unsafe fn send_fd(sock: c_int, fd: c_int) -> isize {
         iov_len: 1,
     };
     let mut cb = CmsghdrFd {
-        cmsg_len: 20, // CMSG_LEN(sizeof(int))
+        cmsg_len: CMSG_LEN,
         cmsg_level: SOL_SOCKET,
         cmsg_type: SCM_RIGHTS,
         fd,
-        __pad: 0,
     };
     let msg = Msghdr {
         msg_name: ptr::null_mut(),
         msg_namelen: 0,
-        __pad1: 0,
         msg_iov: &mut io,
         msg_iovlen: 1,
         msg_control: (&mut cb as *mut CmsghdrFd) as *mut c_void,
-        msg_controllen: 24, // CMSG_SPACE(sizeof(int))
+        msg_controllen: CMSG_SPACE,
         msg_flags: 0,
-        __pad2: 0,
     };
     unsafe { syscall3(SYS_sendmsg, sock as c_long, (&msg as *const Msghdr) as c_long, 0) as isize }
 }
@@ -246,18 +243,15 @@ unsafe fn recv_fd(sock: c_int) -> c_int {
         cmsg_level: 0,
         cmsg_type: 0,
         fd: -1,
-        __pad: 0,
     };
     let mut msg = Msghdr {
         msg_name: ptr::null_mut(),
         msg_namelen: 0,
-        __pad1: 0,
         msg_iov: &mut io,
         msg_iovlen: 1,
         msg_control: (&mut cb as *mut CmsghdrFd) as *mut c_void,
-        msg_controllen: 24,
+        msg_controllen: CMSG_SPACE,
         msg_flags: 0,
-        __pad2: 0,
     };
     let r = unsafe {
         syscall3(
@@ -267,7 +261,7 @@ unsafe fn recv_fd(sock: c_int) -> c_int {
             0,
         )
     };
-    if r <= 0 || msg.msg_controllen < 20 {
+    if r <= 0 || msg.msg_controllen < CMSG_LEN {
         return -1;
     }
     cb.fd
@@ -354,7 +348,7 @@ unsafe fn rdmem(pid: u32, mut addr: u64, buf: *mut u8, n: usize) -> isize {
     if mem < 0 {
         return -1;
     }
-    let k = unsafe { syscall4(SYS_pread64, mem, buf as c_long, n as c_long, addr as c_long) };
+    let k = unsafe { pread(mem, buf, n, addr) };
     let e = get_errno();
     let _ = unsafe { syscall1(SYS_close, mem) };
     set_errno(e);
@@ -421,7 +415,7 @@ unsafe fn wrmem(pid: u32, mut addr: u64, buf: *const u8, n: usize) -> i32 {
     if mem < 0 {
         return -1;
     }
-    let k = unsafe { syscall4(SYS_pwrite64, mem, buf as c_long, n as c_long, addr as c_long) };
+    let k = unsafe { pwrite(mem, buf, n, addr) };
     let _ = unsafe { syscall1(SYS_close, mem) };
     if k == (n as c_long) { 0 } else { -1 }
 }
@@ -539,6 +533,7 @@ unsafe fn handle_write(fd: c_int, rq: &SeccompNotif) -> bool {
         || nr == SYS_fchmodat
         || nr == SYS_fchownat
         || nr == SYS_utimensat
+        || nr == SYS_utimensat_time64
     {
         let m = unsafe { mapat(pid, a[1], &mut o1, &mut m1) };
         if m.is_null() {
@@ -564,14 +559,15 @@ unsafe fn handle_write(fd: c_int, rq: &SeccompNotif) -> bool {
         } else {
             let mut ts = [0u8; 32];
             let has = a[2] != 0;
-            if has && unsafe { rdmem(pid, a[2], ts.as_mut_ptr(), 32) } != 32 {
+            let size = if nr == SYS_utimensat { size_of::<[timespec; 2]>() } else { ts.len() };
+            if has && unsafe { rdmem(pid, a[2], ts.as_mut_ptr(), size) } != size as isize {
                 unsafe { reply(fd, rq, 0, EFAULT, false) };
                 return true;
             }
             let ts_ptr = if has { ts.as_ptr() as c_long } else { 0 };
             res = unsafe {
                 syscall4(
-                    SYS_utimensat,
+                    nr,
                     AT_FDCWD as c_long,
                     m as c_long,
                     ts_ptr,
@@ -767,13 +763,13 @@ unsafe fn needs_launcher(host: *const c_char) -> bool {
         let len = head[start..].iter().take_while(|&&b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n' | 0)).count();
         head[start + len] = 0;
         start
-    } else if head.starts_with(b"\x7fELF\x02") && n >= 64 {
-        let u16_at = |at: usize| u16::from_le_bytes([head[at], head[at + 1]]) as usize;
-        let u64_at = |at: usize| (0..8).fold(0usize, |v, i| v | (head[at + i] as usize) << (8 * i));
-        let (table, count) = (u64_at(32), u16_at(56).min(64));
-        let found = (0..count).filter_map(|i| table.checked_add(i * 56)).find(|&at| at <= 4095 - 56 && head[at..at + 4] == [3, 0, 0, 0]);
-        match found.map(|at| u64_at(at + 8)) {
-            Some(at) if at < 4000 => at,
+    } else if head.starts_with(&[0x7f, b'E', b'L', b'F', ELF_CLASS]) && n >= size_of::<ElfEhdr>() {
+        // SAFETY: чтение не выходит за `head`, а у полей нет запрещённых значений.
+        let header: ElfEhdr = unsafe { ptr::read_unaligned(head.as_ptr().cast()) };
+        let size = size_of::<ElfPhdr>();
+        let segments = (0..usize::from(header.e_phnum).min(64)).filter_map(|i| header.e_phoff.checked_add(i * size)).filter(|&at| at <= 4095 - size);
+        match segments.map(|at| unsafe { ptr::read_unaligned(head.as_ptr().add(at).cast::<ElfPhdr>()) }).find(|p| p.p_type == arch_loader::PT_INTERP) {
+            Some(p) if p.p_offset < 4000 => p.p_offset,
             _ => return false,
         }
     } else {
@@ -821,8 +817,8 @@ unsafe fn handle_exec(fd: c_int, rq: &SeccompNotif) {
 
     // Содержимое записки: путь и нулевой аргумент, который программа могла задать сама.
     let mut arg = [0u8; PATH_MAX];
-    let mut first = [0u8; 8];
-    if a[1] == 0 || unsafe { rdmem(pid, a[1], first.as_mut_ptr(), 8) } != 8 || unsafe { rdstr(pid, u64::from_ne_bytes(first), &mut arg) } != 0 {
+    let mut first = [0u8; size_of::<usize>()];
+    if a[1] == 0 || unsafe { rdmem(pid, a[1], first.as_mut_ptr(), first.len()) } != first.len() as isize || unsafe { rdstr(pid, usize::from_ne_bytes(first) as u64, &mut arg) } != 0 {
         arg[0] = 0;
     }
     let note = unsafe { syscall2(SYS_memfd_create, c"god-exec".as_ptr() as c_long, 1) };
@@ -858,7 +854,7 @@ unsafe fn handle_exec(fd: c_int, rq: &SeccompNotif) {
     }
 
     // Открытый заранее файл памяти указывает на прежнюю память и после запуска.
-    let at = untag(a[0]) as c_long;
+    let at = untag(a[0]);
     let used = unsafe { c_slice(short.as_ptr() as *const c_char) }.len() + 1;
     let mem = unsafe { syscall4(SYS_openat, AT_FDCWD as c_long, proc_path(pid, b"/mem").as_ptr() as c_long, (O_RDWR | O_CLOEXEC) as c_long, 0) };
     if mem < 0 {
@@ -869,35 +865,49 @@ unsafe fn handle_exec(fd: c_int, rq: &SeccompNotif) {
     };
     let (mut before, mut after) = ([0u8; 256], [0u8; 256]);
     let had = exe(&mut before);
-    let wrote = unsafe { syscall4(SYS_pwrite64, mem, short.as_ptr() as c_long, used as c_long, at) } == used as c_long;
+    let wrote = unsafe { pwrite(mem, short.as_ptr(), used, at) } == used as c_long;
     go();
     // Память после vfork общая с родителем: возвращаем путь, как только ядро его прочло.
     for turn in 0..if wrote { 4000 } else { 0 } {
         if exe(&mut after) != had || after != before {
             break;
         }
-        let mut state = [0u8; 4];
+        let mut state = [0u8; 8];
         let file = unsafe { syscall4(SYS_openat, AT_FDCWD as c_long, proc_path(pid, b"/syscall").as_ptr() as c_long, (O_RDONLY | O_CLOEXEC) as c_long, 0) };
         if file >= 0 {
-            let _ = unsafe { syscall3(SYS_read, file, state.as_mut_ptr() as c_long, 4) };
+            let _ = unsafe { syscall3(SYS_read, file, state.as_mut_ptr() as c_long, 8) };
             let _ = unsafe { syscall1(SYS_close, file) };
-            if state[0].is_ascii_digit() && &state != b"221 " {
+            let digits = state.iter().take_while(|b| b.is_ascii_digit());
+            if state[0].is_ascii_digit() && digits.fold(0, |v, b| v * 10 + c_long::from(b - b'0')) != SYS_execve {
                 break;
             }
         }
         // Первую миллисекунду без сна: запуск обычно успевает в неё уложиться.
         if turn > 200 {
-            let pause = [0i64, 50_000];
-            let _ = unsafe { syscall2(SYS_nanosleep, pause.as_ptr() as c_long, 0) };
+            let pause = timespec { tv_sec: 0, tv_nsec: 50_000 };
+            let _ = unsafe { syscall2(SYS_nanosleep, (&raw const pause) as c_long, 0) };
         }
     }
     if wrote {
-        let _ = unsafe { syscall4(SYS_pwrite64, mem, path.as_ptr() as c_long, used as c_long, at) };
+        let _ = unsafe { pwrite(mem, path.as_ptr(), used, at) };
     }
     let _ = unsafe { syscall1(SYS_close, mem) };
 }
 
 unsafe fn handle(fd: c_int, rq: &SeccompNotif) {
+    // Старый вызов разбирается как его замена. Если путь менять не нужно, ядро выполнит сам старый.
+    let old = core::array::from_fn(|i| rq.data.args[i] as c_long);
+    if let Some((nr, args)) = modern(rq.data.nr as c_long, old) {
+        let mut new = *rq;
+        new.data.nr = nr as c_int;
+        // Без расширения знака: выше 32 бит у таких программ пусто.
+        new.data.args = args.map(|v| v as c_ulong as u64);
+        return unsafe { handle_call(fd, &new) };
+    }
+    unsafe { handle_call(fd, rq) }
+}
+
+unsafe fn handle_call(fd: c_int, rq: &SeccompNotif) {
     let nr = rq.data.nr as c_long;
     let a = &rq.data.args;
     let pid = rq.pid;
@@ -1011,7 +1021,7 @@ unsafe fn handle(fd: c_int, rq: &SeccompNotif) {
         };
         if res < 0 {
             e = get_errno();
-        } else if unsafe { wrmem(pid, a[2], kst.as_ptr(), 128) } != 0 {
+        } else if unsafe { wrmem(pid, a[2], kst.as_ptr(), size_of::<Stat>()) } != 0 {
             e = EFAULT;
         }
     } else if nr == SYS_statx {
@@ -1252,7 +1262,7 @@ pub unsafe extern "C" fn main(argc: c_int, argv: *mut *mut c_char) -> c_int {
     let _ = unsafe { syscall1(SYS_close, sp[1] as c_long) };
     let _ = unsafe { syscall5(SYS_prctl, PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) };
 
-    const FILTER_LEN: usize = 9 + NRS.len() * 2 + 1;
+    const FILTER_LEN: usize = 9 + (NRS.len() + OLD_PATH_CALLS.len()) * 2 + 1;
     let mut f = [SockFilter {
         code: 0,
         jt: 0,
@@ -1264,7 +1274,7 @@ pub unsafe extern "C" fn main(argc: c_int, argv: *mut *mut c_char) -> c_int {
     // offsetof(seccomp_data, arch) == 4, instruction_pointer == 8, nr == 0
     f[k] = bpf_stmt(BPF_LD | BPF_W | BPF_ABS, 4);
     k += 1;
-    f[k] = bpf_jump(BPF_JMP | BPF_JEQ | BPF_K, AUDIT_ARCH_AARCH64, 1, 0);
+    f[k] = bpf_jump(BPF_JMP | BPF_JEQ | BPF_K, AUDIT_ARCH, 1, 0);
     k += 1;
     f[k] = bpf_stmt(BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
     k += 1;
@@ -1283,7 +1293,7 @@ pub unsafe extern "C" fn main(argc: c_int, argv: *mut *mut c_char) -> c_int {
 
     f[k] = bpf_stmt(BPF_LD | BPF_W | BPF_ABS, 0);
     k += 1;
-    for &nr in &NRS {
+    for &nr in NRS.iter().chain(OLD_PATH_CALLS) {
         f[k] = bpf_jump(BPF_JMP | BPF_JEQ | BPF_K, nr, 0, 1);
         k += 1;
         f[k] = bpf_stmt(BPF_RET | BPF_K, SECCOMP_RET_USER_NOTIF);

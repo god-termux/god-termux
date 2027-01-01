@@ -90,8 +90,7 @@ unsafe fn fast_open(d: c_int, mut p: *const c_char, flags: c_int, mode: mode_t) 
 #[inline(always)]
 unsafe fn extract_open_mode(flags: c_int, ap: &core::ffi::VaList) -> mode_t {
     if (flags & O_CREAT) != 0 || (flags & O_TMPFILE) == O_TMPFILE {
-        let mut va = unsafe { Aarch64VaList::from_valist(ap) };
-        (unsafe { va.next_usize() }) as mode_t
+        unsafe { ap.clone().next_arg::<mode_t>() }
     } else {
         0
     }

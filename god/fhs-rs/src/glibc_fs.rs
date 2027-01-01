@@ -58,7 +58,7 @@ hooks! {
     mknodat(d: c_int, @path, mode: mode_t, dev: u64,) -> c_int;
     creat(@path, mode: mode_t,) -> c_int;
     creat64(@path, mode: mode_t,) -> c_int;
-    truncate(@path, len: i64,) -> c_int;
+    truncate(@path, len: c_long,) -> c_int;
     truncate64(@path, len: i64,) -> c_int;
     chmod(@path, mode: mode_t,) -> c_int;
     lchmod(@path, mode: mode_t,) -> c_int;
@@ -98,6 +98,21 @@ hooks! {
     posix_spawn_file_actions_addopen(fa: Any, fd: c_int, @path, flags: c_int, mode: mode_t,) -> c_int;
     posix_spawn_file_actions_addchdir_np(fa: Any, @path,) -> c_int;
     posix_spawn_file_actions_addchdir(fa: Any, @path,) -> c_int;
+}
+
+// Программы для 32 бит, собранные со временем после 2038 года, зовут эти имена.
+#[cfg(target_pointer_width = "32")]
+hooks! {
+    __stat64_time64(@path, buf: Any,) -> c_int;
+    __lstat64_time64(@path, buf: Any,) -> c_int;
+    __fstatat64_time64(d: c_int, @path, buf: Any, flags: c_int,) -> c_int;
+    __utime64(@path, times: Any,) -> c_int;
+    __utimes64(@path, times: Any,) -> c_int;
+    __lutimes64(@path, times: Any,) -> c_int;
+    __futimesat64(d: c_int, @path, times: Any,) -> c_int;
+    __utimensat64(d: c_int, @path, times: Any, flags: c_int,) -> c_int;
+    __ftw64_time64(@path, visit: Any, fds: c_int,) -> c_int;
+    __nftw64_time64(@path, visit: Any, fds: c_int, flags: c_int,) -> c_int;
 }
 
 // ------------------------------------------------------------------ guest view of host paths
@@ -350,6 +365,13 @@ unsafe extern "C" fn glob64(pattern: Path, flags: c_int, error: Any, out: *mut G
     unsafe { guest_glob(real, pattern, flags, error, out) }
 }
 
+#[cfg(target_pointer_width = "32")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn __glob64_time64(pattern: Path, flags: c_int, error: Any, out: *mut Glob) -> c_int {
+    let real = real!(__glob64_time64: (Path, c_int, Any, *mut Glob) -> c_int);
+    unsafe { guest_glob(real, pattern, flags, error, out) }
+}
+
 // ------------------------------------------------------------------ temporary files
 
 /// Calls `f` with the mapped template and copies the generated last component back.
@@ -483,8 +505,8 @@ pub unsafe extern "C" fn shm_unlink(name: Path) -> c_int {
     unsafe { crate::glibc_io::unlink(path.as_ptr() as Path) }
 }
 
-/// `sem_t` в glibc для arm64.
-const SEM_SIZE: usize = 32;
+/// `sem_t` в glibc.
+const SEM_SIZE: usize = if cfg!(target_pointer_width = "64") { 32 } else { 16 };
 
 /// Именованные семафоры glibc тоже держит в `/dev/shm` и открывает их мимо этой библиотеки.
 #[unsafe(no_mangle)]
@@ -523,8 +545,8 @@ pub unsafe extern "C" fn sem_open(name: Path, flags: c_int, mode: mode_t, value:
                 if unsafe { syscall3(SYS_lseek, fd as c_long, 0, 2) } >= SEM_SIZE as c_long {
                     return unsafe { sem_map(fd, true) };
                 }
-                let pause = [0i64, 1_000_000];
-                unsafe { syscall4(SYS_nanosleep, pause.as_ptr() as c_long, 0, 0, 0) };
+                let pause = timespec { tv_sec: 0, tv_nsec: 1_000_000 };
+                unsafe { syscall4(SYS_nanosleep, (&raw const pause) as c_long, 0, 0, 0) };
             }
             unsafe { syscall1(SYS_close, fd as c_long) };
             set_errno(EINVAL);
@@ -811,4 +833,9 @@ macro_rules! fts {
 fts! {
     fts_open fts_read fts_children fts_close;
     fts64_open fts64_read fts64_children fts64_close;
+}
+
+#[cfg(target_pointer_width = "32")]
+fts! {
+    __fts64_open_time64 __fts64_read_time64 __fts64_children_time64 __fts64_close_time64;
 }

@@ -71,9 +71,9 @@ unsafe fn close(fd: c_int) {
 }
 
 fn now() -> i64 {
-    let mut time = [0i64; 2];
+    let mut time = [0 as c_long; 2];
     unsafe { syscall2(SYS_clock_gettime, 0, time.as_mut_ptr() as c_long) };
-    time[0]
+    time[0].into()
 }
 
 fn pid() -> c_int {
@@ -121,7 +121,7 @@ impl Index {
                     return None;
                 }
             }
-            let list = if syscall2(SYS_ftruncate, fd.into(), INDEX as c_long) == 0 { syscall6(SYS_mmap, 0, INDEX as c_long, 3, 1, fd.into(), 0) } else { -1 };
+            let list = if ftruncate(fd.into(), INDEX as u64) == 0 { syscall6(SYS_mmap, 0, INDEX as c_long, 3, 1, fd.into(), 0) } else { -1 };
             if list == -1 {
                 close(fd);
                 return None;
@@ -217,7 +217,7 @@ pub unsafe extern "C" fn shmget(key: c_int, size: usize, flags: c_int) -> c_int 
     if fd < 0 {
         return -1;
     }
-    let grown = unsafe { syscall2(SYS_ftruncate, fd.into(), size.next_multiple_of(PAGE) as c_long) };
+    let grown = unsafe { ftruncate(fd.into(), size.next_multiple_of(PAGE) as u64) };
     unsafe { close(fd) };
     if grown != 0 {
         unsafe { open_segment(id, -1) };
@@ -334,8 +334,10 @@ pub unsafe extern "C" fn shmdt(at: *const c_void) -> c_int {
     0
 }
 
-/// `struct shmid_ds` в glibc для arm64.
+/// `struct shmid_ds` в glibc.
+#[cfg(target_pointer_width = "64")]
 #[repr(C)]
+#[derive(Default)]
 pub struct ShmidDs {
     key: c_int,
     uid: u32,
@@ -356,7 +358,40 @@ pub struct ShmidDs {
     more: [u64; 2],
 }
 
-const _: () = assert!(size_of::<ShmidDs>() == 112);
+#[cfg(target_pointer_width = "32")]
+#[repr(C)]
+#[derive(Default)]
+pub struct ShmidDs {
+    key: c_int,
+    uid: u32,
+    gid: u32,
+    creator_uid: u32,
+    creator_gid: u32,
+    mode: u32,
+    turn: u16,
+    pad: u16,
+    spare: [u32; 2],
+    size: usize,
+    attached: c_long,
+    attached_high: c_long,
+    detached: c_long,
+    detached_high: c_long,
+    changed: c_long,
+    changed_high: c_long,
+    creator: c_int,
+    last: c_int,
+    users: core::ffi::c_ulong,
+    more: [u32; 2],
+}
+
+const _: () = assert!(size_of::<ShmidDs>() == if cfg!(target_pointer_width = "64") { 112 } else { 84 });
+
+/// Время из 64-битных чисел стоит на тех же местах: в `ShmidDs` это пары половин.
+#[cfg(target_pointer_width = "32")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn __shmctl64(id: c_int, command: c_int, out: *mut ShmidDs) -> c_int {
+    unsafe { shmctl(id, command, out) }
+}
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn shmctl(id: c_int, command: c_int, out: *mut ShmidDs) -> c_int {
@@ -392,8 +427,9 @@ pub unsafe extern "C" fn shmctl(id: c_int, command: c_int, out: *mut ShmidDs) ->
             let mode = s.mode | if s.state == DOOMED { SHM_DEST } else { 0 };
             unsafe {
                 *out = ShmidDs {
-                    key: s.key, uid: s.uid, gid: s.gid, creator_uid: s.uid, creator_gid: s.gid, mode, turn: s.turn as u16, pad: [0; 3], spare: [0; 2],
-                    size: s.size, attached: s.attached, detached: s.detached, changed: s.changed, creator: s.creator, last: s.last, users, more: [0; 2],
+                    key: s.key, uid: s.uid, gid: s.gid, creator_uid: s.uid, creator_gid: s.gid, mode, turn: s.turn as u16,
+                    size: s.size as _, attached: s.attached as _, detached: s.detached as _, changed: s.changed as _, creator: s.creator, last: s.last, users: users as _,
+                    ..ShmidDs::default()
                 };
             }
         }

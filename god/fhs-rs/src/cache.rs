@@ -50,7 +50,7 @@ unsafe fn fc_init() {
         return;
     }
     let total = (FSLOTS * core::mem::size_of::<FSlot>()) as c_long;
-    if unsafe { syscall2(SYS_ftruncate, fd, total) } != 0 {
+    if unsafe { ftruncate(fd, total as u64) } != 0 {
         let _ = unsafe { syscall1(SYS_close, fd) };
         return;
     }
@@ -114,7 +114,7 @@ pub unsafe fn fc_get(st: &Stat) -> i32 {
             && dev == st.st_dev
             && ino == st.st_ino
             && size == (st.st_size as u64)
-            && ms == st.st_mtim.tv_sec
+            && ms == i64::from(st.st_mtim.tv_sec)
             && mns == (st.st_mtim.tv_nsec as u32)
         {
             return kind as i32;
@@ -162,7 +162,7 @@ pub unsafe fn fc_put(st: &Stat, kind: i32) {
         core::ptr::write_volatile(&mut t.dev, st.st_dev);
         core::ptr::write_volatile(&mut t.ino, st.st_ino);
         core::ptr::write_volatile(&mut t.size, st.st_size as u64);
-        core::ptr::write_volatile(&mut t.ms, st.st_mtim.tv_sec);
+        core::ptr::write_volatile(&mut t.ms, st.st_mtim.tv_sec.into());
         core::ptr::write_volatile(&mut t.mns, st.st_mtim.tv_nsec as u32);
     }
     t.seq.store(a.wrapping_add(2), Ordering::Release);

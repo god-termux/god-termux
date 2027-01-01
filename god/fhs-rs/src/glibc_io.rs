@@ -1,7 +1,9 @@
 //! glibc filesystem, PTY/termios, `popen`/`pclose`, and `SIGSYS -> ENOSYS` hooks (`libfhs-glibc.so`).
 
 use crate::exec::posix_spawn;
-use crate::fast::{fhs_fast_active, fhs_sys5, fhs_tagged};
+#[cfg(target_pointer_width = "64")]
+use crate::fast::fhs_sys5;
+use crate::fast::{fhs_fast_active, fhs_tagged};
 use crate::fhsmap::{fhs_arch_mode, fmap};
 use crate::proc;
 use crate::sys::*;
@@ -31,7 +33,7 @@ pub unsafe fn load_sym(slot: &AtomicPtr<c_void>, sym: *const c_char) -> *mut c_v
 
 // ------------------------------------------------------------------ PTY / legacy termios fallback
 // Android allows legacy TCGETS/TCSETS on app PTYs while blocking glibc's newer TCGETS2/TCSETS2.
-// glibc's `struct termios` on AArch64 is 60 bytes:
+// glibc's `struct termios` is 60 bytes on every supported CPU:
 //   0..4: c_iflag, 4..8: c_oflag, 8..12: c_cflag, 12..16: c_lflag,
 //   16: c_line, 17..49: c_cc[32], 52..56: c_ispeed, 56..60: c_ospeed.
 const TCGETS: c_ulong = 0x5401;
@@ -222,8 +224,7 @@ fn omode(fl: c_int, m: mode_t) -> mode_t {
 #[inline(always)]
 unsafe fn va_mode(fl: c_int, ap: &core::ffi::VaList) -> mode_t {
     if (fl & O_CREAT) != 0 || (fl & O_TMPFILE) == O_TMPFILE {
-        let mut va = unsafe { Aarch64VaList::from_valist(ap) };
-        (unsafe { va.next_usize() }) as mode_t
+        unsafe { ap.clone().next_arg::<mode_t>() }
     } else {
         0
     }
@@ -783,6 +784,28 @@ pub unsafe extern "C" fn pclose(f: *mut c_void) -> c_int {
 }
 
 // ------------------------------------------------------------------ Legacy & _FORTIFY wrappers
+/// На 32 битах `struct stat` в glibc не такая, как в ядре, поэтому её заполняет сама glibc.
+#[cfg(target_pointer_width = "32")]
+macro_rules! old_stat {
+    ($($old:ident => $new:ident($($a:ident: $t:ty),*);)+) => {$(
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $old(_v: c_int, $($a: $t),*) -> c_int {
+            unsafe { $new($($a),*) }
+        }
+    )+};
+}
+
+#[cfg(target_pointer_width = "32")]
+old_stat! {
+    __xstat => stat(p: *const c_char, s: *mut Stat);
+    __xstat64 => stat64(p: *const c_char, s: *mut Stat);
+    __lxstat => lstat(p: *const c_char, s: *mut Stat);
+    __lxstat64 => lstat64(p: *const c_char, s: *mut Stat);
+    __fxstatat => fstatat(d: c_int, p: *const c_char, s: *mut Stat, f: c_int);
+    __fxstatat64 => fstatat64(d: c_int, p: *const c_char, s: *mut Stat, f: c_int);
+}
+
+#[cfg(target_pointer_width = "64")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn __xstat(_v: c_int, mut p: *const c_char, s: *mut Stat) -> c_int {
     let mut b = [0 as c_char; PATH_MAX];
@@ -790,6 +813,7 @@ pub unsafe extern "C" fn __xstat(_v: c_int, mut p: *const c_char, s: *mut Stat) 
     unsafe { fhs_sys5(SYS_newfstatat, AT_FDCWD as c_long, p as c_long, s as c_long, 0, 0) as c_int }
 }
 
+#[cfg(target_pointer_width = "64")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn __xstat64(_v: c_int, mut p: *const c_char, s: *mut Stat) -> c_int {
     let mut b = [0 as c_char; PATH_MAX];
@@ -797,6 +821,7 @@ pub unsafe extern "C" fn __xstat64(_v: c_int, mut p: *const c_char, s: *mut Stat
     unsafe { fhs_sys5(SYS_newfstatat, AT_FDCWD as c_long, p as c_long, s as c_long, 0, 0) as c_int }
 }
 
+#[cfg(target_pointer_width = "64")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn __lxstat(_v: c_int, mut p: *const c_char, s: *mut Stat) -> c_int {
     let mut b = [0 as c_char; PATH_MAX];
@@ -813,6 +838,7 @@ pub unsafe extern "C" fn __lxstat(_v: c_int, mut p: *const c_char, s: *mut Stat)
     }
 }
 
+#[cfg(target_pointer_width = "64")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn __lxstat64(_v: c_int, mut p: *const c_char, s: *mut Stat) -> c_int {
     let mut b = [0 as c_char; PATH_MAX];
@@ -829,6 +855,7 @@ pub unsafe extern "C" fn __lxstat64(_v: c_int, mut p: *const c_char, s: *mut Sta
     }
 }
 
+#[cfg(target_pointer_width = "64")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn __fxstatat(
     _v: c_int,
@@ -851,6 +878,7 @@ pub unsafe extern "C" fn __fxstatat(
     }
 }
 
+#[cfg(target_pointer_width = "64")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn __fxstatat64(
     _v: c_int,
@@ -1052,25 +1080,29 @@ pub unsafe extern "C" fn dlopen(mut p: *const c_char, fl: c_int) -> *mut c_void 
 }
 
 // ------------------------------------------------------------------ SIGSYS -> ENOSYS
-// Verified glibc AArch64 struct layouts:
-//   struct sigaction: size 152, sa_sigaction @ 0, sa_mask @ 8 (128 bytes), sa_flags @ 136 (c_int), sa_restorer @ 144
-//   siginfo_t: si_code @ 8 (i32), si_syscall @ 24 (i32)
-//   ucontext_t: uc_mcontext.regs @ 184 (u64[31])
+// `siginfo_t`: si_code @ 8. The registers of `ucontext_t` are described in `arch/`.
 const SIGSYS: c_int = 31;
 const SA_SIGINFO: c_int = 4;
 const SA_NODEFER: c_int = 0x4000_0000;
 const SYS_SECCOMP_SI_CODE: c_int = 1;
 
+/// `sigset_t`: 128 bytes of machine words, the signals are in the first ones.
+type SigSet = [c_ulong; 128 / size_of::<c_ulong>()];
+
+fn without_sigsys(mut set: SigSet) -> SigSet {
+    set[0] &= !(1 << (SIGSYS - 1));
+    set
+}
+
 #[repr(C)]
 struct GlibcSigaction {
     sa_handler: usize,
-    sa_mask: [u64; 16],
+    sa_mask: SigSet,
     sa_flags: c_int,
-    __pad: c_int,
     sa_restorer: usize,
 }
 
-const _: () = assert!(core::mem::size_of::<GlibcSigaction>() == 152);
+const _: () = assert!(size_of::<GlibcSigaction>() == if cfg!(target_pointer_width = "64") { 152 } else { 140 });
 
 static FHS_SIGSYS_ON: AtomicI32 = AtomicI32::new(0);
 static FHS_SIGSYS_LOG: AtomicI32 = AtomicI32::new(0);
@@ -1084,8 +1116,10 @@ unsafe extern "C" fn fhs_sigsys_handler(_sig: c_int, si: *mut u8, uc: *mut u8) {
     if si_code != SYS_SECCOMP_SI_CODE {
         return;
     }
-    if FHS_SIGSYS_LOG.load(Ordering::Relaxed) != 0 {
-        let nr = unsafe { *(si.add(24) as *const i32) } as u32;
+    let (number, args) = unsafe { blocked_call(si, uc) };
+    let answer = unsafe { old_call(number, args) };
+    if answer.is_none() && FHS_SIGSYS_LOG.load(Ordering::Relaxed) != 0 {
+        let nr = number as u32;
         let mut msg = [0u8; 64];
         let head = b"fhs: SIGSYS syscall ";
         msg[..head.len()].copy_from_slice(head);
@@ -1111,10 +1145,7 @@ unsafe extern "C" fn fhs_sigsys_handler(_sig: c_int, si: *mut u8, uc: *mut u8) {
         n += tail.len();
         unsafe { write_stderr(&msg[..n]) };
     }
-    let regs0 = unsafe { uc.add(184) as *mut u64 };
-    unsafe {
-        *regs0 = (-(ENOSYS as i64)) as u64;
-    }
+    unsafe { set_result(uc, answer.unwrap_or(-(ENOSYS as c_long))) };
 }
 
 pub unsafe fn fhs_sigsys_init() {
@@ -1137,9 +1168,8 @@ pub unsafe fn fhs_sigsys_init() {
         unsafe { core::mem::transmute(real) };
     let sa = GlibcSigaction {
         sa_handler: fhs_sigsys_handler as *const () as usize,
-        sa_mask: [0; 16],
+        sa_mask: [0; _],
         sa_flags: SA_SIGINFO | SA_NODEFER,
-        __pad: 0,
         sa_restorer: 0,
     };
     if unsafe { f(SIGSYS, &sa, ptr::null_mut()) } == 0 {
@@ -1167,7 +1197,7 @@ pub unsafe extern "C" fn sigaction(
     }
     // Обработчик с SIGSYS в маске погиб бы на первом закрытом вызове.
     let mut mine = unsafe { ptr::read(act as *const GlibcSigaction) };
-    mine.sa_mask[0] &= !(1 << (SIGSYS - 1));
+    mine.sa_mask = without_sigsys(mine.sa_mask);
     unsafe { f(sig, (&raw const mine).cast(), old) }
 }
 
@@ -1184,26 +1214,28 @@ pub unsafe extern "C" fn signal(sig: c_int, h: usize) -> usize {
 
 /// Пока SIGSYS заблокирован, ядро не зовёт обработчик, а убивает программу. libuv и Python блокируют
 /// все сигналы на время запуска дочернего процесса, поэтому SIGSYS из маски убирается.
-unsafe fn mask_without_sigsys(real: *mut c_void, how: c_int, set: *const u64, old: *mut u64) -> c_int {
+unsafe fn mask_without_sigsys(real: *mut c_void, how: c_int, set: *const SigSet, old: *mut SigSet) -> c_int {
     const SIG_UNBLOCK: c_int = 1;
-    let f: unsafe extern "C" fn(c_int, *const u64, *mut u64) -> c_int = unsafe { core::mem::transmute(real) };
+    let f: unsafe extern "C" fn(c_int, *const SigSet, *mut SigSet) -> c_int = unsafe { core::mem::transmute(real) };
     if set.is_null() || how == SIG_UNBLOCK || FHS_SIGSYS_ON.load(Ordering::Acquire) == 0 {
         return unsafe { f(how, set, old) };
     }
-    // sigset_t занимает 128 байт, сигналы лежат в первых восьми.
-    let mut mine = [0u64; 16];
-    mine[0] = unsafe { *set } & !(1 << (SIGSYS - 1));
-    unsafe { f(how, mine.as_ptr(), old) }
+    // Ядро и glibc читают только сами сигналы, программа могла передать и короткий набор.
+    let mut mine: SigSet = [0; _];
+    const SIGNALS: usize = 8 / size_of::<c_ulong>();
+    unsafe { ptr::copy_nonoverlapping(set as *const c_ulong, mine.as_mut_ptr(), SIGNALS) };
+    let mine = without_sigsys(mine);
+    unsafe { f(how, &mine, old) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sigprocmask(how: c_int, set: *const u64, old: *mut u64) -> c_int {
+pub unsafe extern "C" fn sigprocmask(how: c_int, set: *const SigSet, old: *mut SigSet) -> c_int {
     static R: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
     unsafe { mask_without_sigsys(load_sym(&R, c"sigprocmask".as_ptr()), how, set, old) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn pthread_sigmask(how: c_int, set: *const u64, old: *mut u64) -> c_int {
+pub unsafe extern "C" fn pthread_sigmask(how: c_int, set: *const SigSet, old: *mut SigSet) -> c_int {
     static R: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
     unsafe { mask_without_sigsys(load_sym(&R, c"pthread_sigmask".as_ptr()), how, set, old) }
 }

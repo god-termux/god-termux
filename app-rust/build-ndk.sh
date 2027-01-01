@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Библиотека приложения на Linux x86_64 через Android NDK: ./build-ndk.sh aarch64|arm
+# Библиотека приложения на Linux x86_64 через Android NDK: ./build-ndk.sh aarch64|arm|x86_64|i686
 # Нужны ANDROID_NDK_HOME, dpkg-deb и цель Rust из bootstrap/arch.py.
 set -euo pipefail
 cd "$(dirname "$0")"
-arch=${1:?aarch64 или arm}
+arch=${1:?aarch64, arm, x86_64 или i686}
 ndk=${ANDROID_NDK_HOME:?путь к NDK}
 rust=$(python3 -c 'import sys; from bootstrap.arch import ARCHES; print(ARCHES[sys.argv[1]].rust)' "$arch")
 case $arch in arm) clang=armv7a-linux-androideabi28 ;; *) clang=${rust}28 ;; esac

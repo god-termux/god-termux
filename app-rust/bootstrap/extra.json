@@ -90,5 +90,97 @@
    "path": "termux-x11/pool/main/libx/libxkbcommon/libxkbcommon_1.13.3_arm.deb",
    "sha256": "17332d90d470097fd9c74036991b24548dac2fc7a8b640245ed5b0c88f43b44b"
   }
+ ],
+ "x86_64": [
+  {
+   "package": "abseil-cpp",
+   "version": "20260817.0",
+   "path": "termux-main/pool/main/a/abseil-cpp/abseil-cpp_20260817.0_x86_64.deb",
+   "sha256": "cdd59794ae695e8dbade2d718bf781bc95b1ef01ee159e7617e90d9bca1b2da5"
+  },
+  {
+   "package": "android-tools",
+   "version": "37.0.1",
+   "path": "termux-main/pool/main/a/android-tools/android-tools_37.0.1_x86_64.deb",
+   "sha256": "9c03d5b8776b4b7a8ba52a3f5963500941321e1c96829a9b4bd081bbd5fc7e5c"
+  },
+  {
+   "package": "brotli",
+   "version": "1.2.1",
+   "path": "termux-main/pool/main/b/brotli/brotli_1.2.1_x86_64.deb",
+   "sha256": "de652571f92e74c7f0cfe71e16cfc6ead340b184dda024614e6cab3048234142"
+  },
+  {
+   "package": "fmt",
+   "version": "1:12.2.1",
+   "path": "termux-main/pool/main/f/fmt/fmt_1:12.2.1_x86_64.deb",
+   "sha256": "e75b253085e16818082ddaa019ea58482503d039686968826a129a2345ea034d"
+  },
+  {
+   "package": "libc++",
+   "version": "30",
+   "path": "termux-main/pool/main/libc/libc++/libc++_30_x86_64.deb",
+   "sha256": "c9bcd9a8067a19c9c0e4893a72d314a2e37d6b67ce8dd05c67b9bbacad044b4f"
+  },
+  {
+   "package": "libprotobuf",
+   "version": "2:36.2-1",
+   "path": "termux-main/pool/main/libp/libprotobuf/libprotobuf_2:36.2-1_x86_64.deb",
+   "sha256": "d661707eeedbfa5ac16f37c36e79ffa17f8d9c7362ea7fba6a682fe86765f14e"
+  }
+ ],
+ "lib-x86_64": [
+  {
+   "package": "libxkbcommon",
+   "version": "1.13.3",
+   "path": "termux-x11/pool/main/libx/libxkbcommon/libxkbcommon_1.13.3_x86_64.deb",
+   "sha256": "c88a3da4b56e282b7dd0e4fe3089b0f7848a69dc1a30f819917c6d94d861342b"
+  }
+ ],
+ "i686": [
+  {
+   "package": "abseil-cpp",
+   "version": "20260817.0",
+   "path": "termux-main/pool/main/a/abseil-cpp/abseil-cpp_20260817.0_i686.deb",
+   "sha256": "4ad91f0ac81350d2da19551d166e977c3cb7078ebb55328eae71c6264e441c9f"
+  },
+  {
+   "package": "android-tools",
+   "version": "37.0.1",
+   "path": "termux-main/pool/main/a/android-tools/android-tools_37.0.1_i686.deb",
+   "sha256": "7966736a9464e7d7dbc5e80209801dd69431a0083ad37b7af1b643fe2c10c156"
+  },
+  {
+   "package": "brotli",
+   "version": "1.2.1",
+   "path": "termux-main/pool/main/b/brotli/brotli_1.2.1_i686.deb",
+   "sha256": "bb190f0821236e9caa8c85ac68f7f487c9a7d59f149c0e9beb85b846b74de9fc"
+  },
+  {
+   "package": "fmt",
+   "version": "1:12.2.1",
+   "path": "termux-main/pool/main/f/fmt/fmt_1:12.2.1_i686.deb",
+   "sha256": "83387b9b38c7c6660552db24e1309c6818e4cfbf7cd41a174fa8ecc3e574b38e"
+  },
+  {
+   "package": "libc++",
+   "version": "30",
+   "path": "termux-main/pool/main/libc/libc++/libc++_30_i686.deb",
+   "sha256": "99eaa2dc9b0c106c7626775905922d76102e07a1a537df04c2ac790557fe31c8"
+  },
+  {
+   "package": "libprotobuf",
+   "version": "2:36.2-1",
+   "path": "termux-main/pool/main/libp/libprotobuf/libprotobuf_2:36.2-1_i686.deb",
+   "sha256": "bd5af5412ecf9f2885a2ca528aa9bf08f6957b113c8d9231ee52f974d0815b67"
+  }
+ ],
+ "lib-i686": [
+  {
+   "package": "libxkbcommon",
+   "version": "1.13.3",
+   "path": "termux-x11/pool/main/libx/libxkbcommon/libxkbcommon_1.13.3_i686.deb",
+   "sha256": "0dfcaccb55f9f13051125178d6292d10675641cb1ee2a6c95b63da09072b7785"
+  }
  ]
 }

@@ -1,8 +1,19 @@
-//! Low-level Linux/AArch64 syscalls, libc externs, and ABI types for both Bionic and glibc.
+//! Low-level Linux syscalls, libc externs, and ABI types for both Bionic and glibc.
+//! Everything that depends on the CPU is in `arch/`.
 #![allow(dead_code, non_camel_case_types, non_upper_case_globals)]
 
-use core::arch::asm;
 use core::ffi::{c_char, c_int, c_long, c_ulong, c_void};
+
+#[cfg(target_arch = "aarch64")]
+#[path = "arch/aarch64.rs"]
+mod arch;
+#[cfg(target_arch = "arm")]
+#[path = "arch/arm.rs"]
+mod arch;
+#[cfg(target_arch = "x86_64")]
+#[path = "arch/x86_64.rs"]
+mod arch;
+pub use arch::*;
 
 pub const PATH_MAX: usize = 4096;
 pub const AT_FDCWD: c_int = -100;
@@ -20,11 +31,8 @@ pub const O_CREAT: c_int = 0x40;
 pub const O_EXCL: c_int = 0x80;
 pub const O_TRUNC: c_int = 0x200;
 pub const O_NONBLOCK: c_int = 0x800;
-pub const O_DIRECTORY: c_int = 0x4000;
-pub const O_NOFOLLOW: c_int = 0x8000;
 pub const O_CLOEXEC: c_int = 0x80000;
 pub const O_PATH: c_int = 0x200000;
-pub const O_TMPFILE: c_int = 0x404000;
 
 pub const PROT_READ: c_int = 1;
 pub const PROT_WRITE: c_int = 2;
@@ -45,16 +53,10 @@ pub const EXDEV: c_int = 18;
 pub const EPROTONOSUPPORT: c_int = 93;
 pub const EOPNOTSUPP: c_int = 95;
 pub const AT_EMPTY_PATH: c_int = 0x1000;
-pub const SYS_flock: c_long = 32;
-pub const SYS_fcntl: c_long = 25;
-pub const SYS_getpid: c_long = 172;
-pub const SYS_getuid: c_long = 174;
-pub const SYS_getgid: c_long = 176;
-pub const SYS_clock_gettime: c_long = 113;
-pub const SYS_memfd_create: c_long = 279;
-pub const RTLD_NEXT: *mut c_void = (-1isize) as *mut c_void;
+/// В 32-битном Android `-1` значит «искать везде», и перехват нашёл бы сам себя.
+pub const RTLD_NEXT: *mut c_void = if cfg!(all(target_pointer_width = "32", not(feature = "glibc"))) { -2isize } else { -1 } as *mut c_void;
 
-// Errno constants (Linux AArch64)
+// Errno constants
 pub const EPERM: c_int = 1;
 pub const ENOENT: c_int = 2;
 pub const EINTR: c_int = 4;
@@ -72,59 +74,6 @@ pub const EINVAL: c_int = 22;
 pub const ENOSYS: c_int = 38;
 pub const ELOOP: c_int = 40;
 
-// Linux AArch64 syscall numbers
-pub const SYS_ioctl: c_long = 29;
-pub const SYS_mkdirat: c_long = 34;
-pub const SYS_unlinkat: c_long = 35;
-pub const SYS_symlinkat: c_long = 36;
-pub const SYS_linkat: c_long = 37;
-pub const SYS_renameat: c_long = 38;
-pub const SYS_ftruncate: c_long = 46;
-pub const SYS_faccessat: c_long = 48;
-pub const SYS_chdir: c_long = 49;
-pub const SYS_fchmod: c_long = 52;
-pub const SYS_fchmodat: c_long = 53;
-pub const SYS_fchownat: c_long = 54;
-pub const SYS_openat: c_long = 56;
-pub const SYS_close: c_long = 57;
-pub const SYS_pipe2: c_long = 59;
-pub const SYS_read: c_long = 63;
-pub const SYS_getdents64: c_long = 61;
-pub const SYS_lseek: c_long = 62;
-pub const SYS_nanosleep: c_long = 101;
-pub const SYS_uname: c_long = 160;
-pub const SYS_write: c_long = 64;
-pub const SYS_pread64: c_long = 67;
-pub const SYS_pwrite64: c_long = 68;
-pub const SYS_ppoll: c_long = 73;
-pub const SYS_readlinkat: c_long = 78;
-pub const SYS_newfstatat: c_long = 79;
-pub const SYS_fstat: c_long = 80;
-pub const SYS_fsync: c_long = 82;
-pub const SYS_utimensat: c_long = 88;
-pub const SYS_exit: c_long = 93;
-pub const SYS_exit_group: c_long = 94;
-pub const SYS_setsid: c_long = 157;
-pub const SYS_prctl: c_long = 167;
-pub const SYS_socketpair: c_long = 199;
-pub const SYS_bind: c_long = 200;
-pub const SYS_connect: c_long = 203;
-pub const SYS_sendmsg: c_long = 211;
-pub const SYS_recvmsg: c_long = 212;
-pub const SYS_munmap: c_long = 215;
-pub const SYS_clone: c_long = 220;
-pub const SYS_execve: c_long = 221;
-pub const SYS_mmap: c_long = 222;
-pub const SYS_mprotect: c_long = 226;
-pub const SYS_wait4: c_long = 260;
-pub const SYS_process_vm_readv: c_long = 270;
-pub const SYS_process_vm_writev: c_long = 271;
-pub const SYS_renameat2: c_long = 276;
-pub const SYS_seccomp: c_long = 277;
-pub const SYS_statx: c_long = 291;
-pub const SYS_pidfd_open: c_long = 434;
-pub const SYS_pidfd_getfd: c_long = 438;
-pub const SYS_faccessat2: c_long = 439;
 
 pub type mode_t = u32;
 pub type uid_t = u32;
@@ -133,76 +82,96 @@ pub type pid_t = i32;
 pub type off_t = i64;
 pub type socklen_t = u32;
 
+/// Kernel time in the calls of this library: two machine words on every supported CPU.
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub struct timespec {
-    pub tv_sec: i64,
-    pub tv_nsec: i64,
+    pub tv_sec: c_long,
+    pub tv_nsec: c_long,
 }
 
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub struct timeval {
-    pub tv_sec: i64,
-    pub tv_usec: i64,
+    pub tv_sec: c_long,
+    pub tv_usec: c_long,
 }
 
-// Identical 128-byte layout on AArch64 Linux for both Bionic and glibc.
+// ELF of the CPU this library is built for.
+pub const ELF_CLASS: u8 = if cfg!(target_pointer_width = "64") { 2 } else { 1 };
+
 #[repr(C)]
 #[derive(Copy, Clone)]
-pub struct Stat {
-    pub st_dev: u64,
-    pub st_ino: u64,
-    pub st_mode: u32,
-    pub st_nlink: u32,
-    pub st_uid: u32,
-    pub st_gid: u32,
-    pub st_rdev: u64,
-    pub __pad1: u64,
-    pub st_size: i64,
-    pub st_blksize: i32,
-    pub __pad2: i32,
-    pub st_blocks: i64,
-    pub st_atim: timespec,
-    pub st_mtim: timespec,
-    pub st_ctim: timespec,
-    pub __glibc_reserved: [i32; 2],
+pub struct ElfEhdr {
+    pub e_ident: [u8; 16],
+    pub e_type: u16,
+    pub e_machine: u16,
+    pub e_version: u32,
+    pub e_entry: usize,
+    pub e_phoff: usize,
+    pub e_shoff: usize,
+    pub e_flags: u32,
+    pub e_ehsize: u16,
+    pub e_phentsize: u16,
+    pub e_phnum: u16,
+    pub e_shentsize: u16,
+    pub e_shnum: u16,
+    pub e_shstrndx: u16,
 }
 
 #[repr(C)]
-pub struct Aarch64VaList {
-    pub stack: *const usize,
-    pub gr_top: *const usize,
-    pub vr_top: *const usize,
-    pub gr_offs: i32,
-    pub vr_offs: i32,
+#[derive(Copy, Clone)]
+pub struct ElfPhdr {
+    pub p_type: u32,
+    #[cfg(target_pointer_width = "64")]
+    pub p_flags: u32,
+    pub p_offset: usize,
+    pub p_vaddr: usize,
+    pub p_paddr: usize,
+    pub p_filesz: usize,
+    pub p_memsz: usize,
+    #[cfg(target_pointer_width = "32")]
+    pub p_flags: u32,
+    pub p_align: usize,
 }
 
-impl Aarch64VaList {
-    #[inline]
-    pub unsafe fn from_valist(ap: &core::ffi::VaList) -> Self {
-        const {
-            assert!(
-                core::mem::size_of::<core::ffi::VaList>() == core::mem::size_of::<Aarch64VaList>()
-            );
-        }
-        unsafe { core::mem::transmute_copy(ap) }
-    }
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct ElfDyn {
+    pub d_tag: isize,
+    pub d_val: usize,
+}
 
-    #[inline]
-    pub unsafe fn next_usize(&mut self) -> usize {
-        if self.gr_offs < 0 {
-            let ptr = unsafe {
-                (self.gr_top as *const u8).offset(self.gr_offs as isize) as *const usize
-            };
-            self.gr_offs += 8;
-            unsafe { *ptr }
-        } else {
-            let ptr = self.stack;
-            self.stack = unsafe { self.stack.add(1) };
-            unsafe { *ptr }
-        }
-    }
+/// Reads at a 64-bit place of a file, however the CPU passes it.
+#[inline(always)]
+pub unsafe fn pread(fd: c_long, buf: *mut u8, size: usize, at: u64) -> c_long {
+    let [a, b, c] = offset_args(at);
+    unsafe { syscall6(SYS_pread64, fd, buf as c_long, size as c_long, a, b, c) }
+}
+
+#[inline(always)]
+pub unsafe fn pwrite(fd: c_long, buf: *const u8, size: usize, at: u64) -> c_long {
+    let [a, b, c] = offset_args(at);
+    unsafe { syscall6(SYS_pwrite64, fd, buf as c_long, size as c_long, a, b, c) }
+}
+
+/// `lseek` с 64-битным смещением.
+#[cfg(target_pointer_width = "64")]
+pub unsafe fn seek(fd: c_long, offset: i64, whence: c_long) -> i64 {
+    unsafe { syscall3(SYS_lseek, fd, offset, whence) }
+}
+
+#[cfg(target_pointer_width = "32")]
+pub unsafe fn seek(fd: c_long, offset: i64, whence: c_long) -> i64 {
+    let mut at = 0i64;
+    let r = unsafe { syscall6(SYS__llseek, fd, (offset >> 32) as c_long, offset as c_long, (&raw mut at) as c_long, whence, 0) };
+    if r < 0 { -1 } else { at }
+}
+
+#[inline(always)]
+pub unsafe fn ftruncate(fd: c_long, size: u64) -> c_long {
+    let [a, b, c] = offset_args(size);
+    unsafe { syscall4(SYS_ftruncate, fd, a, b, c) }
 }
 
 unsafe extern "C" {
@@ -251,33 +220,6 @@ pub fn set_errno(e: c_int) {
     unsafe {
         *errno_ptr() = e;
     }
-}
-
-#[inline(always)]
-pub unsafe fn raw_syscall6(
-    nr: c_long,
-    a0: c_long,
-    a1: c_long,
-    a2: c_long,
-    a3: c_long,
-    a4: c_long,
-    a5: c_long,
-) -> c_long {
-    let ret: c_long;
-    unsafe {
-        asm!(
-            "svc #0",
-            in("x8") nr,
-            inout("x0") a0 => ret,
-            in("x1") a1,
-            in("x2") a2,
-            in("x3") a3,
-            in("x4") a4,
-            in("x5") a5,
-            options(nostack)
-        );
-    }
-    ret
 }
 
 #[inline(always)]
