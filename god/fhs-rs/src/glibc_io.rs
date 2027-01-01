@@ -2,7 +2,7 @@
 
 use crate::exec::posix_spawn;
 use crate::fast::{fhs_fast_active, fhs_sys5, fhs_tagged};
-use crate::fhsmap::fmap;
+use crate::fhsmap::{fhs_arch_mode, fmap};
 use crate::proc;
 use crate::sys::*;
 use core::ffi::{c_char, c_int, c_long, c_uint, c_ulong, c_void};
@@ -229,8 +229,22 @@ unsafe fn va_mode(fl: c_int, ap: &core::ffi::VaList) -> mode_t {
     }
 }
 
+/// Безымянный файл получает имя только жёсткой ссылкой, а их Android запрещает. Ответ «не поддерживается»
+/// программы знают (systemd) и берут обычный временный файл. С `O_EXCL` имени не будет и так.
+#[inline(always)]
+fn nameless(fl: c_int) -> bool {
+    if fl & (O_TMPFILE | O_EXCL) != O_TMPFILE || !fhs_arch_mode() {
+        return false;
+    }
+    set_errno(EOPNOTSUPP);
+    true
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn open(mut p: *const c_char, fl: c_int, ap: ...) -> c_int {
+    if nameless(fl) {
+        return -1;
+    }
     let m = unsafe { va_mode(fl, &ap) };
     static R: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
     let r: unsafe extern "C" fn(*const c_char, c_int, mode_t) -> c_int =
@@ -256,6 +270,9 @@ pub unsafe extern "C" fn open(mut p: *const c_char, fl: c_int, ap: ...) -> c_int
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn open64(mut p: *const c_char, fl: c_int, ap: ...) -> c_int {
+    if nameless(fl) {
+        return -1;
+    }
     let m = unsafe { va_mode(fl, &ap) };
     static R: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
     let r: unsafe extern "C" fn(*const c_char, c_int, mode_t) -> c_int =
@@ -281,6 +298,9 @@ pub unsafe extern "C" fn open64(mut p: *const c_char, fl: c_int, ap: ...) -> c_i
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn openat(d: c_int, mut p: *const c_char, fl: c_int, ap: ...) -> c_int {
+    if nameless(fl) {
+        return -1;
+    }
     let m = unsafe { va_mode(fl, &ap) };
     static R: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
     let r: unsafe extern "C" fn(c_int, *const c_char, c_int, mode_t) -> c_int =
@@ -306,6 +326,9 @@ pub unsafe extern "C" fn openat(d: c_int, mut p: *const c_char, fl: c_int, ap: .
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn openat64(d: c_int, mut p: *const c_char, fl: c_int, ap: ...) -> c_int {
+    if nameless(fl) {
+        return -1;
+    }
     let m = unsafe { va_mode(fl, &ap) };
     static R: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
     let r: unsafe extern "C" fn(c_int, *const c_char, c_int, mode_t) -> c_int =

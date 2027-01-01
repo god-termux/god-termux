@@ -1,0 +1,3 @@
+#!/usr/bin/bash
+# For package scripts. Only root can give a program capabilities, and Android would ignore them anyway.
+exit 0

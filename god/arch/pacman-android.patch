@@ -42,11 +42,16 @@
 +		strcpy(relative + depth*3, target[1] ? target + 1 : ".");
 +		archive_entry_set_symlink(entry, relative);
 +	}
-@@ -134,0 +154,4 @@
+@@ -134,0 +154,6 @@
 +	/* Files in app-private storage belong to the Android application. */
 +	archive_entry_set_uid(entry, getuid());
 +	archive_entry_set_gid(entry, getgid());
 +	archive_entry_set_perm(entry, archive_entry_perm(entry) & ~(S_ISUID | S_ISGID));
++	/* Only root may set these: in packages they are capabilities of a program. */
++	archive_entry_xattr_clear(entry);
+@@ -258 +283 @@
+-		if(lsbuf.st_mode != entrymode) {
++		if((lsbuf.st_mode ^ entrymode) & ~(S_ISUID | S_ISGID)) {
 --- a/lib/libalpm/util.c
 +++ b/lib/libalpm/util.c
 @@ -33,0 +34 @@
@@ -67,7 +72,7 @@
 +		return 1;
 +	}
 +	char *guest_env[] = { prefix_env, home, preload, "PATH=/usr/bin:/bin", "FHS_ARCH=1",
-+		"SHLVL=1", "LANG=C.UTF-8", "TMPDIR=/tmp", NULL };
++		"SHLVL=1", "LANG=C.UTF-8", "TMPDIR=/tmp", "FHS_HOOK=1", NULL };
 +	char **guest = calloc(argc + 5, sizeof(*guest));
 +	if(!guest) return 1;
 +	guest[0] = "sh";

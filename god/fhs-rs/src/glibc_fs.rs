@@ -63,9 +63,6 @@ hooks! {
     chmod(@path, mode: mode_t,) -> c_int;
     lchmod(@path, mode: mode_t,) -> c_int;
     fchmodat(d: c_int, @path, mode: mode_t, flags: c_int,) -> c_int;
-    chown(@path, uid: c_uint, gid: c_uint,) -> c_int;
-    lchown(@path, uid: c_uint, gid: c_uint,) -> c_int;
-    fchownat(d: c_int, @path, uid: c_uint, gid: c_uint, flags: c_int,) -> c_int;
     utime(@path, times: Any,) -> c_int;
     utimes(@path, times: Any,) -> c_int;
     lutimes(@path, times: Any,) -> c_int;
@@ -212,6 +209,42 @@ pub unsafe extern "C" fn __getcwd_chk(out: *mut c_char, size: usize, _room: usiz
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn get_current_dir_name() -> *mut c_char {
     unsafe { getcwd(ptr::null_mut(), 0) }
+}
+
+// Все файлы принадлежат приложению, другого владельца без root не бывает. Скрипты пакетов
+// (`FHS_HOOK` ставит pacman) останавливались бы на каждом файле, поэтому им отвечаем «готово».
+unsafe fn owned(r: c_int) -> c_int {
+    if r == 0 || get_errno() != EPERM || !fhs_arch_mode() || unsafe { getenv(c"FHS_HOOK".as_ptr()) }.is_null() {
+        return r;
+    }
+    0
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn chown(path: Path, uid: c_uint, gid: c_uint) -> c_int {
+    let real = real!(chown: (Path, c_uint, c_uint) -> c_int);
+    let mut b = [0 as c_char; PATH_MAX];
+    unsafe { owned(real(fmap(path, b.as_mut_ptr()), uid, gid)) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lchown(path: Path, uid: c_uint, gid: c_uint) -> c_int {
+    let real = real!(lchown: (Path, c_uint, c_uint) -> c_int);
+    let mut b = [0 as c_char; PATH_MAX];
+    unsafe { owned(real(fmap(path, b.as_mut_ptr()), uid, gid)) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fchown(fd: c_int, uid: c_uint, gid: c_uint) -> c_int {
+    let real = real!(fchown: (c_int, c_uint, c_uint) -> c_int);
+    unsafe { owned(real(fd, uid, gid)) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fchownat(d: c_int, path: Path, uid: c_uint, gid: c_uint, flags: c_int) -> c_int {
+    let real = real!(fchownat: (c_int, Path, c_uint, c_uint, c_int) -> c_int);
+    let mut b = [0 as c_char; PATH_MAX];
+    unsafe { owned(real(d, fmap(path, b.as_mut_ptr()), uid, gid, flags)) }
 }
 
 fn folder(path: &[u8]) -> &[u8] {
@@ -541,6 +574,19 @@ pub unsafe extern "C" fn sem_unlink(name: Path) -> c_int {
         return -1;
     }
     unsafe { crate::glibc_io::unlink(path.as_ptr() as Path) }
+}
+
+/// Журнал аудита Android закрывает ответом «нет прав», и программы жалуются. На «такого протокола нет» молчат.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn socket(family: c_int, kind: c_int, protocol: c_int) -> c_int {
+    const AF_NETLINK: c_int = 16;
+    const NETLINK_AUDIT: c_int = 9;
+    let real = real!(socket: (c_int, c_int, c_int) -> c_int);
+    let fd = unsafe { real(family, kind, protocol) };
+    if fd < 0 && family == AF_NETLINK && protocol == NETLINK_AUDIT && fhs_arch_mode() {
+        set_errno(EPROTONOSUPPORT);
+    }
+    fd
 }
 
 // ------------------------------------------------------------------ UNIX sockets

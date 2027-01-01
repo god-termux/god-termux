@@ -84,6 +84,17 @@ int main(void) {
   OK("chown", !chown("/usr/share/a", -1, -1));
   OK("lchown", !lchown("/etc/abs", -1, -1));
   OK("fchownat", !fchownat(AT_FDCWD, "/usr/share/a", -1, -1, 0));
+  // Without root a file has one owner. Only package scripts are told that the change went well.
+  OK("chown-other", chown("/usr/share/a", 0, 0) && errno == EPERM);
+  setenv("FHS_HOOK", "1", 1);
+  int held = open("/usr/share/a", O_RDONLY);
+  OK("chown-hook", !chown("/usr/share/a", 0, 0) && !lchown("/etc/abs", 0, 0) && !fchown(held, 0, 0) && !fchownat(d, "a", 0, 0, 0));
+  OK("chown-hook-none", chown("/usr/share/none", 0, 0) && errno == ENOENT);
+  unsetenv("FHS_HOOK"); close(held);
+  // A nameless file could only be named by a hard link.
+  OK("tmpfile", open("/tmp", O_TMPFILE | O_RDWR, 0600) < 0 && errno == EOPNOTSUPP && openat(AT_FDCWD, "/tmp", O_TMPFILE | O_RDWR, 0600) < 0 && errno == EOPNOTSUPP);
+  held = open("/tmp", O_TMPFILE | O_EXCL | O_RDWR, 0600); OK("tmpfile-excl", held >= 0); close(held);
+  OK("audit", (held = socket(AF_NETLINK, SOCK_RAW, 9)) >= 0 || errno == EPROTONOSUPPORT); close(held);
   OK("eaccess", !eaccess("/usr/share", R_OK | X_OK));
   OK("euidaccess", !euidaccess("/usr/share/a", R_OK));
   OK("truncate", !truncate("/usr/share/a", 2) && !stat("/usr/share/a", &st) && st.st_size == 2);

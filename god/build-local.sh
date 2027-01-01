@@ -70,7 +70,7 @@ cp app-rust/target/arch/yay.LICENSE app-rust/target/arch/bash-completion.tar.xz 
 cp god/arch/yay "$A/libexec/god-arch-bin/yay"
 for name in termux-open xdg-open termux-setup-storage; do cp god/arch/termux-open "$A/libexec/god-arch-bin/$name"; done
 cp god/arch/yay-pacman "$A/libexec/god-yay/pacman"
-mkdir -p "$A/libexec/god-hook-bin"; cp god/arch/hook-pacman "$A/libexec/god-hook-bin/pacman"
+mkdir -p "$A/libexec/god-hook-bin"; cp god/arch/hook-pacman "$A/libexec/god-hook-bin/pacman"; cp god/arch/setcap "$A/libexec/god-hook-bin/"
 for name in makepkg git; do cp god/arch/yay-guest "$A/libexec/god-yay/$name"; done
 cp god/arch/{fakeroot,pacman} "$A/libexec/god-arch-bin/"
 for name in bash sh git; do cp "$A/libexec/god-fhs/arch-launch" "$A/libexec/god-arch-bin/$name"; done
