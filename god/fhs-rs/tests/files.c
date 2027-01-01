@@ -75,6 +75,10 @@ int main(void) {
   r = canonicalize_file_name("/etc/rel"); OK("canonicalize", r && !strcmp(r, "/usr/share/a"));
   OK("realpath-host", realpath("/proc/self", b) && !strncmp(b, "/proc/", 6));
   OK("realpath-none", !realpath("/etc/none", b) && errno == ENOENT);
+  // Android has no hard links. Another folder: "copy it yourself". The same one is a lock, as in fontconfig.
+  OK("link-far", link("/usr/share/a", "/etc/hard") ? errno == EXDEV : !unlink("/etc/hard"));
+  OK("link-lock", link("/usr/share/a", "/usr/share/hard") ? errno == EPERM : !unlink("/usr/share/hard"));
+  OK("linkat-lock", linkat(AT_FDCWD, "/usr/share/a", AT_FDCWD, "/usr/share/hard", 0) ? errno == EPERM : !unlink("/usr/share/hard"));
   OK("chmod", !chmod("/usr/share/a", 0600) && !stat("/usr/share/a", &st) && (st.st_mode & 0777) == 0600);
   OK("fchmodat", !fchmodat(AT_FDCWD, "/usr/share/a", 0644, 0));
   OK("chown", !chown("/usr/share/a", -1, -1));
@@ -145,7 +149,6 @@ int main(void) {
   OK("realpath-relative", realpath("a", b) && !strcmp(b, "/usr/share/a"));
   OK("realpath-root", realpath("/", b) && !strcmp(b, "/") && !chdir("/") && getcwd(cwd, 2) && !strcmp(cwd, "/"));
   OK("getcwd-host", !chdir(here) && getcwd(b, sizeof b) && !strcmp(b, here));
-  OK("link", link("/usr/share/a", "/usr/share/hard") ? errno == EXDEV : !unlink("/usr/share/hard"));
   OK("open-null", open(NULL, O_RDONLY | O_DIRECTORY) < 0 && errno == EFAULT);
   FILE *memory = fmemopen(b, 5, "r"); errno = 0; rewind(memory); OK("rewind", errno == 0);
   struct sigaction act = {.sa_handler = on_signal}; sigfillset(&act.sa_mask);

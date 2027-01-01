@@ -214,23 +214,27 @@ pub unsafe extern "C" fn get_current_dir_name() -> *mut c_char {
     unsafe { getcwd(ptr::null_mut(), 0) }
 }
 
+fn folder(path: &[u8]) -> &[u8] {
+    &path[..path.iter().rposition(|&c| c == b'/').map_or(0, |at| at.max(1))]
+}
+
 // Android запрещает жёсткие ссылки и отвечает «нет прав». На «другой диск» программы копируют файл сами.
-unsafe fn no_links(r: c_int, new: Path) -> c_int {
+// Внутри одной папки ссылкой ставят замок (fontconfig), и там нужен ответ «ссылок здесь не бывает».
+unsafe fn no_links(r: c_int, old: Path, new: Path) -> c_int {
     if r == 0 || get_errno() != EACCES {
         return r;
     }
+    let (from, to) = unsafe { (folder(c_slice(old)), folder(c_slice(new))) };
     let mut dir = [0u8; PATH_MAX];
-    let path = unsafe { c_slice(new) };
-    let len = path.iter().rposition(|&c| c == b'/').map_or(0, |at| at.max(1));
-    let dir = if len == 0 {
+    let dir = if to.is_empty() {
         c".".as_ptr()
     } else {
-        dir[..len].copy_from_slice(&path[..len]);
+        dir[..to.len()].copy_from_slice(to);
         dir.as_ptr() as Path
     };
     const WRITE_AND_ENTER: c_long = 3;
     let open = unsafe { syscall4(SYS_faccessat, AT_FDCWD as c_long, dir as c_long, WRITE_AND_ENTER, 0) } == 0;
-    set_errno(if open { EXDEV } else { EACCES });
+    set_errno(if !open { EACCES } else if from == to { EPERM } else { EXDEV });
     r
 }
 
@@ -239,8 +243,8 @@ pub unsafe extern "C" fn link(old: Path, new: Path) -> c_int {
     let real = real!(link: (Path, Path) -> c_int);
     let (mut a, mut b) = ([0 as c_char; PATH_MAX], [0 as c_char; PATH_MAX]);
     unsafe {
-        let new = fmap(new, b.as_mut_ptr());
-        no_links(real(fmap(old, a.as_mut_ptr()), new), new)
+        let (old, new) = (fmap(old, a.as_mut_ptr()), fmap(new, b.as_mut_ptr()));
+        no_links(real(old, new), old, new)
     }
 }
 
@@ -249,9 +253,9 @@ pub unsafe extern "C" fn linkat(od: c_int, old: Path, nd: c_int, new: Path, flag
     let real = real!(linkat: (c_int, Path, c_int, Path, c_int) -> c_int);
     let (mut a, mut b) = ([0 as c_char; PATH_MAX], [0 as c_char; PATH_MAX]);
     unsafe {
-        let new = fmap(new, b.as_mut_ptr());
-        let r = real(od, fmap(old, a.as_mut_ptr()), nd, new, flags);
-        if nd == AT_FDCWD || (!new.is_null() && *new as u8 == b'/') { no_links(r, new) } else { r }
+        let (old, new) = (fmap(old, a.as_mut_ptr()), fmap(new, b.as_mut_ptr()));
+        let r = real(od, old, nd, new, flags);
+        if nd == AT_FDCWD || (!new.is_null() && *new as u8 == b'/') { no_links(r, old, new) } else { r }
     }
 }
 

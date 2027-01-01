@@ -1272,6 +1272,10 @@ fn settings_speak_two_languages_and_are_searched_in_both() {
         lock(&s.core).pages.field = "шрифт".into();
         s.draw();
         s.shot("s2-search");
+        // Крестик вровень с набранным и стирает его.
+        assert!((s.place("page-field-clear").1 - s.place("page-field").1).abs() < 0.6);
+        s.tap("page-field-clear");
+        assert!(lock(&s.core).pages.field.is_empty());
         {
             // Без `pages::open`: оно искало бы отладку на настоящем телефоне.
             let mut c = lock(&s.core);

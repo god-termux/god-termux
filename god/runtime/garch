@@ -339,6 +339,8 @@ pc() {
     # The stable usr path may be a symlink after moving the app prefix.
     local root
     root=$(cd "$R" && pwd -P)
+    # Android creates folders closed to others, and pacman warns that the package wants 755.
+    chmod 755 "$root/var" "$root/var/lib" "$root/var/lib/pacman" 2>/dev/null || :
     /system/bin/env -i HOME="$HOME" PREFIX="$P" PATH="$P/libexec/god-hook-bin:$PATH" TMPDIR="$P/tmp" LANG=C.UTF-8 \
         GARCH_ROOT="$root" LD_PRELOAD="$S/libfhs-nolink.so:$S/libfhs-bionic.so" \
         "$client" --root "$root" --config "$state/pacman.conf" --dbpath "$root/var/lib/pacman" \

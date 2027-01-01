@@ -132,3 +132,15 @@
 @@ -1480 +1473 @@
 -#ifdef AT_SYMLINK_NOFOLLOW
 +#if defined(AT_SYMLINK_NOFOLLOW) && !defined(__ANDROID__)
+--- a/src/pacman/callback.c
++++ b/src/pacman/callback.c
+@@ -643 +643,2 @@
+-		infolen = 50;
++		/* A phone is narrower than that: keep the line whole and leave room for " 100%". */
++		infolen = cols >= 55 ? 50 : cols > 25 ? cols - 5 : 20;
+@@ -818 +819 @@
+-		infolen = 50;
++		infolen = cols >= 55 ? 50 : cols > 25 ? cols - 5 : 20;
+@@ -824 +825 @@
+-	filenamelen = infolen - 30;
++	filenamelen = infolen > 34 ? infolen - 30 : 4;

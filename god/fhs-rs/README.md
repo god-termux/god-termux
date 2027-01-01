@@ -22,7 +22,7 @@
 - `src/exec.rs` — перехват семейства `exec*` / `posix_spawn*` / `system`, управление `LD_PRELOAD`, `FHS_EXE`, `FHS_ARCH=1`, `FHS_TERMUX_EXEC=1`.
 - `src/bionic_io.rs` — адаптеры файловых вызовов Bionic для трамплина ABI 2 и `chdir` в режиме Arch.
 - `src/glibc_io.rs` — файловые хуки glibc, `isatty`/`tcgetattr`/`tcsetattr`, `popen`/`pclose`, обработчик `SIGSYS -> ENOSYS`. Заблокировать `SIGSYS` программа не может: иначе Android убивает её, не вызвав обработчик.
-- `src/glibc_fs.rs` — остальные функции с путями, `getcwd`, общая память и именованные семафоры. На запрет жёстких ссылок `link` отвечает `EXDEV`: программы сами копируют файл.
+- `src/glibc_fs.rs` — остальные функции с путями, `getcwd`, общая память и именованные семафоры. На запрет жёстких ссылок `link` отвечает `EXDEV`: программы сами копируют файл. Внутри одной папки ответ `EPERM`: там ссылкой ставят замок (`fontconfig`), и программа берёт другой способ.
 - `src/glibc_id.rs` — `setuid` и другие для своего пользователя, `getpw*`/`getgr*` из `/etc` Arch (с записью о себе), `getifaddrs` и имена интерфейсов.
 
 - `src/glibc_net.rs` — серверы DNS из `/etc/resolv.conf` и имена из `/etc/hosts` в Arch. Без него glibc спрашивает 127.0.0.1.

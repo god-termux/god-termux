@@ -1053,6 +1053,11 @@ fn field(p: &Pal, d: &PageData, hint: &str, on: PageSink) -> gpui::Stateful<gpui
         .text_color(if d.field.is_empty() && !d.field_focused { p.sub } else { p.text })
         .on_click(move |_: &ClickEvent, w, cx| on(PageCmd::FocusField, w, cx))
         .child(shown)
+        .map(|el| {
+            #[cfg(test)]
+            let el = el.relative().child(crate::macro_ui::spot("page-field".into()));
+            el
+        })
 }
 
 fn section(p: &Pal, text: &str) -> gpui::Div {
@@ -1300,14 +1305,21 @@ fn search(p: &Pal, d: &PageData, on: PageSink) -> gpui::Div {
                 .id("page-field-clear")
                 .absolute()
                 .right(px(20.0))
-                .top(px(10.0))
-                .size(px(44.0))
+                // По всей высоте строки, без её нижнего отступа: крестик стоит вровень с текстом.
+                .top_0()
+                .bottom(px(4.0))
+                .w(px(44.0))
                 .flex()
                 .items_center()
                 .justify_center()
                 .active(|s| s.opacity(0.6))
                 .on_click(move |_: &ClickEvent, w, cx| clear(PageCmd::ClearField, w, cx))
-                .child(crate::icons::icon_control(crate::icons::Control::Close, 18.0, p.sub)),
+                .child(crate::icons::icon_control(crate::icons::Control::Close, 18.0, p.sub))
+                .map(|el| {
+                    #[cfg(test)]
+                    let el = el.child(crate::macro_ui::spot("page-field-clear".into()));
+                    el
+                }),
         )
     })
 }
