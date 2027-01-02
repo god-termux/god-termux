@@ -20,3 +20,15 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: lock, path: app-rust/Cargo.lock }
+  # Библиотека для телефона; её кладут в прошлый APK и подписывают там же.
+  library:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@1.100.0
+        with: { targets: aarch64-linux-android }
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: "app-rust -> ../target" }
+      - run: ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME" CARGO_TARGET_DIR="$PWD/target" app-rust/build-ndk.sh aarch64
+      - uses: actions/upload-artifact@v4
+        with: { name: libterminal_demo, path: target/aarch64-linux-android/release/libterminal_demo.so }

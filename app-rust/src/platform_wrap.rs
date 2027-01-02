@@ -191,6 +191,7 @@ impl PinchFilter {
                     position,
                     predicted_position: None,
                     force: None,
+                    timestamp: None,
                 }));
             }
         }
@@ -226,9 +227,6 @@ impl Platform for TerminalPlatform {
     fn platform_info(&self) -> PlatformInfo {
         self.inner.platform_info()
     }
-    fn background_executor(&self) -> BackgroundExecutor {
-        self.inner.background_executor()
-    }
     fn foreground_executor(&self) -> ForegroundExecutor {
         self.inner.foreground_executor()
     }
@@ -260,17 +258,8 @@ impl Platform for TerminalPlatform {
     fn activate(&self, ignoring_other_apps: bool) {
         self.inner.activate(ignoring_other_apps);
     }
-    fn set_activation_policy(&self, policy: ActivationPolicy) {
-        self.inner.set_activation_policy(policy);
-    }
-    fn hide(&self) {
-        self.inner.hide();
-    }
-    fn hide_other_apps(&self) {
-        self.inner.hide_other_apps();
-    }
-    fn unhide_other_apps(&self) {
-        self.inner.unhide_other_apps();
+    fn quits_after_last_window_by_default(&self) -> bool {
+        self.inner.quits_after_last_window_by_default()
     }
     fn displays(&self) -> Vec<Rc<dyn PlatformDisplay>> {
         self.inner.displays()
@@ -286,14 +275,6 @@ impl Platform for TerminalPlatform {
     }
     fn window_stack(&self) -> Option<Vec<AnyWindowHandle>> {
         self.inner.window_stack()
-    }
-    fn is_screen_capture_supported(&self) -> bool {
-        self.inner.is_screen_capture_supported()
-    }
-    fn screen_capture_sources(
-        &self,
-    ) -> oneshot::Receiver<anyhow::Result<Vec<Rc<dyn ScreenCaptureSource>>>> {
-        self.inner.screen_capture_sources()
     }
     fn open_window(
         &self,
@@ -367,14 +348,11 @@ impl Platform for TerminalPlatform {
     fn set_menus(&self, menus: Vec<Menu>, keymap: &Keymap) {
         self.inner.set_menus(menus, keymap);
     }
-    fn get_menus(&self) -> Option<Vec<OwnedMenu>> {
+    fn get_menus(&self) -> Option<Vec<Menu>> {
         self.inner.get_menus()
     }
     fn set_dock_menu(&self, menu: Vec<MenuItem>, keymap: &Keymap) {
         self.inner.set_dock_menu(menu, keymap);
-    }
-    fn perform_dock_menu_action(&self, action: usize) {
-        self.inner.perform_dock_menu_action(action);
     }
     fn add_recent_document(&self, path: &Path) {
         self.inner.add_recent_document(path);
@@ -385,7 +363,7 @@ impl Platform for TerminalPlatform {
     fn on_will_open_app_menu(&self, callback: Box<dyn FnMut()>) {
         self.inner.on_will_open_app_menu(callback);
     }
-    fn on_validate_app_menu_command(&self, callback: Box<dyn FnMut(&dyn Action) -> bool>) {
+    fn on_validate_app_menu_command(&self, callback: Box<dyn FnMut(&dyn Action) -> Option<MenuCommandState>>) {
         self.inner.on_validate_app_menu_command(callback);
     }
     fn thermal_state(&self) -> ThermalState {
@@ -393,6 +371,9 @@ impl Platform for TerminalPlatform {
     }
     fn on_thermal_state_change(&self, callback: Box<dyn FnMut()>) {
         self.inner.on_thermal_state_change(callback);
+    }
+    fn prevent_app_nap(&self, reason: &str) -> ActivityGuard {
+        self.inner.prevent_app_nap(reason)
     }
     fn prevent_idle_sleep(&self, reason: &str) -> Task<Result<ActivityGuard>> {
         self.inner.prevent_idle_sleep(reason)
@@ -409,8 +390,8 @@ impl Platform for TerminalPlatform {
     fn show_system_notification(&self, notification: SystemNotification) {
         self.inner.show_system_notification(notification);
     }
-    fn dismiss_system_notification(&self, tag: &str) {
-        self.inner.dismiss_system_notification(tag);
+    fn dismiss_system_notification(&self, tag: &str) -> Task<()> {
+        self.inner.dismiss_system_notification(tag)
     }
     fn on_system_notification_response(&self, callback: Box<dyn FnMut(SystemNotificationResponse)>) {
         self.inner.on_system_notification_response(callback);
@@ -439,27 +420,19 @@ impl Platform for TerminalPlatform {
     fn should_auto_hide_scrollbars(&self) -> bool {
         self.inner.should_auto_hide_scrollbars()
     }
-    fn read_from_clipboard(&self) -> Option<ClipboardItem> {
+    fn read_clipboard(&self, kind: ClipboardKind) -> Option<ClipboardItem> {
         let s = crate::android::get_clipboard();
         if s.is_empty() {
-            self.inner.read_from_clipboard()
+            self.inner.read_clipboard(kind)
         } else {
             Some(ClipboardItem::new_string(s))
         }
     }
-    fn write_to_clipboard(&self, item: ClipboardItem) {
+    fn write_clipboard(&self, kind: ClipboardKind, item: ClipboardItem) {
         if let Some(s) = item.text() {
             crate::android::set_clipboard(&s);
         }
-        self.inner.write_to_clipboard(item);
-    }
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    fn read_from_primary(&self) -> Option<ClipboardItem> {
-        self.inner.read_from_primary()
-    }
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    fn write_to_primary(&self, item: ClipboardItem) {
-        self.inner.write_to_primary(item);
+        self.inner.write_clipboard(kind, item);
     }
     fn write_credentials(&self, url: &str, username: &str, password: &[u8]) -> Task<Result<()>> {
         self.inner.write_credentials(url, username, password)
@@ -627,7 +600,7 @@ impl PlatformWindow for TerminalWindow {
     fn on_should_close(&self, callback: Box<dyn FnMut() -> bool>) {
         self.inner.on_should_close(callback);
     }
-    fn on_hit_test_window_control(&self, callback: Box<dyn FnMut() -> Option<WindowControlArea>>) {
+    fn on_hit_test_window_control(&self, callback: Box<dyn FnMut(Point<Pixels>) -> Option<WindowControlArea>>) {
         self.inner.on_hit_test_window_control(callback);
     }
     fn on_close(&self, callback: Box<dyn FnOnce()>) {
@@ -639,13 +612,13 @@ impl PlatformWindow for TerminalWindow {
     fn on_button_layout_changed(&self, callback: Box<dyn FnMut()>) {
         self.inner.on_button_layout_changed(callback);
     }
-    fn draw(&self, scene: &Scene) {
-        self.inner.draw(scene);
+    fn draw(&self, scene: &Scene) -> DrawOutcome {
+        self.inner.draw(scene)
     }
     fn schedule_frame(&self) {
         self.inner.schedule_frame();
     }
-    fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
+    fn sprite_atlas(&self) -> Rc<dyn PlatformAtlas> {
         self.inner.sprite_atlas()
     }
     fn is_subpixel_rendering_supported(&self) -> bool {
@@ -712,6 +685,7 @@ mod tests {
             position: point(px(x), px(y)),
             predicted_position: None,
             force: None,
+            timestamp: None,
         })
     }
 
