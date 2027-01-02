@@ -43,6 +43,7 @@ jobs:
         with: { workspaces: "app-rust -> ../target" }
       - run: GODTTY_TESTS=1 ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME" CARGO_TARGET_DIR="$PWD/target" app-rust/build-ndk.sh aarch64
       - uses: actions/upload-artifact@v4
+        if: always()
         with: { name: tests, path: "target/aarch64-linux-android/release/*-tests" }
   # Тесты рендера на программном драйвере Vulkan, из той же правки gpui.
   renderer:

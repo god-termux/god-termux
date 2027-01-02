@@ -34,7 +34,7 @@ else
     git -C "$mobile" fetch -q --depth 1 https://github.com/god-termux/gpui-mobile "$rev"
     git -C "$mobile" checkout -q FETCH_HEAD
     cp Cargo.lock "$mobile/"
-    tests=$(cargo test --release --lib --no-run --no-default-features --manifest-path "$mobile/Cargo.toml" --target "$rust" --message-format=json |
+    tests=$(cargo test --release --lib --no-run --no-default-features --manifest-path "$mobile/Cargo.toml" --target "$rust" --message-format=json-render-diagnostics |
         python3 -c 'import json, sys; print(*filter(None, (json.loads(line).get("executable") for line in sys.stdin)))')
     "$bin/llvm-strip" --strip-unneeded -o "$out/mobile-tests" "$tests"
 fi
