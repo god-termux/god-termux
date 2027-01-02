@@ -19,7 +19,8 @@ for _ in $(seq 40); do
     if adb shell "ps -A -o NAME,ARGS" | grep -qE "^(bash|login)|/bash"; then break; fi
 done
 sleep 8; shot 1-start
-say() { adb shell input text "${1// /%s}"; adb shell input keyevent 66; sleep "${2:-4}"; }
+# Кавычки нужны оболочке Android: без них она сама выполнит то, что после `;` и `>`.
+say() { adb shell "input text '${1// /%s}'"; adb shell input keyevent 66; sleep "${2:-4}"; }
 say "uname -m >out.txt; bash --version | head -1 >>out.txt; curl --version | head -1 >>out.txt; echo done >>out.txt" 6
 shot 2-command
 adb shell cat $home/out.txt | tee "$out/out.txt"
