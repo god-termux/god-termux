@@ -34,6 +34,7 @@ Linux programs run directly on the phone's kernel, windowed programs open in tab
 - Several sessions, with up to four panes on screen.
 - Mouse and hardware keyboard support, including in htop, mc and program windows.
 - A widget strip at the top: memory, CPU, network, storage, clock. Make your own with the `widget` command or in HTML.
+- Terminal in a browser: the same tabs, keys and macros on a page opened on the phone or a computer. Off by default, “Settings → Terminal in a browser”.
 - English and Russian interface, with settings search in both languages.
 
 **Built-in keyboard** (off by default, Settings → Appearance)
@@ -83,6 +84,9 @@ widget help               # widgets above the terminal
 There are no accounts and no analytics. The app goes online for updates and release notes (GitHub), for packages
 (Termux and Arch Linux ARM servers), and for the GPU driver and keyboard layouts when you ask for them. The translator sends what you
 typed to [MyMemory](https://mymemory.translated.net) only when you press Enter or Translate, so don't paste passwords or keys into it.
+
+The browser terminal, once turned on, is served by the phone itself. Without the key the page shows nothing, and opening it over Wi‑Fi
+needs a separate switch. That connection is not encrypted, so use it only on your own network.
 
 ## Limitations
 

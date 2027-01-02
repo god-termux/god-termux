@@ -1626,6 +1626,27 @@ fn widget_cards_open_and_close() {
     });
 }
 
+/// Страница мода до включения, после него и с доступом по Wi‑Fi.
+#[test]
+fn browser_page_explains_what_it_opens() {
+    screen(|s| {
+        pages::open(&s.core, pages::PageKind::Browser);
+        s.draw();
+        s.shot("b1-off");
+        // Сам сервер проверяется в remote::test, здесь только вид.
+        lock(&s.core).ui.web = remote::Settings { on: true, wifi: false, port: 23456, key: "abcd-efgh-2345".into() };
+        s.draw();
+        s.shot("b2-on");
+        lock(&s.core).ui.web.wifi = true;
+        s.root(|r, _| r.dark = false);
+        s.draw();
+        let e = gpui::ScrollEvent { position: point(px(180.), px(500.)), delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-5000.))), ..Default::default() };
+        s.w.dispatch_event(PlatformInput::Scroll(e), s.cx);
+        s.draw();
+        s.shot("b3-wifi");
+    });
+}
+
 /// Раскрывать нечего: касание выполняет команду виджета в новой вкладке.
 #[test]
 fn widget_tap_runs_its_command() {
