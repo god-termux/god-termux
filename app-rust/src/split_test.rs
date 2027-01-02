@@ -375,10 +375,9 @@ fn split_touch_survives_redraw_and_cancel() {
                         w.dispatch_event(
                             PlatformInput::Touch(TouchEvent {
                                 id: TouchId(18),
-                                force: None,
                                 phase,
                                 position: point(px(x), px(y)),
-                                predicted_position: None,
+                                ..Default::default()
                             }),
                             cx,
                         );
