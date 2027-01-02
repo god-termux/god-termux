@@ -5,9 +5,9 @@ use crate::{
     macro_editor::Sheet,
     macro_ui::PLACES,
     macros::{Book, Mode},
-    rakit_test::{later, Gpu, Lent},
+    rakit_test::{later, Gpu},
 };
-use gpui::{point, AnyWindowHandle, DevicePixels, PlatformHeadlessRenderer, PlatformInput, TouchEvent, TouchId, TouchPhase::*};
+use gpui::{point, AnyWindowHandle, DevicePixels, PlatformInput, TouchEvent, TouchId, TouchPhase::*};
 use std::{cell::RefCell, time::{Duration, Instant}};
 
 struct Screen<'a> {
@@ -20,7 +20,7 @@ impl Screen<'_> {
     fn draw(&mut self) {
         PLACES.with(|p| p.borrow_mut().clear());
         self.w.refresh();
-        self.w.draw(self.cx).clear(self.cx);
+        self.w.draw(self.cx);
     }
     fn touch(&mut self, phase: gpui::TouchPhase, x: f32, y: f32) {
         let e = TouchEvent { id: TouchId(1), phase, position: point(px(x), px(y)), ..Default::default() };
@@ -67,7 +67,7 @@ impl Screen<'_> {
         let Ok(dir) = std::env::var("MACRO_PNG") else { return };
         let k = self.w.scale_factor();
         let size = self.w.viewport_size().map(|v| DevicePixels((v.as_f32() * k).round() as i32));
-        let image = self.gpu.borrow_mut().render_scene_to_image(self.w.rendered_scene(), size).unwrap();
+        let image = rakit_test::snapshot(&self.gpu, self.w.rendered_scene(), size);
         image.save(format!("{dir}/{name}.png")).unwrap();
     }
 }
@@ -97,17 +97,16 @@ fn screen_sized(width: f32, height: f32, f: impl FnOnce(&mut Screen) + 'static, 
     let core = split_test::test_core(sessions, PaneManager::new(sid), bounds);
     lock(&core).config.macros = book().into();
     let gpu: Gpu = Rc::new(RefCell::new(gpui_wgpu::WgpuHeadlessRenderer::new().unwrap()));
-    let lent = gpu.clone();
     let text = gpui_wgpu::CosmicTextSystem::new("Roboto");
     let fonts = gpui_mobile::android::platform::system_fonts().iter().map(|f| std::borrow::Cow::Borrowed(*f)).collect();
     gpui::PlatformTextSystem::add_fonts(&text, fonts).unwrap();
-    let platform = gpui::bench_platform(Some(Box::new(move || Ok(Some(Box::new(Lent(lent.clone())) as _)))), Arc::new(text));
-    Application::with_platform(platform_wrap::TerminalPlatform::wrap(platform)).run(move |cx| {
+    let platform = crate::rakit_test::offscreen(Some(gpu.clone()), Arc::new(text));
+    Application::with_platform(platform).run(move |cx| {
         let model = core.clone();
         let area = gpui::Bounds { origin: point(px(0.), px(0.)), size: gpui::size(px(width), px(height)) };
         let options = WindowOptions { window_bounds: Some(gpui::WindowBounds::Windowed(area)), ..Default::default() };
         let window: AnyWindowHandle = cx
-            .open_window(options, move |_, cx| {
+            .open_window_now(options, move |_, cx| {
                 cx.new(|_| {
                     let mut root = Root::new(model);
                     (root.page, root.toolbar_visible) = (ToolbarPage::Macros, true);
@@ -903,16 +902,15 @@ fn caret_blinks_only_while_a_field_is_open() {
         },
         move |window, mut app, core| {
             let gpu = gpu.borrow_mut().take().unwrap();
-            let timers = app.background_executor().clone();
             let mut frame = || {
-                timers.dispatcher().as_threaded().unwrap().run_ready_main_tasks();
+                rakit_test::run_tasks();
                 window
                     .update(&mut app, |_, w, cx| {
                         w.refresh();
-                        w.draw(cx).clear(cx);
+                        w.draw(cx);
                         let k = w.scale_factor();
                         let size = w.viewport_size().map(|v| DevicePixels((v.as_f32() * k).round() as i32));
-                        gpu.borrow_mut().render_scene_to_image(w.rendered_scene(), size).unwrap().into_raw()
+                        rakit_test::snapshot(&gpu, w.rendered_scene(), size).into_raw()
                     })
                     .unwrap()
             };

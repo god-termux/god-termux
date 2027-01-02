@@ -11,15 +11,37 @@ pub(crate) type Gpu = Rc<RefCell<gpui_wgpu::WgpuHeadlessRenderer>>;
 /// Отдаёт окну общий рендерер, чтобы тест мог снять кадр сам.
 pub(crate) struct Lent(pub Gpu);
 impl PlatformHeadlessRenderer for Lent {
-    fn render_scene_to_image(&mut self, s: &Scene, size: Size<DevicePixels>) -> gpui::Result<image::RgbaImage> {
+    fn render_scene_to_image(&mut self, s: &Scene, size: Size<DevicePixels>) -> gpui::Result<gpui::BgraImage> {
         self.0.borrow_mut().render_scene_to_image(s, size)
     }
     fn render_scene(&mut self, s: &Scene, size: Size<DevicePixels>) -> gpui::Result<()> {
         self.0.borrow_mut().render_scene(s, size)
     }
-    fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
+    fn sprite_atlas(&self) -> Rc<dyn PlatformAtlas> {
         self.0.borrow().sprite_atlas()
     }
+}
+
+thread_local! {
+    static TASKS: RefCell<Option<Box<dyn Fn() -> bool>>> = const { RefCell::new(None) };
+}
+/// Платформа для окна без экрана. Её задачи запускает `run_tasks`.
+pub(crate) fn offscreen(gpu: Option<Gpu>, text: Arc<dyn gpui::PlatformTextSystem>) -> Rc<platform_wrap::TerminalPlatform> {
+    let renderer = gpu.map(|gpu| Box::new(move || Ok(Some(Box::new(Lent(gpu.clone())) as _))) as _);
+    let (platform, run) = gpui::bench_platform(renderer, text).into_parts();
+    TASKS.set(Some(Box::new(run)));
+    platform_wrap::TerminalPlatform::wrap(platform)
+}
+pub(crate) fn run_tasks() -> bool {
+    TASKS.with_borrow(|run| run.as_ref().is_some_and(|run| run()))
+}
+/// Снимок кадра в привычном RGBA.
+pub(crate) fn snapshot(gpu: &Gpu, scene: &Scene, size: Size<DevicePixels>) -> image::RgbaImage {
+    let picture = gpu.borrow_mut().render_scene_to_image(scene, size).unwrap();
+    let (w, h) = (picture.size().width.0 as u32, picture.size().height.0 as u32);
+    let mut pixels = picture.into_bytes();
+    pixels.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
+    image::RgbaImage::from_raw(w, h, pixels).unwrap()
 }
 
 struct Screen<'a> {
@@ -31,7 +53,7 @@ struct Screen<'a> {
 impl Screen<'_> {
     fn draw(&mut self) {
         self.w.refresh();
-        self.w.draw(self.cx).clear(self.cx);
+        self.w.draw(self.cx);
     }
     fn touch(&mut self, phase: TouchPhase, x: f32, y: f32) {
         let e = TouchEvent { id: TouchId(1), phase, position: point(px(x), px(y)), ..Default::default() };
@@ -84,13 +106,13 @@ impl Screen<'_> {
     fn picture(&mut self) -> image::RgbaImage {
         let k = self.w.scale_factor();
         let size = self.w.viewport_size().map(|v| DevicePixels((v.as_f32() * k).round() as i32));
-        self.gpu.borrow_mut().render_scene_to_image(self.w.rendered_scene(), size).unwrap()
+        snapshot(&self.gpu, self.w.rendered_scene(), size)
     }
 }
 
 /// Открывает страницу в окне без экрана. Размер в точках, масштаб окна 2.
 fn page(html: Option<(String, String)>, w: f32, h: f32, f: impl FnOnce(&mut Screen) + 'static) {
-    page_then(html, w, h, f, |_, _, _| {});
+    page_then(html, w, h, f, |_, _| {});
 }
 
 type After = Box<dyn FnOnce()>;
@@ -109,7 +131,7 @@ pub fn after_launch() {
 
 fn page_then(
     html: Option<(String, String)>, w: f32, h: f32, f: impl FnOnce(&mut Screen) + 'static,
-    after: impl FnOnce(gpui::AnyWindowHandle, gpui::AsyncApp, gpui::BackgroundExecutor) + 'static,
+    after: impl FnOnce(gpui::AnyWindowHandle, gpui::AsyncApp) + 'static,
 ) {
     // Очередь клавиш в приложении общая, поэтому страницы проверяются по одной.
     static ONE: Mutex<()> = Mutex::new(());
@@ -121,13 +143,12 @@ fn page_then(
     lock(&core).pages.kind = Some(pages::PageKind::Rakit);
     rakit_page::open(html);
     let gpu: Gpu = Rc::new(RefCell::new(gpui_wgpu::WgpuHeadlessRenderer::new().unwrap()));
-    let lent = gpu.clone();
-    let platform = gpui::bench_platform(Some(Box::new(move || Ok(Some(Box::new(Lent(lent.clone())) as _)))), Arc::new(NoopTextSystem));
-    Application::with_platform(platform_wrap::TerminalPlatform::wrap(platform)).run(move |cx| {
+    let platform = offscreen(Some(gpu.clone()), Arc::new(NoopTextSystem));
+    Application::with_platform(platform).run(move |cx| {
         let model = core.clone();
         let area = Bounds { origin: point(px(0.), px(0.)), size: gpui::size(px(w), px(h)) };
         let options = WindowOptions { window_bounds: Some(gpui::WindowBounds::Windowed(area)), ..Default::default() };
-        let window: gpui::AnyWindowHandle = cx.open_window(options, move |_, cx| cx.new(|_| Root::new(model))).unwrap().into();
+        let window: gpui::AnyWindowHandle = cx.open_window_now(options, move |_, cx| cx.new(|_| Root::new(model))).unwrap().into();
         window
             .update(cx, |view, w, cx| {
                 let root = view.downcast::<Root>().ok().unwrap();
@@ -135,8 +156,8 @@ fn page_then(
                 f(&mut Screen { w, cx, gpu, core });
             })
             .unwrap();
-        let (later, timers) = (cx.to_async(), cx.background_executor().clone());
-        self::later(move || after(window, later, timers));
+        let app = cx.to_async();
+        later(move || after(window, app));
     });
 }
 
@@ -151,12 +172,12 @@ fn endless_animation_wakes_by_timer() {
         let out = seen.clone();
         let draw = |w: &mut Window, cx: &mut App| {
             w.refresh();
-            w.draw(cx).clear(cx);
+            w.draw(cx);
         };
-        page_then(Some((html.into(), css)), 393., 851., |s| (0..20).for_each(|_| s.draw()), move |window, mut cx, timers| {
+        page_then(Some((html.into(), css)), 393., 851., |s| (0..20).for_each(|_| s.draw()), move |window, mut cx| {
             let start = Instant::now();
             while start.elapsed() < Duration::from_secs(1) {
-                timers.dispatcher().as_threaded().unwrap().run_ready_main_tasks();
+                run_tasks();
                 if rakit_page::awake() {
                     window.update(&mut cx, |_, w, cx| draw(w, cx)).unwrap();
                     seen.set(seen.get() + 1);
@@ -653,16 +674,16 @@ fn keys_errors_and_cleanup() {
             }
             kept.set((rakit_page::load_now().0, 0));
         },
-        move |window, mut cx, timers| {
+        move |window, mut cx| {
             let start = Instant::now();
             while start.elapsed() < Duration::from_millis(2200) {
-                timers.dispatcher().as_threaded().unwrap().run_ready_main_tasks();
+                run_tasks();
                 std::thread::sleep(Duration::from_millis(10));
             }
             out.set((out.get().0, rakit_page::load_now().0));
             let _ = window.update(&mut cx, |_, w, cx| {
                 w.refresh();
-                w.draw(cx).clear(cx);
+                w.draw(cx);
             });
         },
     );

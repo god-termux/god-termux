@@ -1366,7 +1366,7 @@ dependencies = [
 [[package]]
 name = "gpui"
 version = "0.3.0"
-source = "git+https://github.com/god-termux/gpui?rev=a6736b1d1b4bf13288e01fb7cff3e90ba5b55b02#a6736b1d1b4bf13288e01fb7cff3e90ba5b55b02"
+source = "git+https://github.com/god-termux/gpui?rev=bddb1be746d14fb8db0840047e98969c7afa32c2#bddb1be746d14fb8db0840047e98969c7afa32c2"
 dependencies = [
  "accesskit",
  "anyhow",
@@ -1429,7 +1429,7 @@ dependencies = [
 [[package]]
 name = "gpui-macros"
 version = "0.3.0"
-source = "git+https://github.com/god-termux/gpui?rev=a6736b1d1b4bf13288e01fb7cff3e90ba5b55b02#a6736b1d1b4bf13288e01fb7cff3e90ba5b55b02"
+source = "git+https://github.com/god-termux/gpui?rev=bddb1be746d14fb8db0840047e98969c7afa32c2#bddb1be746d14fb8db0840047e98969c7afa32c2"
 dependencies = [
  "heck",
  "proc-macro2",
@@ -1440,7 +1440,7 @@ dependencies = [
 [[package]]
 name = "gpui-mobile"
 version = "0.1.0"
-source = "git+https://github.com/god-termux/gpui-mobile?rev=04c47f9b81e37303b31ad8378c0d2cb4aa5a0da8#04c47f9b81e37303b31ad8378c0d2cb4aa5a0da8"
+source = "git+https://github.com/god-termux/gpui-mobile?rev=79e39c8e98a5e303da87a16ca76a02e31a477201#79e39c8e98a5e303da87a16ca76a02e31a477201"
 dependencies = [
  "accesskit_android",
  "android-activity",
@@ -1474,7 +1474,7 @@ dependencies = [
 [[package]]
 name = "gpui_bench_metrics"
 version = "0.3.0"
-source = "git+https://github.com/god-termux/gpui?rev=a6736b1d1b4bf13288e01fb7cff3e90ba5b55b02#a6736b1d1b4bf13288e01fb7cff3e90ba5b55b02"
+source = "git+https://github.com/god-termux/gpui?rev=bddb1be746d14fb8db0840047e98969c7afa32c2#bddb1be746d14fb8db0840047e98969c7afa32c2"
 dependencies = [
  "anyhow",
  "criterion",
@@ -1486,7 +1486,7 @@ dependencies = [
 [[package]]
 name = "gpui_derive_refineable"
 version = "0.3.0"
-source = "git+https://github.com/god-termux/gpui?rev=a6736b1d1b4bf13288e01fb7cff3e90ba5b55b02#a6736b1d1b4bf13288e01fb7cff3e90ba5b55b02"
+source = "git+https://github.com/god-termux/gpui?rev=bddb1be746d14fb8db0840047e98969c7afa32c2#bddb1be746d14fb8db0840047e98969c7afa32c2"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1496,7 +1496,7 @@ dependencies = [
 [[package]]
 name = "gpui_http_client"
 version = "0.3.0"
-source = "git+https://github.com/god-termux/gpui?rev=a6736b1d1b4bf13288e01fb7cff3e90ba5b55b02#a6736b1d1b4bf13288e01fb7cff3e90ba5b55b02"
+source = "git+https://github.com/god-termux/gpui?rev=bddb1be746d14fb8db0840047e98969c7afa32c2#bddb1be746d14fb8db0840047e98969c7afa32c2"
 dependencies = [
  "anyhow",
  "bytes",
@@ -1512,7 +1512,7 @@ dependencies = [
 [[package]]
 name = "gpui_refineable"
 version = "0.3.0"
-source = "git+https://github.com/god-termux/gpui?rev=a6736b1d1b4bf13288e01fb7cff3e90ba5b55b02#a6736b1d1b4bf13288e01fb7cff3e90ba5b55b02"
+source = "git+https://github.com/god-termux/gpui?rev=bddb1be746d14fb8db0840047e98969c7afa32c2#bddb1be746d14fb8db0840047e98969c7afa32c2"
 dependencies = [
  "gpui_derive_refineable",
 ]
@@ -1520,7 +1520,7 @@ dependencies = [
 [[package]]
 name = "gpui_renderer_wgpu"
 version = "0.3.0"
-source = "git+https://github.com/god-termux/gpui?rev=a6736b1d1b4bf13288e01fb7cff3e90ba5b55b02#a6736b1d1b4bf13288e01fb7cff3e90ba5b55b02"
+source = "git+https://github.com/god-termux/gpui?rev=bddb1be746d14fb8db0840047e98969c7afa32c2#bddb1be746d14fb8db0840047e98969c7afa32c2"
 dependencies = [
  "anyhow",
  "ash",
@@ -1551,7 +1551,7 @@ dependencies = [
 [[package]]
 name = "gpui_scheduler"
 version = "0.3.0"
-source = "git+https://github.com/god-termux/gpui?rev=a6736b1d1b4bf13288e01fb7cff3e90ba5b55b02#a6736b1d1b4bf13288e01fb7cff3e90ba5b55b02"
+source = "git+https://github.com/god-termux/gpui?rev=bddb1be746d14fb8db0840047e98969c7afa32c2#bddb1be746d14fb8db0840047e98969c7afa32c2"
 dependencies = [
  "async-task 4.8.0 (git+https://github.com/Veykril/async-task?rev=e91a66cfe9fbdbebe189d86a30d7957cececdc71)",
  "futures",
@@ -1563,7 +1563,7 @@ dependencies = [
 [[package]]
 name = "gpui_shared_string"
 version = "0.3.0"
-source = "git+https://github.com/god-termux/gpui?rev=a6736b1d1b4bf13288e01fb7cff3e90ba5b55b02#a6736b1d1b4bf13288e01fb7cff3e90ba5b55b02"
+source = "git+https://github.com/god-termux/gpui?rev=bddb1be746d14fb8db0840047e98969c7afa32c2#bddb1be746d14fb8db0840047e98969c7afa32c2"
 dependencies = [
  "schemars",
  "serde",
@@ -1573,7 +1573,7 @@ dependencies = [
 [[package]]
 name = "gpui_sum_tree"
 version = "0.3.0"
-source = "git+https://github.com/god-termux/gpui?rev=a6736b1d1b4bf13288e01fb7cff3e90ba5b55b02#a6736b1d1b4bf13288e01fb7cff3e90ba5b55b02"
+source = "git+https://github.com/god-termux/gpui?rev=bddb1be746d14fb8db0840047e98969c7afa32c2#bddb1be746d14fb8db0840047e98969c7afa32c2"
 dependencies = [
  "heapless",
  "rayon",
@@ -1582,7 +1582,7 @@ dependencies = [
 [[package]]
 name = "gpui_util"
 version = "0.3.0"
-source = "git+https://github.com/god-termux/gpui?rev=a6736b1d1b4bf13288e01fb7cff3e90ba5b55b02#a6736b1d1b4bf13288e01fb7cff3e90ba5b55b02"
+source = "git+https://github.com/god-termux/gpui?rev=bddb1be746d14fb8db0840047e98969c7afa32c2#bddb1be746d14fb8db0840047e98969c7afa32c2"
 dependencies = [
  "anyhow",
  "log",

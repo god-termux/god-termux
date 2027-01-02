@@ -138,7 +138,7 @@ fn check_selection_edges(root: &gpui::Entity<Root>, w: &mut Window, cx: &mut App
         .unwrap()
         .feed(&b"abcd\r\n".repeat(usize::from(rows) + 20));
     w.refresh();
-    w.draw(cx).clear(cx);
+    w.draw(cx);
     let long_press = |phase, px_x, px_y, w: &mut Window, cx: &mut App| {
         w.dispatch_event(
             PlatformInput::LongPress(gpui::LongPressEvent {
@@ -148,7 +148,7 @@ fn check_selection_edges(root: &gpui::Entity<Root>, w: &mut Window, cx: &mut App
             }),
             cx,
         );
-        w.draw(cx).clear(cx);
+        w.draw(cx);
     };
     long_press(Started, x + 1., y + 2.5 * ch, w, cx);
     assert_eq!(
@@ -160,7 +160,7 @@ fn check_selection_edges(root: &gpui::Entity<Root>, w: &mut Window, cx: &mut App
         assert!(r.step_selection_scroll());
         assert!(r.step_selection_scroll());
     });
-    w.draw(cx).clear(cx);
+    w.draw(cx);
     assert_eq!(
         lock(&core)
             .sessions
@@ -185,7 +185,7 @@ fn check_selection_edges(root: &gpui::Entity<Root>, w: &mut Window, cx: &mut App
             }),
             cx,
         );
-        w.draw(cx).clear(cx);
+        w.draw(cx);
     };
     let grip =
         |idx, start| renderer::selection_handle_geometry(x, y, rows, cols, cw, ch, idx, start);
@@ -218,13 +218,13 @@ fn check_selection_edges(root: &gpui::Entity<Root>, w: &mut Window, cx: &mut App
         s.scroll_lines(-100.);
     }
     w.refresh();
-    w.draw(cx).clear(cx);
+    w.draw(cx);
     touch(Started, x + 2., y + ch, w, cx);
     touch(Moved, x + 92., y + ch, w, cx);
     touch(Ended, x + 92., y + ch, w, cx);
     assert!(root.read(cx).drawer_open);
     root.update(cx, |r, cx| r.handle(UiCommand::CloseDrawer, cx));
-    w.draw(cx).clear(cx);
+    w.draw(cx);
 }
 
 #[test]
@@ -244,18 +244,18 @@ fn split_touch_survives_redraw_and_cancel() {
     panes.split(0, SplitOrientation::Horizontal, right).unwrap();
     let bounds = Arc::new(Mutex::new(SplitRect::new(0., 0., 0., 0.)));
     let core = test_core(sessions, panes, bounds.clone());
-    let platform = gpui::bench_platform(None, Arc::new(NoopTextSystem));
-    Application::with_platform(platform_wrap::TerminalPlatform::wrap(platform)).run(move |cx| {
+    let platform = crate::rakit_test::offscreen(None, Arc::new(NoopTextSystem));
+    Application::with_platform(platform).run(move |cx| {
         let model = core.clone();
         let window: AnyWindowHandle = cx
-            .open_window(WindowOptions::default(), move |_, cx| {
+            .open_window_now(WindowOptions::default(), move |_, cx| {
                 cx.new(|_| Root::new(model))
             })
             .unwrap()
             .into();
         window
             .update(cx, |view, w, cx| {
-                w.draw(cx).clear(cx);
+                w.draw(cx);
                 let b = *bounds.lock().unwrap();
                 assert!(b.w > 200. && b.h > 100., "{b:?}");
                 let x = b.x + b.w / 2.;
@@ -306,7 +306,7 @@ fn split_touch_survives_redraw_and_cancel() {
                     session.selection = Some((0, 0));
                 }
                 w.refresh();
-                w.draw(cx).clear(cx);
+                w.draw(cx);
                 let (ox, oy) = {
                     let cache = root.read(cx).pane_caches[&0].lock().unwrap();
                     (
@@ -338,14 +338,14 @@ fn split_touch_survives_redraw_and_cancel() {
                     root.toolbar_visible = false;
                     cx.notify();
                 });
-                w.draw(cx).clear(cx);
+                w.draw(cx);
                 assert!(bounds.lock().unwrap().h > b.h);
                 assert!(grid().0 > initial.0);
                 root.update(cx, |root, cx| {
                     root.toolbar_visible = true;
                     cx.notify();
                 });
-                w.draw(cx).clear(cx);
+                w.draw(cx);
                 assert_eq!(grid(), initial);
                 root.update(cx, |r, cx| {
                     r.handle(UiCommand::SetToolbarPage(ToolbarPage::TextInput), cx);
@@ -355,7 +355,7 @@ fn split_touch_survives_redraw_and_cancel() {
                     assert_eq!(r.props().text_input_sel, (2, 6));
                     assert!(r.props().text_input_menu);
                 });
-                w.draw(cx).clear(cx);
+                w.draw(cx);
                 root.update(cx, |r, cx| {
                     lock(&core).ime_event(draft("привет"));
                     assert!(!r.props().text_input_menu, "правка закрывает меню");
@@ -370,7 +370,7 @@ fn split_touch_survives_redraw_and_cancel() {
                     assert!(lock(&core).route == Route::TextInput);
                     lock(&core).ime_event(draft("черновик"));
                 });
-                w.draw(cx).clear(cx);
+                w.draw(cx);
                 let tap = |x: f32, y: f32, w: &mut Window, cx: &mut App| {
                     for phase in [Started, Ended] {
                         w.dispatch_event(
@@ -383,7 +383,7 @@ fn split_touch_survives_redraw_and_cancel() {
                             }),
                             cx,
                         );
-                        w.draw(cx).clear(cx);
+                        w.draw(cx);
                     }
                 };
                 // A single tap on the other pane should route input to its PTY.
@@ -403,14 +403,14 @@ fn split_touch_survives_redraw_and_cancel() {
                     assert!(lock(&core).route == Route::TextInput);
                     assert_eq!(r.props().text_input_buffer, "черновик");
                 });
-                w.draw(cx).clear(cx);
+                w.draw(cx);
                 tap(b.x + 45., y, w, cx);
                 assert_eq!(lock(&core).sessions.active().unwrap().id, left);
                 assert!(lock(&core).route == Route::Terminal);
                 root.update(cx, |r, cx| {
                     r.handle(UiCommand::SetToolbarPage(ToolbarPage::ExtraKeys), cx);
                 });
-                w.draw(cx).clear(cx);
+                w.draw(cx);
                 check_selection_edges(&root, w, cx);
                 let mut touch = |phase, x, y| {
                     w.dispatch_event(
@@ -423,7 +423,7 @@ fn split_touch_survives_redraw_and_cancel() {
                         }),
                         cx,
                     );
-                    w.draw(cx).clear(cx);
+                    w.draw(cx);
                 };
                 touch(Started, x + 6., y);
                 touch(Moved, x + 36., y);
@@ -497,7 +497,7 @@ fn split_touch_survives_redraw_and_cancel() {
                     root.handle(UiCommand::ClosePane(pane), cx);
                     assert_eq!(root.modal, ModalState::None);
                 });
-                w.draw(cx).clear(cx);
+                w.draw(cx);
                 assert_eq!(lock(&core).panes.as_ref().unwrap().count(), 1);
                 assert_eq!(lock(&core).sessions.len(), 2);
                 assert_eq!(lock(&core).sessions.active().unwrap().id, left);
@@ -522,7 +522,7 @@ fn split_touch_survives_redraw_and_cancel() {
                     };
                     root.handle(place, cx);
                 });
-                w.draw(cx).clear(cx);
+                w.draw(cx);
                 let scale = w.scale_factor();
                 assert!(!root.read(cx).drawer_open);
                 let (rows, _) = lock(&core).panes.as_ref().unwrap().layout(b);
@@ -555,7 +555,7 @@ fn split_touch_survives_redraw_and_cancel() {
                         }),
                         cx,
                     );
-                    w.draw(cx).clear(cx);
+                    w.draw(cx);
                 }
                 assert!(root.read(cx).drawer_open);
                 assert_eq!(lock(&core).sessions.active().unwrap().id, left);
@@ -581,7 +581,7 @@ fn split_touch_survives_redraw_and_cancel() {
 
                 // Expanding a non-focused pane preserves the other session for reuse.
                 root.update(cx, |r, cx| r.handle(UiCommand::ShowOnly(left), cx));
-                w.draw(cx).clear(cx);
+                w.draw(cx);
                 assert_eq!(root.read(cx).props().pane_count, 1);
                 assert_eq!(lock(&core).sessions.active().unwrap().id, left);
                 assert_eq!(lock(&core).sessions.len(), 2);
@@ -595,7 +595,7 @@ fn split_touch_survives_redraw_and_cancel() {
                         cx,
                     )
                 });
-                w.draw(cx).clear(cx);
+                w.draw(cx);
                 assert_eq!(
                     root.read(cx).modal,
                     ModalState::ChooseSplit {
@@ -616,7 +616,7 @@ fn split_touch_survives_redraw_and_cancel() {
                         cx,
                     );
                 });
-                w.draw(cx).clear(cx);
+                w.draw(cx);
                 // The first chooser item is the background session, above "New".
                 let item = w
                     .rendered_scene()
@@ -641,7 +641,7 @@ fn split_touch_survives_redraw_and_cancel() {
                 root.update(cx, |r, cx| {
                     r.handle(UiCommand::SetToolbarPage(ToolbarPage::Macros), cx)
                 });
-                w.draw(cx).clear(cx);
+                w.draw(cx);
                 // Two completed taps and a held third touch, even over a selection handle.
                 let area = columns[1].rect;
                 let (x, y) = (area.x + area.w / 2., area.y + area.h / 2.);
@@ -656,7 +656,7 @@ fn split_touch_survives_redraw_and_cancel() {
                         }),
                         cx,
                     );
-                    w.draw(cx).clear(cx);
+                    w.draw(cx);
                 };
                 for cancel in [true, false] {
                     tap(x, y, w, cx);
@@ -686,7 +686,7 @@ fn split_touch_survives_redraw_and_cancel() {
                     }
                 }
                 // The taps opened our own keyboard: with a split it pushes the panes up instead of hiding the lower one.
-                w.draw(cx).clear(cx);
+                w.draw(cx);
                 assert!(crate::softkeys::shown());
                 // The toolbar is not under the keyboard, so the panes end right above the keys and their panel.
                 let gap = w.viewport_size().height.as_f32() - crate::softkeys::height(false) - crate::softpanel::height(&lock(&core), false) - bounds.lock().unwrap().bottom();
@@ -694,7 +694,7 @@ fn split_touch_survives_redraw_and_cancel() {
                 root.update(cx, |r, _| r.set_keyboard(false));
                 // A just-executed macro can still be highlighted in the last scene.
                 root.update(cx, |r, cx| r.handle(UiCommand::StopMacros, cx));
-                w.draw(cx).clear(cx);
+                w.draw(cx);
                 let pill = w
                     .rendered_scene()
                     .quads
@@ -718,7 +718,7 @@ fn split_touch_survives_redraw_and_cancel() {
                         }),
                         cx,
                     );
-                    w.draw(cx).clear(cx);
+                    w.draw(cx);
                 };
                 // Долгое нажатие обычного макроса открывает его для правки и ничего не печатает.
                 hold(Started, mx, my, w, cx);
@@ -732,7 +732,7 @@ fn split_touch_survives_redraw_and_cancel() {
                     r.sync_route();
                     cx.notify();
                 });
-                w.draw(cx).clear(cx);
+                w.draw(cx);
                 hold(Started, mx, my, w, cx);
                 assert!(root.read(cx).props().macros[0].active);
                 hold(Cancelled, mx, my - 100., w, cx);
@@ -747,7 +747,7 @@ fn split_touch_survives_redraw_and_cancel() {
                     assert!(!lock(&core).player.is_playing());
                 });
                 while right_rx.try_recv().is_ok() {}
-                w.draw(cx).clear(cx);
+                w.draw(cx);
                 // The manager must cover the terminal, including taps and hardware input.
                 let plus = w
                     .rendered_scene()

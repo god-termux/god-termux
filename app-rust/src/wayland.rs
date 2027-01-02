@@ -409,15 +409,15 @@ mod tests {
         let picture = Arc::new(Picture::from_bgra(2, 2, vec![255; 16]).unwrap());
         let layer = Layer { x: 0., y: 0., w: 100., h: 100., picture };
 
-        let platform = gpui::bench_platform(None, Arc::new(NoopTextSystem));
-        Application::with_platform(TerminalPlatform::wrap(platform)).run(move |cx| {
+        let platform = crate::rakit_test::offscreen(None, Arc::new(NoopTextSystem));
+        Application::with_platform(platform).run(move |cx| {
             let model = core.clone();
-            let window = cx.open_window(Default::default(), move |_, cx| cx.new(|_| Root::new(model))).unwrap();
+            let window = cx.open_window_now(Default::default(), move |_, cx| cx.new(|_| Root::new(model))).unwrap();
             let window: gpui::AnyWindowHandle = window.into();
             window
                 .update(cx, |root, w, cx| {
                     let root = root.downcast::<Root>().unwrap();
-                    w.draw(cx).clear(cx);
+                    w.draw(cx);
                     let first = next();
                     let Some(&Command::Resize(7, aw, ah)) = first.iter().find(|c| matches!(c, Command::Resize(..))) else {
                         panic!("{first:?}")
@@ -426,7 +426,7 @@ mod tests {
                     assert!(first.iter().any(|c| matches!(c, Command::Shown(7))));
 
                     lock(&core).wayland_event(Event::Frame(7, (aw as f32, ah as f32), vec![layer]));
-                    w.draw(cx).clear(cx);
+                    w.draw(cx);
                     assert!(!next().iter().any(|c| matches!(c, Command::Resize(..))), "размер не менялся");
 
                     // Настоящая мышь: наведение, правая кнопка с движением, колесо.
@@ -440,7 +440,7 @@ mod tests {
                         PlatformInput::Scroll(gpui::ScrollEvent { position: at(150.), delta: gpui::ScrollDelta::Lines(point(0., 3.)), ..Default::default() }),
                     ] {
                         w.dispatch_event(event, cx);
-                        w.draw(cx).clear(cx);
+                        w.draw(cx);
                     }
                     let mouse: String = next()
                         .iter()
@@ -471,7 +471,7 @@ mod tests {
                     for (phase, y) in [(TouchPhase::Started, 200.), (TouchPhase::Moved, 230.), (TouchPhase::Ended, 230.)] {
                         let event = TouchEvent { id: TouchId(1), phase, position: point(px(150.), px(y)), ..Default::default() };
                         w.dispatch_event(PlatformInput::Touch(event), cx);
-                        w.draw(cx).clear(cx);
+                        w.draw(cx);
                     }
                     let touches: Vec<_> = next()
                         .into_iter()
@@ -489,14 +489,14 @@ mod tests {
                     for (phase, y) in [(TouchPhase::Started, 300.), (TouchPhase::Moved, 280.), (TouchPhase::Ended, 280.)] {
                         let position = point(px(150.), px(y));
                         w.dispatch_event(PlatformInput::Pinch(PinchEvent { position, phase, ..Default::default() }), cx);
-                        w.draw(cx).clear(cx);
+                        w.draw(cx);
                     }
                     let scroll = next();
                     assert!(scroll.iter().any(|c| matches!(c, Command::Scroll(7, _, _, _, dy, _) if (dy - 40.0).abs() < 0.01)));
                     assert!(scroll.contains(&Command::ScrollEnd(7)), "{scroll:?}");
                     let run = |command, w: &mut gpui::Window, cx: &mut gpui::App| {
                         root.update(cx, |root, cx| root.window_command(command, cx));
-                        w.draw(cx).clear(cx);
+                        w.draw(cx);
                         (next(), root.read(cx).modal.clone())
                     };
                     let (sent, _) = run(WindowCommand::Touchpad, w, cx);
@@ -567,7 +567,7 @@ mod tests {
                     run(WindowCommand::Window, w, cx);
                     // Программа просит полный экран сама, как видеоплеер.
                     lock(&core).wayland_event(Event::Fullscreen(7, true));
-                    w.draw(cx).clear(cx);
+                    w.draw(cx);
                     assert!(next().contains(&Command::Fullscreen(7, true)));
                     lock(&core).fullscreen = false;
 
@@ -615,7 +615,7 @@ mod tests {
                     assert_eq!(c.panes.as_ref().unwrap().focused_session_id(), Some(first));
                     drop(c);
                     assert_eq!(UNUSED.lock().unwrap().len(), 1, "память картинки освобождается");
-                    w.draw(cx).clear(cx);
+                    w.draw(cx);
                     assert!(UNUSED.lock().unwrap().is_empty());
                     assert!(next().iter().any(|c| matches!(c, Command::Focus(None))));
                 })

@@ -32,3 +32,30 @@ jobs:
       - run: ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME" CARGO_TARGET_DIR="$PWD/target" app-rust/build-ndk.sh aarch64
       - uses: actions/upload-artifact@v4
         with: { name: libterminal_demo, path: target/aarch64-linux-android/release/libterminal_demo.so }
+  # Тесты приложения и gpui-mobile, их запускают на телефоне.
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@1.100.0
+        with: { targets: aarch64-linux-android }
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: "app-rust -> ../target" }
+      - run: GODTTY_TESTS=1 ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME" CARGO_TARGET_DIR="$PWD/target" app-rust/build-ndk.sh aarch64
+      - uses: actions/upload-artifact@v4
+        with: { name: tests, path: "target/aarch64-linux-android/release/*-tests" }
+  # Тесты рендера на программном драйвере Vulkan, из той же правки gpui.
+  renderer:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - run: |
+          rev=$(sed -n 's|^gpui=.*rev="\([0-9a-f]*\)".*|\1|p' app-rust/Cargo.toml | head -1)
+          git init -q gpui && cd gpui
+          git fetch -q --depth 1 https://github.com/god-termux/gpui "$rev" && git checkout -q FETCH_HEAD
+          sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libvulkan1 libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev
+      - uses: dtolnay/rust-toolchain@1.100.0
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: gpui }
+      - working-directory: gpui
+        run: cargo test -p gpui_renderer_wgpu --no-fail-fast

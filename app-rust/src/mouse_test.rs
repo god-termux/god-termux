@@ -21,17 +21,17 @@ fn sent(rx: &Receiver<Vec<u8>>) -> String {
 fn mouse_selects_clicks_and_scrolls() {
     let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let out = done.clone();
-    let platform = gpui::bench_platform(None, Arc::new(gpui::NoopTextSystem));
-    Application::with_platform(platform_wrap::TerminalPlatform::wrap(platform)).run(move |cx| {
+    let platform = crate::rakit_test::offscreen(None, Arc::new(gpui::NoopTextSystem));
+    Application::with_platform(platform).run(move |cx| {
         let (core, rx) = terminal(24, 80);
         let model = core.clone();
-        let window = cx.open_window(Default::default(), move |_, cx| cx.new(|_| Root::new(model))).unwrap();
+        let window = cx.open_window_now(Default::default(), move |_, cx| cx.new(|_| Root::new(model))).unwrap();
         let window: gpui::AnyWindowHandle = window.into();
         window
             .update(cx, |_, w, cx| {
-                w.draw(cx).clear(cx);
+                w.draw(cx);
                 lock(&core).sessions.active_mut().unwrap().feed(b"\x1b[2J\x1b[Hone two\r\nthree");
-                w.draw(cx).clear(cx);
+                w.draw(cx);
                 let b = *lock(&core).split_bounds.lock().unwrap();
                 let mods = |shift| gpui::Modifiers { shift, ..Default::default() };
                 let mut last = MouseButton::Left;
@@ -63,7 +63,7 @@ fn mouse_selects_clicks_and_scrolls() {
                         _ => panic!("{kind}"),
                     };
                     w.dispatch_event(event, cx);
-                    w.draw(cx).clear(cx);
+                    w.draw(cx);
                 };
                 let picked = || lock(&core).sessions.active_mut().unwrap().selected_text();
                 let feed = |bytes: &[u8]| lock(&core).sessions.active_mut().unwrap().feed(bytes);

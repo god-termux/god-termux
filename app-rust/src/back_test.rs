@@ -13,8 +13,8 @@ fn core() -> Shared {
 fn back_closes_one_thing_at_a_time() {
     let done = Rc::new(std::cell::Cell::new(false));
     let out = done.clone();
-    let platform = gpui::bench_platform(None, Arc::new(gpui::NoopTextSystem));
-    Application::with_platform(platform_wrap::TerminalPlatform::wrap(platform)).run(move |cx| {
+    let platform = crate::rakit_test::offscreen(None, Arc::new(gpui::NoopTextSystem));
+    Application::with_platform(platform).run(move |cx| {
         let core = core();
         let root = cx.new(|_| Root::new(core.clone()));
         root.update(cx, |root, cx| {
