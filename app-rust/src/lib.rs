@@ -1549,8 +1549,7 @@ impl Root {
             }
             UiCommand::AskClose(id) => {
                 let mut c = lock(&self.core);
-                let home = c.home.clone();
-                let busy = c.sessions.by_id_mut(id).filter(|s| s.command_running()).map(|s| s.describe(&home)).is_some();
+                let busy = c.sessions.by_id_mut(id).filter(|s| s.command_running()).map(|s| s.describe()).is_some();
                 self.modal = if busy { ModalState::ConfirmClose(id) } else { ModalState::None };
                 if !busy {
                     c.close_session(id);
@@ -1927,8 +1926,7 @@ impl Root {
             self.described = None;
         } else if self.described.is_none_or(|at| at.elapsed() >= Duration::from_secs(1)) {
             self.described = Some(Instant::now());
-            let home = c.home.clone();
-            c.sessions.iter_mut().for_each(|s| s.describe(&home));
+            c.sessions.iter_mut().for_each(|s| s.describe());
         }
     }
 

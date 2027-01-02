@@ -31,7 +31,7 @@ const page = await open(`${address}#${key}`, {width: 1100, height: 700});
 const shot = name => page.screenshot({path: `${out}/${name}.png`});
 const run = async text => { await page.keyboard.type(text); await page.keyboard.press('Enter'); };
 await step('ключ уходит из адреса', () => assert.equal(page.url(), address));
-await step('команда выполняется', async () => { await run('echo $((6*7))-web'); await wait(page, '42-web'); });
+await step('команда выполняется', async () => { await page.waitForFunction(() => rows.some(r => r.textContent.includes('$'))); await run('echo $((6*7))-web'); await wait(page, '42-web'); });
 await step('кириллица, цвет и широкие знаки', async () => {
   await run(`printf '\\e[1;31mкрасный\\e[0m \\e[44m синий \\e[0m 世界 ✓ ┌──┐\\n'`);
   await wait(page, '世界 ✓ ┌──┐');
@@ -42,7 +42,17 @@ await step('размер взят у окна', async () => {
   await wait(page, `${rows} ${cols}`);
 });
 await shot('web-1-desktop');
-await step('Ctrl+C', async () => { await run('sleep 100'); await page.keyboard.down('Control'); await page.keyboard.press('KeyC'); await page.keyboard.up('Control'); await run('echo after-c'); await wait(page, '\nafter-c'); });
+await step('Ctrl+C', async () => {
+  // Ctrl+C отбрасывает всё, что программа ещё не прочитала, как и в любом терминале.
+  const settle = () => new Promise(r => setTimeout(r, 1000));
+  await run('sleep 100');
+  await settle();
+  await page.keyboard.down('Control');
+  await page.keyboard.press('KeyC');
+  await page.keyboard.up('Control');
+  await settle();
+  await run('echo after-c'); await wait(page, '\nafter-c');
+});
 await step('история листается колесом', async () => {
   await run('seq 300');
   await wait(page, '300');

@@ -441,8 +441,7 @@ impl Server {
             let mut c = lock(core);
             let c = &mut *c;
             if old(&mut sent.about_at, 2) {
-                let home = c.home.clone();
-                c.sessions.iter_mut().for_each(|s| s.describe(&home));
+                c.sessions.iter_mut().for_each(Session::describe);
             }
             let first = c.sessions.active().map_or(0, |s| s.id);
             let mut hub = self.hub();
