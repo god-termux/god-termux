@@ -1,5 +1,4 @@
-//! Страницы god-модов на GPUI: «Моды», «Привилегированный шелл», «Совместимость Linux»
-//! (`modsmgr.ModsScreen`, `adbfind.AdbScreen`, `glibcrt.GlibcScreen` форка).
+//! Страницы на GPUI: настройки, «Моды», «Привилегированный шелл», «Совместимость Linux» и другие.
 //! Данные собираются в фоновых потоках, рисуется снимок `PageData`.
 
 use crate::i18n::{tr, Lang};
@@ -18,7 +17,6 @@ use gpui::{
 };
 
 use crate::{
-    config::{parse_relaxed_json, JsonValue},
     draft_field::{self, DraftCommand},
     ui_chrome::UiCommand,
     lock,
@@ -38,8 +36,10 @@ pub enum PageKind {
     Arch,
     Glibc,
     Widgets,
-    /// Терминал в браузере.
-    Browser,
+    /// Страница одного мода, его имя в [`PageData::mod_name`].
+    Mod,
+    /// Откуда брать моды.
+    Repos,
     /// Языки своей клавиатуры.
     Keyboard,
     Update,
@@ -60,20 +60,6 @@ pub struct StatusRow {
     pub key: String,
     pub value: String,
     pub tone: Tone,
-}
-
-#[derive(Clone, Debug)]
-pub struct ModItem {
-    pub name: String,
-    pub title: String,
-    pub desc: String,
-    pub icon: String,
-    pub builtin: bool,
-    pub toggleable: bool,
-    pub enabled: bool,
-    pub loaded: bool,
-    pub openable: Option<PageKind>,
-    pub note: Option<String>,
 }
 
 /// Состояние, которое показывает страница настроек (заполняет корневой вид перед каждым кадром).
@@ -116,16 +102,16 @@ pub struct PageData {
     pub output: String,
     pub running: bool,
     pub status: Vec<StatusRow>,
-    pub mods: Vec<ModItem>,
-    pub changed: HashSet<String>,
+    pub mods: crate::mods::View,
+    pub mod_name: String,
+    /// Нажали «Удалить», ждём второго нажатия.
+    pub mod_delete: bool,
     pub shim_off: bool,
     pub no_adb: bool,
     /// Свежие APK из Загрузок: путь и подпись.
     pub apks: Vec<(String, String)>,
     /// Папка, в которой стоит активный сеанс, если это не домашняя.
     pub folder: Option<String>,
-    /// Терминал в браузере: настройки, сколько страниц открыто и почему не запустился.
-    pub browser: (crate::remote::Settings, usize, String),
 }
 
 impl PageData {
@@ -134,7 +120,7 @@ impl PageData {
         let fit = |at| self.field.floor_char_boundary(at);
         (fit(self.field_sel.0), fit(self.field_sel.1))
     }
-    fn set_field(&mut self, text: String) {
+    pub fn set_field(&mut self, text: String) {
         self.field_sel = (text.len(), text.len());
         (self.field, self.field_menu) = (text, false);
     }
@@ -191,7 +177,21 @@ pub enum PageCmd {
     ClearField,
     Language(Lang),
     KeysLook(Look),
-    ToggleMod { name: String, builtin: bool, on: bool },
+    Widgets(bool),
+    /// Спросить каталог модов ещё раз.
+    ModsLook,
+    ModOpen(String),
+    ModTurn(String, bool),
+    /// Поставить или обновить мод из этого репозитория.
+    ModGet { from: String, name: String },
+    /// Добавить репозиторий из поля.
+    RepoAdd,
+    RepoTurn(String, bool),
+    RepoDrop(String),
+    /// Первое нажатие переспрашивает, второе удаляет.
+    ModDrop(String),
+    /// Кнопка или переключатель, которые нарисовал сам мод.
+    ModTell(String, serde_json::Value),
     /// Показать или спрятать один виджет.
     ShowWidget { name: String, on: bool },
     /// Положить `AGENTS.md` и `docs` в эту папку.
@@ -206,9 +206,7 @@ pub enum PageCmd {
     /// Проверять обновления при запуске.
     UpdateAuto(bool),
     Snow(bool),
-    Browser(crate::remote::Act),
     OpenMod(PageKind),
-    CopyModsPath,
     RequestStorage,
     RequestBackground,
     SavePrefix,
@@ -257,20 +255,6 @@ fn home_file(rel: &str) -> PathBuf {
     Path::new(paths().home.as_str()).join(rel)
 }
 
-type Builtin = (&'static str, &'static str, &'static str, &'static str, bool, Option<PageKind>, Option<&'static str>);
-
-fn builtins() -> [Builtin; 7] {
-    [
-    ("modsmgr", tr("М", "M"), tr("Моды", "Mods"), tr("Список модов, включение и выключение, папка с модами", "List of mods, turning them on and off, the mods folder"), false, Some(PageKind::Mods), None),
-    (crate::widgets::MOD, "▤", tr("Виджеты", "Widgets"), tr("Полоска сверху: память, процессор, сеть, часы и свои виджеты из Linux", "A strip at the top: memory, processor, network, clock and your own widgets from Linux"), true, Some(PageKind::Widgets), None),
-    (crate::remote::MOD, "@", tr("Терминал в браузере", "Terminal in a browser"), tr("Вкладки, клавиши и макросы на странице, открытой на этом телефоне или на компьютере", "Tabs, keys and macros on a page opened on this phone or on a computer"), true, Some(PageKind::Browser), None),
-    ("adbfind", "A", tr("Привилегированный шелл", "Privileged shell"), tr("Встроенный ADB вместо Shizuku (команда gsh)", "Built-in ADB instead of Shizuku (gsh command)"), true, Some(PageKind::Adb), None),
-    ("glibcrt", "G", tr("Совместимость Linux", "Linux compatibility"), tr("Запуск Linux-программ с glibc Arch, пути FHS", "Running Linux programs with Arch glibc, FHS paths"), true, Some(PageKind::Glibc), None),
-    ("gldemo", "GL", "GL demo", tr("Окно с EGL-контекстом на GPU", "A window with an EGL context on the GPU"), true, None, Some(tr("В версии на GPUI пока нет", "Not in the GPUI version yet"))),
-    ("wlcomp", "W", tr("Wayland-композитор", "Wayland compositor"), tr("Окна программ Linux открываются вкладками рядом с терминалом", "Linux program windows open as tabs next to the terminal"), true, None, Some(tr("Включён всегда: запустите программу в терминале", "Always on: start a program in the terminal"))),
-    ]
-}
-
 /// Имена выключенных встроенных модов из `~/.termux/builtin-mods.disabled`.
 pub fn disabled_builtins(text: &str) -> HashSet<String> {
     text.lines()
@@ -280,78 +264,11 @@ pub fn disabled_builtins(text: &str) -> HashSet<String> {
         .collect()
 }
 
-/// Результат загрузки модов из `$PREFIX/tmp/god-mods.log`: `builtin NAME ok` / `external NAME ok`.
-pub fn loaded_from_log(text: &str) -> HashSet<String> {
-    let mut set = HashSet::new();
-    for line in text.lines() {
-        let parts: Vec<&str> = line.split_whitespace().collect();
-        if parts.len() == 3 && parts[2] == "ok" && (parts[0] == "builtin" || parts[0] == "external") {
-            set.insert(format!("{}:{}", parts[0], parts[1]));
-        }
-    }
-    set
-}
-
-fn json_field(obj: &[(String, JsonValue)], key: &str) -> Option<JsonValue> {
-    obj.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())
-}
-
-fn load_mods(browser: bool) -> Vec<ModItem> {
-    let off = disabled_builtins(&fs::read_to_string(home_file(".termux/builtin-mods.disabled")).unwrap_or_default());
-    let log = loaded_from_log(&fs::read_to_string(termux_file("tmp/god-mods.log")).unwrap_or_default());
-    let mut out = Vec::new();
-    for (name, icon, title, desc, toggleable, open, note) in builtins() {
-        out.push(ModItem {
-            name: name.to_string(),
-            title: title.to_string(),
-            desc: desc.to_string(),
-            icon: icon.to_string(),
-            builtin: true,
-            toggleable,
-            // Браузер выключен, пока его не включат сами, и записан среди настроек.
-            enabled: if name == crate::remote::MOD { browser } else { !off.contains(name) },
-            // Виджеты и браузер включаются сразу, без перезапуска.
-            loaded: [crate::widgets::MOD, crate::remote::MOD].contains(&name) || log.contains(&format!("builtin:{name}")),
-            openable: open,
-            note: note.map(str::to_string),
-        });
-    }
-    let mut dirs: Vec<PathBuf> = fs::read_dir(home_file(".termux/mods"))
-        .map(|rd| rd.flatten().map(|e| e.path()).collect())
-        .unwrap_or_default();
-    dirs.sort();
-    for d in dirs {
-        let name = d.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
-        if !d.is_dir() || name.starts_with('.') || builtins().iter().any(|b| b.0 == name) {
-            continue;
-        }
-        let (mut title, mut desc, mut icon) = (name.clone(), String::new(), name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default());
-        if let Ok(JsonValue::Object(o)) = parse_relaxed_json(&fs::read_to_string(d.join("mod.json")).unwrap_or_default()) {
-            let s = |k: &str| json_field(&o, k).and_then(|v| v.as_scalar_string());
-            title = s("title").unwrap_or(title);
-            desc = s("description").unwrap_or_default();
-            icon = s("icon").unwrap_or(icon);
-        }
-        out.push(ModItem {
-            title,
-            desc,
-            icon,
-            builtin: false,
-            toggleable: true,
-            enabled: !d.join("disabled").exists(),
-            loaded: log.contains(&format!("external:{name}")),
-            openable: None,
-            note: None,
-            name,
-        });
-    }
-    out
-}
-
 pub fn builtin_enabled(name: &str) -> bool {
     !disabled_builtins(&fs::read_to_string(home_file(".termux/builtin-mods.disabled")).unwrap_or_default()).contains(name)
 }
 
+/// Виджеты — единственный мод внутри приложения.
 fn set_builtin_enabled(name: &str, on: bool) -> std::io::Result<()> {
     let path = home_file(".termux/builtin-mods.disabled");
     let mut set = disabled_builtins(&fs::read_to_string(&path).unwrap_or_default());
@@ -366,16 +283,6 @@ fn set_builtin_enabled(name: &str, on: bool) -> std::io::Result<()> {
     let mut names: Vec<_> = set.into_iter().collect();
     names.sort();
     fs::write(path, names.iter().map(|n| format!("{n}\n")).collect::<String>())
-}
-
-fn set_external_enabled(name: &str, on: bool) -> std::io::Result<()> {
-    let f = home_file(&format!(".termux/mods/{name}/disabled"));
-    if on {
-        let _ = fs::remove_file(f);
-        Ok(())
-    } else {
-        fs::write(f, b"")
-    }
 }
 
 /// Команда из `$PREFIX/bin` с окружением Termux (как у `GlibcScreen.exec`).
@@ -593,19 +500,26 @@ pub fn open(core: &Shared, kind: PageKind) {
 }
 
 pub fn close(core: &Shared) {
-    let parent = {
+    let (parent, kind) = {
         let mut c = lock(core);
         let parent = c.pages.parent.take();
+        let kind = c.pages.kind;
         c.pages.kind = None;
         c.pages.field_focused = false;
         // Вывод команд доходит до 64 КБ, после закрытия он не нужен.
         c.pages.output = String::new();
         c.pages.status = Vec::new();
         c.repaint();
-        parent
+        (parent, kind)
     };
     match parent {
-        Some(p) => open(core, p),
+        Some(p) => {
+            open(core, p);
+            // Со страницы мода назад к списку, а оттуда в настройки.
+            if matches!(kind, Some(PageKind::Mod | PageKind::Repos)) {
+                lock(core).pages.parent = Some(PageKind::Settings);
+            }
+        }
         None => crate::wifi_adb::watch(false),
     }
 }
@@ -616,7 +530,8 @@ pub fn refresh(core: &Shared) {
     std::thread::spawn(move || {
         let _p = crate::prof::scope("page.load");
         match kind {
-            PageKind::Prefix | PageKind::Keyboard | PageKind::Browser => {}
+            PageKind::Prefix | PageKind::Keyboard | PageKind::Mod => {}
+            PageKind::Repos => crate::mods::look(&core, false),
             // Номер сборки узнаётся здесь, чтобы не спрашивать Android при рисовании.
             PageKind::Update => {
                 crate::update::installed();
@@ -636,10 +551,8 @@ pub fn refresh(core: &Shared) {
                 c.pages.settings.background = background;
             }
             PageKind::Mods => {
-                let browser = lock(&core).ui.web.on;
-                let mods = load_mods(browser);
-                let mut c = lock(&core);
-                c.pages.mods = mods;
+                crate::mods::reload(&core);
+                crate::mods::look(&core, false);
             }
             PageKind::Arch => {
                 let rows = arch_status();
@@ -833,23 +746,51 @@ pub fn handle(core: &Shared, cmd: PageCmd) -> PageEffect {
         PageCmd::FocusField => {
             lock(core).pages.field_focused = true;
         }
-        PageCmd::ToggleMod { name, builtin: true, on } if name == crate::remote::MOD => {
-            crate::remote::handle(core, crate::remote::Act::On(on));
-            refresh(core);
-        }
-        PageCmd::ToggleMod { name, builtin, on } => {
-            let r = if builtin { set_builtin_enabled(&name, on) } else { set_external_enabled(&name, on) };
-            let mut c = lock(core);
-            match r {
-                Ok(()) if builtin && name == crate::widgets::MOD => crate::widgets::set_enabled(on),
-                Ok(()) => {
-                    c.pages.changed.insert(format!("{}{name}", if builtin { "builtin:" } else { "" }));
-                }
-                Err(e) => c.pages.output = trf!("Не удалось: {e}", "Failed: {e}"),
+        PageCmd::Widgets(on) => match set_builtin_enabled(crate::widgets::MOD, on) {
+            Ok(()) => {
+                crate::widgets::set_enabled(on);
+                lock(core).repaint();
             }
-            drop(c);
+            Err(e) => crate::jni_bridge::toast(&trf!("Не удалось: {e}", "Failed: {e}")),
+        },
+        PageCmd::ModsLook => {
+            crate::mods::look(core, true);
             refresh(core);
         }
+        PageCmd::ModOpen(name) => {
+            {
+                let mut c = lock(core);
+                c.mod_host.opened(&name);
+                c.pages.mod_name = name;
+                c.pages.mod_delete = false;
+            }
+            open(core, PageKind::Mod);
+        }
+        PageCmd::ModTurn(name, on) => crate::mods::turn(core, &name, on),
+        PageCmd::ModGet { from, name } => crate::mods::install(core, &from, &name),
+        PageCmd::RepoAdd => {
+            let added = crate::mods::add_repo(core, &field);
+            let mut c = lock(core);
+            if added {
+                c.pages.set_field(String::new());
+                c.pages.field_focused = false;
+                c.pages.output.clear();
+            } else {
+                c.pages.output = tr("Это не похоже на репозиторий. Пример: owner/mods", "This does not look like a repository. Example: owner/mods").into();
+            }
+            c.repaint();
+        }
+        PageCmd::RepoTurn(at, on) => crate::mods::change_repos(core, |all| all.iter_mut().filter(|r| r.at == at).for_each(|r| r.on = on)),
+        PageCmd::RepoDrop(at) => crate::mods::change_repos(core, |all| all.retain(|r| r.at != at || r.at == crate::mods::OURS)),
+        PageCmd::ModDrop(name) => {
+            if !std::mem::replace(&mut lock(core).pages.mod_delete, true) {
+                lock(core).repaint();
+                return PageEffect::None;
+            }
+            crate::mods::delete(core, &name);
+            close(core);
+        }
+        PageCmd::ModTell(name, event) => lock(core).mod_host.tell(&name, event),
         PageCmd::ShowWidget { name, on } => {
             if let Err(e) = crate::widgets::show(&name, on) {
                 crate::jni_bridge::toast(&trf!("Не удалось: {e}", "Failed: {e}"));
@@ -868,7 +809,6 @@ pub fn handle(core: &Shared, cmd: PageCmd) -> PageEffect {
         PageCmd::UpdateDsu => crate::update::download(core, true),
         PageCmd::UpdateAuto(on) => lock(core).ui.updates = on,
         PageCmd::Snow(on) => lock(core).ui.snow = on,
-        PageCmd::Browser(act) => crate::remote::handle(core, act),
         PageCmd::OpenMod(kind) => open(core, kind),
         PageCmd::SavePrefix | PageCmd::ResetPrefix => {
             let files = lock(core).home.clone();
@@ -880,10 +820,6 @@ pub fn handle(core: &Shared, cmd: PageCmd) -> PageEffect {
             let mut c = lock(core);
             c.pages.set_field(name.to_owned());
             c.pages.output = result.unwrap_or_else(|e| e.to_string());
-        }
-        PageCmd::CopyModsPath => {
-            crate::android::set_clipboard(&format!("{}/mods", paths().config));
-            lock(core).pages.output = trf!("Путь скопирован: {}/mods", "Path copied: {}/mods", paths().config);
         }
         PageCmd::AdbPair => {
             if field.len() != 6 || !field.chars().all(|c| c.is_ascii_digit()) {
@@ -1151,7 +1087,7 @@ fn section(p: &Pal, text: &str) -> gpui::Div {
     label(text.to_string(), 12.0, p.sub, true).pt(px(22.0)).pl(px(4.0))
 }
 
-fn toggle_row(p: &Pal, id: &'static str, title: &str, sub: &str, on_state: bool, cmd: PageCmd, on: PageSink) -> gpui::Div {
+fn toggle_row(p: &Pal, id: impl Into<SharedString>, title: &str, sub: &str, on_state: bool, cmd: PageCmd, on: PageSink) -> gpui::Div {
     div()
         .flex()
         .items_center()
@@ -1165,7 +1101,7 @@ fn toggle_row(p: &Pal, id: &'static str, title: &str, sub: &str, on_state: bool,
                 .child(label(title.to_string(), 15.0, p.text, true))
                 .child(label(sub.to_string(), 12.0, p.sub, false)),
         )
-        .child(switch(SharedString::from(id), on_state, p, cmd, on))
+        .child(switch(id.into(), on_state, p, cmd, on))
 }
 
 fn nav_row(p: &Pal, id: &'static str, title: &str, sub: &str, cmd: PageCmd, on: PageSink) -> gpui::Stateful<gpui::Div> {
@@ -1217,20 +1153,10 @@ fn switch(id: SharedString, on_state: bool, p: &Pal, cmd: PageCmd, on: PageSink)
         .child(div().w(px(20.0)).h(px(20.0)).rounded_full().bg(if on_state { p.on_accent } else { p.sub }))
 }
 
-fn mod_card(p: &Pal, m: &ModItem, changed: &HashSet<String>, on: PageSink) -> gpui::Div {
-    let key = format!("{}{}", if m.builtin { "builtin:" } else { "" }, m.name);
-    let (status, color) = if let Some(n) = m.note.as_ref().filter(|n| !n.is_empty()) {
-        (n.clone(), p.accent)
-    } else if !m.enabled {
-        if changed.contains(&key) { (tr("Выключится после перезапуска Termux", "Turns off after Termux restarts").to_string(), p.warn) } else { (tr("Выключен", "Off").to_string(), p.sub) }
-    } else if m.loaded {
-        (tr("Работает", "Running").to_string(), p.ok)
-    } else if changed.contains(&key) {
-        (tr("Включится после перезапуска Termux", "Turns on after Termux restarts").to_string(), p.warn)
-    } else {
-        (tr("Ждёт перезапуска Termux", "Waiting for a Termux restart").to_string(), p.warn)
-    };
-    let mut top = div()
+/// Значок, название, описание и состояние мода.
+fn mod_head(p: &Pal, icon: &str, title: &str, about: &str, status: Option<(&str, Hsla)>) -> gpui::Div {
+    let icon = if icon.is_empty() { title.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default() } else { icon.to_string() };
+    div()
         .flex()
         .items_center()
         .child(
@@ -1246,7 +1172,7 @@ fn mod_card(p: &Pal, m: &ModItem, changed: &HashSet<String>, on: PageSink) -> gp
                 .text_size(px(20.0))
                 .font_weight(FontWeight::BOLD)
                 .text_color(p.accent)
-                .child(m.icon.clone()),
+                .child(icon),
         )
         .child(
             div()
@@ -1255,24 +1181,159 @@ fn mod_card(p: &Pal, m: &ModItem, changed: &HashSet<String>, on: PageSink) -> gp
                 .flex()
                 .flex_col()
                 .px(px(12.0))
-                .child(label(m.title.clone(), 16.0, p.text, true))
-                .when(!m.desc.is_empty(), |d| d.child(label(m.desc.clone(), 13.0, p.sub, false)))
-                .child(div().flex().child(chip(&status, color))),
+                .child(label(title.to_string(), 16.0, p.text, true))
+                .when(!about.is_empty(), |d| d.child(label(about.to_string(), 13.0, p.sub, false)))
+                .when_some(status, |d, (text, color)| d.child(div().flex().child(chip(text, color)))),
+        )
+}
+
+fn mod_status(p: &Pal, m: &crate::mods::Row) -> (&'static str, Hsla) {
+    use crate::mods::State;
+    match &m.state {
+        _ if !m.it.broken.is_empty() => (tr("Не подходит", "Not supported"), p.err),
+        _ if !m.on => (tr("Выключен", "Off"), p.sub),
+        State::Running => (tr("Работает", "Running"), p.ok),
+        State::Done => (tr("Закончил работу", "Finished"), p.sub),
+        State::Failed(_) => (tr("Остановился с ошибкой", "Stopped with an error"), p.err),
+        State::Off => (tr("Не запустился", "Did not start"), p.err),
+    }
+}
+
+/// «Установить · 300 КБ» или то, что с загрузкой сейчас. `None`, если предложить нечего.
+fn mod_get(p: &Pal, d: &PageData, from: &str, name: &str, title: &str, size: u64, on: &PageSink) -> gpui::AnyElement {
+    if d.mods.busy.contains(name) {
+        return label(tr("Скачивается…", "Downloading…"), 14.0, p.sub, true).pt(px(12.0)).into_any_element();
+    }
+    let size = size.div_ceil(1024);
+    button(format!("mod-get-{from}{name}"), &trf!("{title} · {size} КБ", "{title} · {size} KB"), true, p, PageCmd::ModGet { from: from.into(), name: name.into() }, on.clone()).into_any_element()
+}
+
+fn mods_page(p: &Pal, d: &PageData, mut col: gpui::Div, on: PageSink) -> gpui::Div {
+    use crate::mods::{title, List, OURS};
+    let m = &d.mods;
+    let error = |name: &str| m.errors.get(name).map(|e| label(e.clone(), 13.0, p.err, false).pt(px(8.0)));
+    col = col.child(section(p, tr("УСТАНОВЛЕННЫЕ", "INSTALLED")));
+    let widgets = crate::widgets::enabled();
+    let status = if widgets { (tr("Работает", "Running"), p.ok) } else { (tr("Выключен", "Off"), p.sub) };
+    col = col.child(
+        card(p)
+            .child(
+                mod_head(p, "▤", tr("Виджеты", "Widgets"), tr("Полоска сверху: память, процессор, сеть, часы и свои виджеты из Linux", "A strip at the top: memory, processor, network, clock and your own widgets from Linux"), Some(status))
+                    .child(switch("mod-sw-widgets".into(), widgets, p, PageCmd::Widgets(!widgets), on.clone())),
+            )
+            .child(button("mod-open-widgets", tr("Открыть", "Open"), false, p, PageCmd::OpenMod(PageKind::Widgets), on.clone())),
+    );
+    for row in &m.installed {
+        let about = &row.it.about;
+        let name = &about.name;
+        let good = row.it.broken.is_empty();
+        col = col.child(
+            card(p)
+                .child(
+                    mod_head(p, &about.icon, about.title.text(), about.about.text(), Some(mod_status(p, row)))
+                        .when(good, |h| h.child(switch(format!("mod-sw-{name}").into(), row.on, p, PageCmd::ModTurn(name.clone(), !row.on), on.clone()))),
+                )
+                .children(error(name))
+                .child(button(format!("mod-open-{name}"), tr("Открыть", "Open"), false, p, PageCmd::ModOpen(name.clone()), on.clone()))
+                .children(row.update.map(|size| mod_get(p, d, &row.it.from, name, tr("Обновить", "Update"), size, &on))),
         );
-    if m.toggleable && m.note.as_ref().is_none_or(|n| n.is_empty()) {
-        top = top.child(switch(
-            SharedString::from(format!("mod-sw-{key}")),
-            m.enabled,
-            p,
-            PageCmd::ToggleMod { name: m.name.clone(), builtin: m.builtin, on: !m.enabled },
-            on.clone(),
-        ));
     }
-    let mut c = card(p).child(top);
-    if let (Some(kind), true) = (m.openable, m.enabled) {
-        c = c.child(button(format!("mod-open-{key}"), tr("Открыть", "Open"), true, p, PageCmd::OpenMod(kind), on));
+    col = col.child(section(p, tr("КАТАЛОГ", "CATALOGUE")));
+    for offer in &m.offers {
+        let about = &offer.about;
+        col = col.child(
+            card(p)
+                .child(mod_head(p, &about.icon, about.title.text(), about.about.text(), None))
+                .when(offer.from != OURS, |c| c.child(div().flex().child(chip(&title(&offer.from), p.warn))))
+                .children(error(&about.name))
+                .child(mod_get(p, d, &offer.from, &about.name, tr("Установить", "Install"), offer.size(), &on)),
+        );
     }
-    c
+    let note = match &m.list {
+        List::Unknown | List::Loading => Some(tr("Загружается…", "Loading…")),
+        List::Ready if !m.repos.iter().any(|r| r.on) => Some(tr("Все репозитории выключены", "All repositories are off")),
+        List::Ready if m.offers.is_empty() && m.silent.is_empty() => Some(tr("Все моды из каталога уже стоят", "All mods from the catalogue are installed")),
+        List::Ready => None,
+    };
+    let silent = m.silent.iter().map(|(at, why)| label(format!("{}: {why}", title(at)), 13.0, p.err, false).pt(px(10.0)).pl(px(4.0)));
+    col.children(note.map(|text| label(text, 14.0, p.sub, false).pt(px(10.0)).pl(px(4.0))))
+        .children(silent)
+        .child(button("mods-look", tr("Проверить каталог", "Check the catalogue"), false, p, PageCmd::ModsLook, on.clone()))
+        .child(button("mods-repos", &trf!("Репозитории: {}", "Repositories: {}", m.repos.iter().filter(|r| r.on).count()), false, p, PageCmd::OpenMod(PageKind::Repos), on))
+        .child(label(tr("Мод — обычная программа и работает с правами терминала: читает ваши файлы и может выполнять команды. Свой мод кладите папкой в ~/.termux/mods.", "A mod is an ordinary program with the rights of the terminal: it reads your files and can run commands. Put your own mod as a folder in ~/.termux/mods."), 12.0, p.sub, false).pt(px(12.0)).pl(px(4.0)))
+}
+
+fn repos_page(p: &Pal, d: &PageData, mut col: gpui::Div, on: PageSink) -> gpui::Div {
+    use crate::mods::{title, OURS};
+    for repo in &d.mods.repos {
+        let at = &repo.at;
+        let about = match d.mods.silent.get(at) {
+            Some(why) if repo.on => trf!("Не отвечает. {why}", "No answer. {why}"),
+            _ => at.clone(),
+        };
+        let mut one = card(p).child(toggle_row(p, format!("repo-{at}"), &title(at), &about, repo.on, PageCmd::RepoTurn(at.clone(), !repo.on), on.clone()));
+        // Наш можно только выключить: адрес пришлось бы вспоминать.
+        if at != OURS {
+            one = one.child(button(format!("repo-drop-{at}"), tr("Убрать", "Remove"), false, p, PageCmd::RepoDrop(at.clone()), on.clone()));
+        }
+        col = col.child(one);
+    }
+    col.child(
+        card(p)
+            .child(label(tr("Добавить репозиторий", "Add a repository"), 15.0, p.text, true))
+            .child(field(p, d, tr("owner/mods или https://…", "owner/mods or https://…"), on.clone()))
+            .when(!d.output.is_empty(), |c| c.child(label(d.output.clone(), 13.0, p.err, false).pt(px(8.0))))
+            .child(button("repo-add", tr("Добавить", "Add"), true, p, PageCmd::RepoAdd, on))
+            .child(label(tr("Добавляйте только тех, кому доверяете: мод из репозитория получает доступ ко всем файлам терминала.", "Add only people you trust: a mod from a repository can reach all files of the terminal."), 13.0, p.warn, false).pt(px(10.0))),
+    )
+    .child(label(tr("Мод обновляется только из того репозитория, откуда поставлен. Если репозиторий убрать, его моды останутся. Как сделать свой: github.com/god-termux/mods.", "A mod is updated only from the repository it came from. Mods stay when their repository is removed. How to make your own: github.com/god-termux/mods."), 12.0, p.sub, false).pt(px(12.0)).pl(px(4.0)))
+}
+
+fn mod_page(p: &Pal, d: &PageData, row: &crate::mods::Row, mut col: gpui::Div, on: PageSink) -> gpui::Div {
+    use crate::mods::{Item, State, Tone as Mood};
+    let name = &row.it.about.name;
+    let status = mod_status(p, row);
+    let mut top = card(p);
+    if row.it.broken.is_empty() {
+        top = top.child(toggle_row(p, "mod-on", tr("Включить", "Turn on"), status.0, row.on, PageCmd::ModTurn(name.clone(), !row.on), on.clone()));
+    } else {
+        top = top.child(label(row.it.broken.clone(), 14.0, p.err, false));
+    }
+    if let State::Failed(log) = &row.state {
+        top = top.child(mono(p, log));
+    }
+    top = top.children(d.mods.errors.get(name).map(|e| label(e.clone(), 13.0, p.err, false).pt(px(8.0))));
+    col = col.child(top.children(row.update.map(|size| mod_get(p, d, &row.it.from, name, tr("Обновить", "Update"), size, &on))));
+    for (i, items) in row.cards.iter().enumerate() {
+        let mut body = card(p);
+        for (j, item) in items.iter().enumerate() {
+            let gap = px(if j == 0 { 0.0 } else { 8.0 });
+            let tell = |event| PageCmd::ModTell(name.clone(), event);
+            body = match item {
+                Item::Title { text } => body.child(label(text.text().to_string(), 16.0, p.text, true).pt(if j == 0 { gap } else { px(14.0) })),
+                Item::Text { text, tone } => {
+                    let color = match tone {
+                        Mood::Plain => p.sub,
+                        Mood::Ok => p.ok,
+                        Mood::Warn => p.warn,
+                        Mood::Error => p.err,
+                    };
+                    body.child(label(text.text().to_string(), 13.0, color, false).pt(gap))
+                }
+                Item::Code { text } => body.child(mono(p, text)),
+                Item::Button { id, text, main } => {
+                    body.child(button(format!("mod-item-{i}-{j}"), text.text(), *main, p, tell(serde_json::json!({"button": id})), on.clone()))
+                }
+                Item::Switch { id, text, about, on: now } => {
+                    body.child(toggle_row(p, format!("mod-item-{i}-{j}"), text.text(), about.text(), *now, tell(serde_json::json!({"switch": id, "on": !now})), on.clone()))
+                }
+            };
+        }
+        col = col.child(body);
+    }
+    let (ask, sure) = (tr("Удалить мод", "Delete the mod"), tr("Удалить вместе с настройками?", "Delete it with its settings?"));
+    col.child(button("mod-drop", if d.mod_delete { sure } else { ask }, d.mod_delete, p, PageCmd::ModDrop(name.clone()), on).mt(px(20.0)))
+        .child(label(trf!("Версия {} · {}", "Version {} · {}", row.it.about.version, if row.it.from.is_empty() { format!("~/.termux/mods/{name}") } else { crate::mods::title(&row.it.from) }), 12.0, p.sub, false).pt(px(12.0)).pl(px(4.0)))
 }
 
 /// Русский и английский текст. Поиск смотрит оба, какой бы язык ни был выбран.
@@ -1337,11 +1398,9 @@ const ENTRIES: &[Entry] = &[
     entry("st-prefix", TOOLS, ("Путь окружения", "Environment path"), ("", ""), "prefix папка usr folder"),
     entry("st-rakit", TOOLS, ("Своя страница", "Custom page"),
         ("Экран на HTML и CSS из ~/.config/god-termux/rakit", "An HTML and CSS screen from ~/.config/god-termux/rakit"), "свой экран виджет widget"),
-    entry("st-mods", TOOLS, ("Моды", "Mods"), ("Встроенные модули и ваши плагины", "Built-in modules and your plugins"), "дополнения расширения addons extensions wayland"),
+    entry("st-mods", TOOLS, ("Моды", "Mods"), ("Каталог дополнений: терминал в браузере и другие", "A catalogue of add-ons: a terminal in a browser and more"), "дополнения расширения плагины веб сервер компьютер пк удалённый доступ addons extensions plugins web server computer pc remote access"),
     entry("st-widgets", TOOLS, ("Виджеты", "Widgets"), ("Полоска сверху: память, процессор, сеть, часы", "A strip at the top: memory, processor, network, clock"),
         "панель статус мониторинг загрузка время ram cpu panel status bar monitor load time"),
-    entry("st-browser", TOOLS, ("Терминал в браузере", "Terminal in a browser"),
-        ("Сервер на телефоне, по умолчанию выключен", "A server on the phone, off by default"), "веб сервер компьютер пк удалённый доступ сеть localhost web server computer pc remote access network"),
     entry("st-adb", TOOLS, ("Привилегированный шелл", "Privileged shell"),
         ("Встроенный ADB вместо Shizuku (dsu)", "Built-in ADB instead of Shizuku (dsu)"), "беспроводная отладка сопряжение код gsh wireless debugging pairing code"),
     entry("st-arch", TOOLS, ("Arch Linux ARM", "Arch Linux ARM"), ("Оболочка и пакеты pacman", "Shell and pacman packages"),
@@ -1495,7 +1554,6 @@ fn settings(p: &Pal, d: &PageData, mut col: gpui::Div, on: PageSink) -> gpui::Di
             "st-rakit" => page(PageKind::Rakit),
             "st-mods" => page(PageKind::Mods),
             "st-widgets" => page(PageKind::Widgets),
-            "st-browser" => page(PageKind::Browser),
             "st-adb" => page(PageKind::Adb),
             "st-arch" => page(PageKind::Arch),
             "st-glibc" => page(PageKind::Glibc),
@@ -1572,15 +1630,20 @@ fn page(d: &PageData, dark: bool, scroll: &ScrollHandle, safe_top: Pixels, safe_
         let page = div().absolute().inset_0().bg(p.bg).pt(safe_top).pb(safe_bottom).occlude();
         return Some(page.child(crate::news_view::render(None, dark, auto, act)).into_any_element());
     }
+    let row = d.mods.installed.iter().find(|r| r.it.about.name == d.mod_name);
     let (title, subtitle) = match kind {
         PageKind::Prefix => (tr("Путь окружения", "Environment path"), tr("Программы и библиотеки терминала", "Terminal programs and libraries")),
         PageKind::Settings => (tr("Настройки", "Settings"), tr("Интерфейс, режимы работы, моды и инструменты", "Interface, behaviour, mods and tools")),
-        PageKind::Mods => (tr("Моды", "Mods"), tr("Встроенные модули и ваши плагины", "Built-in modules and your plugins")),
+        PageKind::Mods => (tr("Моды", "Mods"), tr("Дополнения из каталога и ваши", "Add-ons from the catalogue and your own")),
         PageKind::Adb => (tr("Привилегированный шелл", "Privileged shell"), tr("Встроенный ADB вместо Shizuku · команда gsh", "Built-in ADB instead of Shizuku · gsh command")),
         PageKind::Arch => ("Arch Linux ARM", tr("Оболочка по умолчанию и пакеты", "Default shell and packages")),
         PageKind::Glibc => (tr("Совместимость Linux", "Linux compatibility"), tr("glibc Arch Linux ARM и пути FHS", "Arch Linux ARM glibc and FHS paths")),
         PageKind::Widgets => (tr("Виджеты", "Widgets"), tr("Полоска над терминалом", "A strip above the terminal")),
-        PageKind::Browser => (tr("Терминал в браузере", "Terminal in a browser"), tr("Страница с вашими сеансами", "A page with your sessions")),
+        PageKind::Mod => match row {
+            Some(row) => (row.it.about.title.text(), row.it.about.about.text()),
+            None => return None,
+        },
+        PageKind::Repos => (tr("Репозитории", "Repositories"), tr("Откуда приложение берёт моды", "Where the app gets mods from")),
         PageKind::Keyboard => (tr("Языки клавиатуры", "Keyboard languages"), tr("Глобус на клавиатуре переключает их по кругу", "The globe on the keyboard cycles through them")),
         PageKind::Update | PageKind::Rakit => return None,
     };
@@ -1604,46 +1667,9 @@ fn page(d: &PageData, dark: bool, scroll: &ScrollHandle, safe_top: Pixels, safe_
                 .when(!d.output.is_empty(), |c| c.child(mono(&p, &d.output)))
                 .child(label(tr("Перенос произойдёт после полного перезапуска приложения. Домашняя папка останется на месте. Старый адрес files/usr будет доступен для программ.", "The move happens after a full app restart. The home folder stays in place. The old files/usr address stays available to programs."), 13.0, p.sub, false).pt(px(12.0))));
         }
-        PageKind::Mods => {
-            col = col
-                .child(
-                    div()
-                        .flex()
-                        .gap(px(8.0))
-                        .child(div().flex_1().child(button("mods-path", tr("Копировать путь", "Copy path"), false, &p, PageCmd::CopyModsPath, on.clone())))
-                        .child(div().flex_1().child(button("mods-refresh", tr("Обновить", "Refresh"), false, &p, PageCmd::Refresh, on.clone()))),
-                );
-            if !d.changed.is_empty() {
-                col = col.child(
-                    card_toned(p.warn.opacity(0.13), p.warn.opacity(0.4))
-                        .child(label(tr("Есть изменения", "There are changes"), 15.0, p.warn, true))
-                        .child(label(tr("Они вступят в силу после перезапуска Termux.", "They take effect after Termux restarts."), 13.0, p.text, false)),
-                );
-            }
-            col = col.child(label(tr("ВСТРОЕННЫЕ", "BUILT-IN"), 12.0, p.sub, true).pt(px(22.0)).pl(px(4.0)));
-            // modsmgr — это сама эта страница: карточка открывала бы себя же.
-            for m in d.mods.iter().filter(|m| m.builtin && m.name != "modsmgr") {
-                col = col.child(mod_card(&p, m, &d.changed, on.clone()));
-            }
-            col = col.child(label(tr("СВОИ МОДЫ", "YOUR MODS"), 12.0, p.sub, true).pt(px(22.0)).pl(px(4.0)));
-            let ext: Vec<_> = d.mods.iter().filter(|m| !m.builtin).collect();
-            for m in &ext {
-                col = col.child(mod_card(&p, m, &d.changed, on.clone()));
-            }
-            if ext.is_empty() {
-                col = col.child(
-                    card(&p)
-                        .items_center()
-                        .child(label(tr("Своих модов пока нет", "You have no mods yet"), 15.0, p.text, true))
-                        .child(label(
-                            tr("Положите папку с модом (mod.json, classes.dex, lib/) в ~/.termux/mods и перезапустите Termux.", "Put a mod folder (mod.json, classes.dex, lib/) in ~/.termux/mods and restart Termux."),
-                            13.0,
-                            p.sub,
-                            false,
-                        )),
-                );
-            }
-        }
+        PageKind::Mods => col = mods_page(&p, d, col, on.clone()),
+        PageKind::Repos => col = repos_page(&p, d, col, on.clone()),
+        PageKind::Mod => col = row.into_iter().fold(col, |col, row| mod_page(&p, d, row, col, on.clone())),
         PageKind::Keyboard => {
             let state = crate::layouts::state();
             let english = crate::i18n::english();
@@ -1695,48 +1721,6 @@ fn page(d: &PageData, dark: bool, scroll: &ScrollHandle, safe_top: Pixels, safe_
                 .when(some == [false; 2], |c| c.child(label(tr("Ничего не нашлось", "Nothing found"), 15.0, p.sub, false).pt(px(24.0)).pl(px(4.0))))
                 .child(label(tr("Раскладки берутся с GitHub из проекта HeliBoard, один язык — несколько килобайт.", "Layouts come from the HeliBoard project on GitHub, a language is a few kilobytes."), 12.0, p.sub, false).pt(px(12.0)).pl(px(4.0)));
         }
-        PageKind::Browser => {
-            use crate::remote::{address, addresses, Act};
-            let (web, pages, error) = &d.browser;
-            let act = |id: &'static str, title: &str, main: bool, act: Act| button(id, title, main, &p, PageCmd::Browser(act), on.clone());
-            let toggle = |id: &'static str, title: &str, sub: &str, now: bool, act: Act| toggle_row(&p, id, title, sub, now, PageCmd::Browser(act), on.clone());
-            let note = |text: &'static str| label(text, 13.0, p.sub, false).pt(px(8.0));
-            col = col.child(
-                card(&p)
-                    .child(toggle("web-on", tr("Включить", "Turn on"), tr("Пока выключено, сервер не запущен", "While it is off, no server is running"), web.on, Act::On(!web.on)))
-                    .when(!error.is_empty(), |c| c.child(label(trf!("Не запустился: {error}", "Could not start: {error}"), 13.0, p.err, false))),
-            );
-            if web.on && error.is_empty() {
-                let mut ips = vec![std::net::Ipv4Addr::LOCALHOST];
-                if web.wifi {
-                    ips.extend(addresses());
-                }
-                let lonely = web.wifi && ips.len() == 1;
-                let mut open = card(&p).child(label(tr("Адрес", "Address"), 16.0, p.text, true));
-                for ip in ips {
-                    open = open.child(mono(&p, &address(ip, web.port)));
-                }
-                col = col.child(
-                    open.when(lonely, |c| c.child(note(tr("Телефон сейчас не подключён к Wi‑Fi.", "The phone is not connected to Wi‑Fi now."))))
-                        .child(label(tr("Ключ", "Key"), 16.0, p.text, true).pt(px(12.0)))
-                        .child(mono(&p, &web.key))
-                        .child(note(tr("С ключом можно выполнить любую команду от вашего имени. Никому его не отправляйте.", "With the key anyone can run any command as you. Do not send it to anyone.")))
-                        .child(act("web-open", tr("Открыть на этом телефоне", "Open on this phone"), true, Act::Open))
-                        .child(act("web-copy", tr("Скопировать ссылку с ключом", "Copy the link with the key"), false, Act::Copy))
-                        .child(act("web-renew", tr("Новый адрес и ключ", "New address and key"), false, Act::Renew))
-                        .child(note(tr("Новый ключ отключает все открытые страницы.", "A new key disconnects all open pages.")))
-                        .when(*pages > 0, |c| c.child(label(trf!("Открыто страниц: {pages}", "Pages open: {pages}"), 13.0, p.ok, true).pt(px(8.0)))),
-                );
-                col = col.child(
-                    card(&p)
-                        .child(toggle("web-wifi", tr("Доступ по Wi‑Fi", "Access over Wi‑Fi"), tr("Страницу смогут открыть устройства из той же сети", "Devices on the same network can open the page"), web.wifi, Act::Wifi(!web.wifi)))
-                        .child(note(tr("Соединение не шифруется: в чужой сети ключ и всё на экране могут подсмотреть. Включайте только дома.", "The connection is not encrypted: on someone else's network the key and the screen can be seen by others. Use it only at home.")))
-                        .child(note(tr("Без Wi‑Fi страницу открывает и компьютер, подключённый по USB с отладкой. На нём выполните:", "Without Wi‑Fi a computer connected by USB with debugging can open the page too. Run on it:")))
-                        .child(mono(&p, &format!("adb forward tcp:{0} tcp:{0}", web.port)))
-                        .child(note(tr("Чтобы телефон не засыпал, включите в настройках «Не усыплять процессор».", "To stop the phone from falling asleep, turn on “Keep the processor awake” in Settings."))),
-                );
-            }
-        }
         PageKind::Widgets => {
             let on_now = crate::widgets::enabled();
             let mut all = card(&p).child(toggle_row(
@@ -1745,7 +1729,7 @@ fn page(d: &PageData, dark: bool, scroll: &ScrollHandle, safe_top: Pixels, safe_
                 tr("Показывать полоску", "Show the strip"),
                 tr("Касание раскрывает карточку, «Назад» закрывает", "Tap a widget to open its card, Back closes it"),
                 on_now,
-                PageCmd::ToggleMod { name: crate::widgets::MOD.into(), builtin: true, on: !on_now },
+                PageCmd::Widgets(!on_now),
                 on.clone(),
             ));
             if on_now {
@@ -1938,8 +1922,8 @@ fn page(d: &PageData, dark: bool, scroll: &ScrollHandle, safe_top: Pixels, safe_
                             })
                             .child(tr("‹ Назад", "‹ Back")),
                     )
-                    .child(label(title, 26.0, p.text, true))
-                    .child(label(subtitle, 13.0, p.sub, false).pb(px(6.0))),
+                    .child(label(title.to_string(), 26.0, p.text, true))
+                    .child(label(subtitle.to_string(), 13.0, p.sub, false).pb(px(6.0))),
             )
             .child(
                 // Поиск лежит внутри прокрутки и уходит вверх вместе со списком.
@@ -1962,11 +1946,8 @@ mod tests {
     use super::*;
 
     #[::core::prelude::v1::test]
-    fn disabled_list_and_log_are_parsed() {
+    fn disabled_list_is_parsed() {
         let off = disabled_builtins("wlcomp\n\n  gldemo \n");
         assert!(off.contains("wlcomp") && off.contains("gldemo") && off.len() == 2);
-        let log = loaded_from_log("builtin adbfind ok\nbuiltin wlcomp FAILED: x\nexternal foo ok\nnoise\n");
-        assert!(log.contains("builtin:adbfind") && log.contains("external:foo"));
-        assert!(!log.contains("builtin:wlcomp"));
     }
 }

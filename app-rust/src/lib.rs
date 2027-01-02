@@ -4,6 +4,7 @@
 #[macro_use]
 mod i18n;
 mod android;
+mod api;
 mod bootstrap;
 mod config;
 mod fastcard;
@@ -20,6 +21,7 @@ mod layouts;
 mod line_cache;
 mod packages;
 mod macros;
+mod mods;
 mod macro_player;
 mod caret;
 mod draft_field;
@@ -33,7 +35,6 @@ mod prof;
 mod paths;
 mod pty;
 mod radial;
-mod remote;
 mod rakit_page;
 mod rakit_view;
 #[cfg(test)]
@@ -163,8 +164,8 @@ struct Core {
     back: bool,
     /// Новая сборка, о которой ещё не спросили.
     offer: Option<update::News>,
-    /// Терминал в браузере, если он включён.
-    remote: remote::Slot,
+    /// Моды: какие стоят, какие работают.
+    mod_host: mods::Slot,
 }
 
 type Shared = Arc<Mutex<Core>>;
@@ -188,7 +189,7 @@ fn now_ms() -> u64 {
 impl Core {
     fn repaint(&self) {
         let _ = self.repaint.try_send(());
-        self.remote.poke();
+        self.mod_host.poke();
     }
 
     /// Готовит состояние прошлого окна к новому.
@@ -616,7 +617,7 @@ fn spawn_session_inner(
             s.mark_exited(code);
             if s.finished_cleanly() && !c.quit {
                 drop(c);
-                remote::close(&exit_core, id);
+                api::close(&exit_core, id);
             } else {
                 c.repaint();
             }
@@ -2160,9 +2161,9 @@ impl Render for Root {
             let c = lock(&self.core);
             if c.pages.kind.is_some() { c.pages.clone() } else { PageData::default() }
         };
-        if page_data.kind == Some(pages::PageKind::Browser) {
+        if matches!(page_data.kind, Some(pages::PageKind::Mods | pages::PageKind::Mod | pages::PageKind::Repos)) {
             let c = lock(&self.core);
-            page_data.browser = (c.ui.web.clone(), c.remote.pages(), c.remote.error().into());
+            page_data.mods = c.mod_host.view(&c.ui);
         }
         if matches!(page_data.kind, Some(pages::PageKind::Settings | pages::PageKind::Update | pages::PageKind::Rakit)) {
             let c = lock(&self.core);
@@ -2589,7 +2590,7 @@ fn android_main(app: android_activity::AndroidApp) {
             back: false,
             fullscreen: false,
             offer: None,
-            remote: Default::default(),
+            mod_host: Default::default(),
         }))
     }).clone();
     if !started {
@@ -2598,7 +2599,7 @@ fn android_main(app: android_activity::AndroidApp) {
         lock(&core).reopen(tx.clone());
     }
     update::auto(&core);
-    remote::start(&core);
+    mods::start(&core);
     gpu_driver::start(&app, &core);
     let (blink_ms, alive) = {
         let c = lock(&core);

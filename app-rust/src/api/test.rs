@@ -1,4 +1,4 @@
-//! Настоящий сервер на свободном порту и запросы к нему, как от страницы.
+//! Настоящий сокет и запросы к нему, как от мода.
 use super::*;
 use crate::{session::SessionManager, split::{PaneManager, SplitRect}, split_test::test_core};
 use std::{
@@ -6,12 +6,9 @@ use std::{
     sync::mpsc::{channel, Receiver},
 };
 
-const KEY: &str = "abcd-efgh-2345";
-
 struct Stand {
     core: Shared,
     server: Arc<Server>,
-    port: u16,
     typed: Receiver<Vec<u8>>,
 }
 
@@ -30,46 +27,44 @@ fn stand() -> Stand {
     (s.running, s.writer_tx) = (true, Some(tx));
     s.feed(b"hello\r\n$ ");
     let core = test_core(sessions, PaneManager::new(id), Arc::new(Mutex::new(SplitRect::new(0., 0., 360., 640.))));
-    let server = Server::start(&core, Settings { on: true, key: KEY.into(), ..Default::default() }).unwrap();
-    lock(&core).remote.server = Some(server.clone());
-    let port = server.listener.local_addr().unwrap().port();
-    Stand { core, server, port, typed }
-}
-
-fn connect(port: u16) -> BufReader<TcpStream> {
-    let s = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
-    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-    BufReader::new(s)
-}
-
-/// Первая строка ответа и его тело.
-fn ask(port: u16, start: &str, headers: &str, body: &str) -> (String, String) {
-    let mut s = connect(port);
-    write!(s.get_mut(), "{start} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{headers}Content-Length: {}\r\n\r\n{body}", body.len()).unwrap();
-    answer(&mut s)
+    static STANDS: AtomicUsize = AtomicUsize::new(0);
+    let path = std::env::temp_dir().join(format!("god-api-{}-{}.sock", std::process::id(), STANDS.fetch_add(1, Relaxed)));
+    let server = Server::start(&core, "test", &path).unwrap();
+    lock(&core).mod_host.pretend_server(server.clone());
+    Stand { core, server, typed }
 }
 
 impl Stand {
-    fn connect(&self) -> BufReader<TcpStream> {
-        connect(self.port)
+    fn connect(&self) -> BufReader<UnixStream> {
+        let s = UnixStream::connect(self.server.path()).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        BufReader::new(s)
     }
 
-    fn ask(&self, start: &str, headers: &str, body: &str) -> (String, String) {
-        ask(self.port, start, headers, body)
+    /// Первая строка ответа и его тело.
+    fn ask(&self, start: &str, body: &str) -> (String, String) {
+        let mut s = self.connect();
+        write!(s.get_mut(), "{start} HTTP/1.1\r\nHost: god\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+        answer(&mut s)
+    }
+
+    /// Поток: сначала заголовок, дальше куски.
+    fn listen(&self, path: &str) -> Page {
+        let mut s = self.connect();
+        write!(s.get_mut(), "GET {path} HTTP/1.1\r\nHost: god\r\n\r\n").unwrap();
+        assert!(head(&mut s).contains("200"));
+        Page { from: s, view: 0 }
     }
 
     fn act(&self, view: u64, ops: Value) -> Value {
         let body = json!({"view": view, "all": ops}).to_string();
-        let (status, body) = self.ask("POST /api/do", &format!("Authorization: Bearer {KEY}\r\n"), &body);
+        let (status, body) = self.ask("POST /api/do", &body);
         assert!(status.contains("200"), "{status} {body}");
         serde_json::from_str(&body).unwrap()
     }
 
     fn open(&self) -> Page {
-        let mut s = self.connect();
-        write!(s.get_mut(), "GET /api/stream HTTP/1.1\r\nHost: localhost:{}\r\nAuthorization: Bearer {KEY}\r\n\r\n", self.port).unwrap();
-        assert!(head(&mut s).contains("200"));
-        let mut page = Page { from: s, view: 0 };
+        let mut page = self.listen("/api/stream");
         page.view = page.next().unwrap()["view"].as_u64().unwrap();
         page
     }
@@ -94,7 +89,7 @@ fn answer(s: &mut impl BufRead) -> (String, String) {
 }
 
 struct Page {
-    from: BufReader<TcpStream>,
+    from: BufReader<UnixStream>,
     view: u64,
 }
 
@@ -134,53 +129,55 @@ fn soon(what: &str, mut ready: impl FnMut() -> bool) {
 }
 
 #[test]
-fn nothing_runs_until_it_is_turned_on() {
-    assert!(!crate::state::Ui::default().web.on && !crate::state::Ui::default().web.wifi);
-    let core = test_core(SessionManager::new(), PaneManager::new(1), Arc::new(Mutex::new(SplitRect::new(0., 0., 1., 1.))));
-    start(&core);
-    assert!(lock(&core).remote.server.is_none() && lock(&core).ui.web.key.is_empty());
-}
-
-#[test]
-fn keys_are_random_and_forgive_only_the_spelling() {
-    let (mut a, mut b) = (Settings::default(), Settings::default());
-    a.renew().unwrap();
-    b.renew().unwrap();
-    assert!(a.key != b.key && a.key.len() == 14 && (20000..40000).contains(&a.port), "{}", a.key);
-    let web = Settings { key: KEY.into(), ..Default::default() };
-    assert!(web.opens(KEY) && web.opens("ABCDEFGH2345"));
-    for wrong in ["", "-", "abcd", "abcd-efgh-2346", "abcd-efgh-23455"] {
-        assert!(!web.opens(wrong), "{wrong}");
-    }
-    assert!(!Settings::default().opens(""));
-}
-
-#[test]
-fn without_the_key_only_the_page_itself_opens() {
+fn unknown_requests_change_nothing() {
     let s = stand();
-    for (path, text) in [("/", "<title>"), ("/page.js", "'use strict'"), ("/page.css", ":root")] {
-        let (status, body) = s.ask(&format!("GET {path}"), "", "");
-        assert!(status.contains("200") && body.contains(text), "{path} {status}");
-        assert!(!body.contains(KEY));
+    for (start, body, code) in [
+        ("GET /", "", "404"),
+        ("GET /api/do", "", "404"),
+        ("POST /api/stream", "", "404"),
+        ("GET /api/font", "", "404"),
+        ("POST /api/do", "{}", "400"),
+        ("POST /api/do", r#"{"all": [{"do": "dance"}]}"#, "400"),
+        ("POST /api/app", r#"{"do": "page"}"#, "400"),
+    ] {
+        let (status, body) = s.ask(start, body);
+        assert!(status.contains(code), "{start}: {status} {body}");
     }
-    thread::scope(|all| {
-        for (start, headers) in [
-            ("GET /api/stream", ""),
-            ("GET /font", ""),
-            ("POST /api/do", "Authorization: Bearer abcd-efgh-2346\r\n"),
-            ("GET /nothing", ""),
-        ] {
-            let port = s.port;
-            all.spawn(move || assert!(ask(port, start, headers, "").0.contains("401"), "{start}"));
-        }
-    });
-    // Чужой сайт: своё имя в Host или свой адрес в Origin. Даже верный ключ не помогает.
-    let key = format!("Authorization: Bearer {KEY}\r\n");
-    assert!(s.ask("POST /api/do", &format!("{key}Origin: http://evil.example\r\n"), "").0.contains("403"));
-    let mut foreign = s.connect();
-    write!(foreign.get_mut(), "GET / HTTP/1.1\r\nHost: evil.example\r\n\r\n").unwrap();
-    assert!(answer(&mut foreign).0.contains("403"));
     assert!(s.typed.try_recv().is_err());
+}
+
+#[test]
+fn a_script_types_without_opening_a_view() {
+    let s = stand();
+    s.act(0, json!([{"do": "text", "text": "ls\n"}, {"do": "size", "rows": 9, "cols": 9}]));
+    assert_eq!(s.typed.try_iter().collect::<Vec<_>>(), [b"ls\r"]);
+    assert_eq!(s.size(), (5, 40));
+    let id = lock(&s.core).sessions.get(0).unwrap().id;
+    let (_, text) = s.ask("POST /api/do", &json!({"tab": id, "all": [{"do": "copy"}]}).to_string());
+    assert!(text.contains("hello"), "{text}");
+    assert_eq!(s.act(77, json!([{"do": "copy"}]))["error"], "view");
+}
+
+#[test]
+fn a_mod_draws_its_page_and_hears_the_taps() {
+    let s = stand();
+    // Нажатие до того, как мод начал слушать, не теряется.
+    s.server.tell(json!({"button": "early"}));
+    let mut events = s.listen("/api/events");
+    assert_eq!(events.next().unwrap(), json!({"button": "early"}));
+    let page = json!({"do": "page", "cards": [[
+        {"is": "title", "text": {"ru": "Адрес", "en": "Address"}},
+        {"is": "text", "text": "ok", "tone": "ok"},
+        {"is": "code", "text": "http://"},
+        {"is": "button", "id": "a", "text": "A", "main": true},
+        {"is": "switch", "id": "b", "text": "B", "on": false},
+    ]]});
+    assert!(s.ask("POST /api/app", &page.to_string()).0.contains("200"));
+    assert_eq!(lock(&s.core).mod_host.cards("test")[0].len(), 5);
+    s.server.tell(json!({"switch": "b", "on": true}));
+    assert_eq!(events.next().unwrap(), json!({"switch": "b", "on": true}));
+    s.server.stop();
+    assert!(events.next().is_none());
 }
 
 #[test]
@@ -227,7 +224,7 @@ fn the_terminal_takes_the_size_of_the_browser_and_gives_it_back() {
     assert_eq!((held(), s.size()), (Some(page.view), (30, 100)));
     drop(page);
     soon("страница закрыта, а размер занят", || held().is_none());
-    assert!(!lock(&s.core).remote.watched());
+    assert!(!lock(&s.core).mod_host.watched());
 }
 
 #[test]
@@ -271,13 +268,12 @@ fn history_is_scrolled_only_on_the_page() {
 }
 
 #[test]
-fn turning_it_off_disconnects_every_page_and_frees_the_port() {
+fn turning_it_off_ends_every_connection() {
     let s = stand();
     let mut page = s.open();
     page.next();
     s.server.stop();
     while page.next().is_some() {}
-    let again = Server::start(&s.core, Settings { port: s.port, key: KEY.into(), ..Default::default() }).unwrap();
-    again.stop();
-    soon("страницы остались", || s.server.hub().streams.is_empty());
+    soon("соединения остались", || s.server.hub().streams.is_empty());
+    assert!(!s.server.path().exists());
 }

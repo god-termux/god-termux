@@ -1,4 +1,4 @@
-//! Экран сеанса для браузера: строки с уже посчитанными цветами.
+//! Экран сеанса для мода: строки с уже посчитанными цветами.
 use crate::{
     config::{ColorPalette, CursorStyle},
     renderer::resolve_cell_colors,
@@ -28,7 +28,7 @@ pub struct Grid {
 }
 
 /// Показывает сеанс, отмотанный на `offset` строк назад, и возвращает всё на место:
-/// у телефона и у каждой страницы своя прокрутка.
+/// у телефона и у каждого мода своя прокрутка.
 pub fn at<T>(s: &mut Session, offset: usize, read: impl FnOnce(&mut Session) -> T) -> T {
     let saved = s.parser.screen().scrollback();
     s.parser.screen_mut().set_scrollback(offset);

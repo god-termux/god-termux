@@ -1,11 +1,13 @@
-//! Терминал в браузере: мод, который поднимает маленький веб-сервер. По умолчанию выключен.
+//! То, через что моды управляют терминалом. У каждого мода свой сокет, путь к нему лежит в `GOD_API`.
 //!
-//! Страница получает поток строк JSON (`/api/stream`): вкладки, оформление и изменившиеся строки экрана.
-//! Нажатия и команды она присылает на `/api/do`. Экран разбирает тот же `vt100`, что рисует приложение,
-//! поэтому страница ничего не знает об управляющих последовательностях.
+//! На сокете обычный HTTP, поэтому годится и `curl --unix-socket "$GOD_API" http://god/api/do -d …`:
+//! - `GET /api/stream` — поток строк JSON: вкладки, оформление и изменившиеся строки экрана;
+//! - `POST /api/do` — нажатия и команды для вкладки;
+//! - `GET /api/font` — шрифт терминала, если он свой;
+//! - `POST /api/app` — страница мода в приложении, ссылка, буфер обмена;
+//! - `GET /api/events` — что нажали на странице мода. Конец потока значит, что мод выключают.
 //!
-//! До 127.0.0.1 может достучаться любое приложение телефона, поэтому без ключа сервер отдаёт только
-//! саму страницу. Ключ идёт заголовком, а не cookie: чужая страница такой запрос отправить не может.
+//! Сокеты лежат в папке, куда другим приложениям Android хода нет, поэтому ключа здесь не нужно.
 mod http;
 mod screen;
 #[cfg(test)]
@@ -23,69 +25,42 @@ use crate::{
     theme::ThemePalette,
     Core, Shared,
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
-    collections::HashMap,
-    io::{self, BufReader, Read},
-    net::{IpAddr, Ipv4Addr, TcpListener, TcpStream},
-    os::fd::AsRawFd,
+    collections::{HashMap, VecDeque},
+    fs,
+    io::{self, BufReader},
+    os::{fd::AsRawFd, unix::{fs::DirBuilderExt, net::{UnixListener, UnixStream}}},
+    path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicUsize, Ordering::Relaxed},
+        atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed},
         Arc, Condvar, Mutex, MutexGuard,
     },
     thread,
     time::{Duration, Instant},
 };
 
-/// Имя в списке модов.
-pub const MOD: &str = "browser";
-/// Одна страница держит поток и ещё одно-два соединения.
 const MAX_CONNECTIONS: usize = 32;
 /// Пока на экране тихо, столько ждём, прежде чем проверить, не закрыта ли страница.
 const QUIET: Duration = Duration::from_secs(3);
 /// Вывод, пришедший подряд, уходит одним куском.
 const GATHER: Duration = Duration::from_millis(12);
+/// Пока нажимать нечего, мод не должен будить процессор.
+const LONG: Duration = Duration::from_secs(120);
+/// Столько нажатий ждут мод, который ещё не начал их слушать.
+const MAX_EVENTS: usize = 32;
+/// Номера просмотров общие для всех модов: по номеру сеанс помнит, кто держит его размер.
+static NEXT: AtomicU64 = AtomicU64::new(1);
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Settings {
-    pub on: bool,
-    /// Пускать и устройства из той же сети, а не только этот телефон.
-    pub wifi: bool,
-    pub port: u16,
-    pub key: String,
-}
-
-impl Settings {
-    /// Порт тоже случайный: на известном чужое приложение могло бы подставить свою страницу.
-    fn renew(&mut self) -> io::Result<()> {
-        // Без похожих друг на друга знаков, ключ могут вводить руками.
-        const LETTERS: &[u8; 32] = b"abcdefghijkmnpqrstuvwxyz23456789";
-        let mut random = [0u8; 14];
-        std::fs::File::open("/dev/urandom")?.read_exact(&mut random)?;
-        self.port = 20000 + u16::from_le_bytes([random[12], random[13]]) % 20000;
-        let letters: Vec<char> = random[..12].iter().map(|b| char::from(LETTERS[usize::from(b & 31)])).collect();
-        self.key = letters.chunks(4).map(String::from_iter).collect::<Vec<_>>().join("-");
-        Ok(())
-    }
-
-    fn opens(&self, key: &str) -> bool {
-        let clean = |k: &str| k.bytes().filter(u8::is_ascii_alphanumeric).map(|b| b.to_ascii_lowercase()).collect::<Vec<_>>();
-        let (ours, theirs) = (clean(&self.key), clean(key));
-        // Время сравнения не должно выдавать, сколько знаков угадано.
-        !ours.is_empty() && ours.len() == theirs.len() && ours.iter().zip(&theirs).fold(0, |diff, (a, b)| diff | (a ^ b)) == 0
-    }
-}
-
-/// Одна открытая страница.
+/// Один просмотр: вкладка, которую показывает мод.
 #[derive(Default)]
 struct View {
     tab: u64,
     /// На сколько строк отмотана история и какой длины она была.
     offset: usize,
     history: usize,
-    /// Сколько строк и колонок помещается в окне браузера.
+    /// Сколько строк и колонок у мода есть места.
     size: Option<(u16, u16)>,
 }
 
@@ -95,161 +70,26 @@ struct Hub {
     change: u64,
     stopped: bool,
     views: HashMap<u64, View>,
-    streams: HashMap<u64, TcpStream>,
-    next: u64,
+    streams: HashMap<u64, UnixStream>,
+    events: VecDeque<String>,
 }
 
 /// Порядок блокировок: сначала `Core`, потом `hub`.
 pub struct Server {
-    settings: Settings,
-    listener: TcpListener,
+    /// Имя мода.
+    name: String,
+    path: PathBuf,
+    listener: UnixListener,
     hub: Mutex<Hub>,
     changed: Condvar,
     views: AtomicUsize,
 }
 
-/// Место сервера в общем состоянии приложения.
-#[derive(Default)]
-pub struct Slot {
-    server: Option<Arc<Server>>,
-    error: String,
-}
-
-impl Slot {
-    /// Что-то изменилось. Пока браузер не открыт, это одна проверка.
-    pub fn poke(&self) {
-        if let Some(server) = self.server.as_ref().filter(|s| s.views.load(Relaxed) > 0) {
-            server.hub().change += 1;
-            server.changed.notify_all();
-        }
-    }
-
-    pub fn watched(&self) -> bool {
-        self.pages() > 0
-    }
-
-    pub fn pages(&self) -> usize {
-        self.server.as_ref().map_or(0, |s| s.views.load(Relaxed))
-    }
-
-    pub fn error(&self) -> &str {
-        &self.error
-    }
-}
-
-// ---- включение --------------------------------------------------------------------------------
-
-/// Что нажали на странице мода.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Act {
-    On(bool),
-    Wifi(bool),
-    Renew,
-    Copy,
-    Open,
-}
-
-pub fn handle(core: &Shared, act: Act) {
-    {
-        let mut c = lock(core);
-        let web = &mut c.ui.web;
-        match act {
-            Act::On(on) => web.on = on,
-            Act::Wifi(on) => web.wifi = on,
-            Act::Renew => web.key.clear(),
-            Act::Copy | Act::Open => {
-                let (web, wifi) = (web.clone(), web.wifi);
-                drop(c);
-                let link = |ip: Ipv4Addr| format!("{}#{}", address(ip, web.port), web.key);
-                if act == Act::Open {
-                    return crate::android::open_url(&link(Ipv4Addr::LOCALHOST));
-                }
-                let ip = addresses().first().copied().filter(|_| wifi).unwrap_or(Ipv4Addr::LOCALHOST);
-                return crate::android::set_clipboard(&link(ip));
-            }
-        }
-    }
-    apply(core);
-}
-
-pub fn address(ip: Ipv4Addr, port: u16) -> String {
-    format!("http://{ip}:{port}/")
-}
-
-/// Запускает сервер, если он включён и ещё не работает.
-pub fn start(core: &Shared) {
-    let needed = {
-        let c = lock(core);
-        c.ui.web.on && c.remote.server.is_none()
-    };
-    if needed {
-        apply(core);
-    }
-}
-
-/// Приводит сервер к настройкам. Открытые страницы при этом отключаются.
-fn apply(core: &Shared) {
-    let old = lock(core).remote.server.take();
-    if let Some(old) = old {
-        old.stop();
-    }
-    let mut error = String::new();
-    let settings = {
-        let mut c = lock(core);
-        for s in c.sessions.iter_mut() {
-            s.held = None;
-        }
-        if c.ui.web.on && c.ui.web.key.is_empty() {
-            if let Err(e) = c.ui.web.renew() {
-                error = e.to_string();
-            }
-        }
-        c.ui.web.clone()
-    };
-    let mut server = None;
-    if settings.on && error.is_empty() {
-        match Server::start(core, settings) {
-            Ok(s) => server = Some(s),
-            Err(e) => error = e.to_string(),
-        }
-    }
-    let mut c = lock(core);
-    c.remote = Slot { server, error };
-    c.save_state();
-    c.repaint();
-}
-
-/// Адреса телефона в сетях, которые он раздаёт или к которым подключён. Мобильной сети и VPN здесь нет.
-pub fn addresses() -> Vec<Ipv4Addr> {
-    const LOCAL: [&str; 8] = ["wlan", "ap", "swlan", "softap", "eth", "rndis", "usb", "bt-pan"];
-    let mut found = Vec::new();
-    let mut list: *mut libc::ifaddrs = std::ptr::null_mut();
-    // SAFETY: `getifaddrs` отдаёт список, который живёт до `freeifaddrs`. Адрес читается как
-    // `sockaddr_in`, только если семейство AF_INET.
-    unsafe {
-        if libc::getifaddrs(&mut list) != 0 {
-            return found;
-        }
-        let mut item = list;
-        while let Some(i) = item.as_ref() {
-            item = i.ifa_next;
-            let name = std::ffi::CStr::from_ptr(i.ifa_name).to_string_lossy();
-            if i.ifa_addr.is_null() || i32::from((*i.ifa_addr).sa_family) != libc::AF_INET || !LOCAL.iter().any(|l| name.starts_with(l)) {
-                continue;
-            }
-            let address = std::ptr::read_unaligned(i.ifa_addr.cast::<libc::sockaddr_in>());
-            found.push(Ipv4Addr::from(u32::from_be(address.sin_addr.s_addr)));
-        }
-        libc::freeifaddrs(list);
-    }
-    found
-}
-
-/// Закрывает сеанс. Последний закрыл бы приложение, а с ним и страницу, поэтому вместо него открывается новый.
+/// Закрывает сеанс. Последний закрыл бы приложение, а с ним и мод, который на него смотрит, поэтому вместо него открывается новый.
 pub fn close(core: &Shared, id: u64) {
     let last = {
         let c = lock(core);
-        c.remote.watched() && c.sessions.session_ids() == [id]
+        c.mod_host.watched() && c.sessions.session_ids() == [id]
     };
     if last {
         spawn_session_inner(core, 24, 80, true, SessionKind::Default);
@@ -260,33 +100,79 @@ pub fn close(core: &Shared, id: u64) {
 // ---- соединения -------------------------------------------------------------------------------
 
 impl Server {
-    fn start(core: &Shared, settings: Settings) -> io::Result<Arc<Self>> {
-        let ip = if settings.wifi { Ipv4Addr::UNSPECIFIED } else { Ipv4Addr::LOCALHOST };
-        let listener = TcpListener::bind((ip, settings.port))?;
-        let server = Arc::new(Server { settings, listener, hub: Default::default(), changed: Condvar::new(), views: AtomicUsize::new(0) });
+    /// Открывает сокет `path` для мода `name`.
+    pub fn start(core: &Shared, name: &str, path: &Path) -> io::Result<Arc<Self>> {
+        if let Some(dir) = path.parent().filter(|d| !d.is_dir()) {
+            fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+        }
+        // Остался от прошлого запуска.
+        _ = fs::remove_file(path);
+        let listener = UnixListener::bind(path)?;
+        let server = Arc::new(Server { name: name.into(), path: path.into(), listener, hub: Default::default(), changed: Condvar::new(), views: AtomicUsize::new(0) });
         let (own, core) = (server.clone(), core.clone());
-        thread::Builder::new().name("web".into()).spawn(move || own.accept(&core))?;
+        thread::Builder::new().name("mod-api".into()).spawn(move || own.accept(&core))?;
         Ok(server)
+    }
+
+    /// Сокет, на котором никто не отвечает: для снимков страниц.
+    #[cfg(test)]
+    pub fn quiet(name: &str, path: &Path) -> io::Result<Arc<Self>> {
+        _ = fs::remove_file(path);
+        let listener = UnixListener::bind(path)?;
+        Ok(Arc::new(Server { name: name.into(), path: path.into(), listener, hub: Default::default(), changed: Condvar::new(), views: AtomicUsize::new(0) }))
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Что-то изменилось. Пока на терминал никто не смотрит, это одна проверка.
+    pub fn poke(&self) {
+        if self.watched() {
+            self.hub().change += 1;
+            self.changed.notify_all();
+        }
+    }
+
+    pub fn watched(&self) -> bool {
+        self.views.load(Relaxed) > 0
+    }
+
+    /// Говорит моду, что нажали на его странице.
+    pub fn tell(&self, event: Value) {
+        let mut hub = self.hub();
+        if hub.events.len() == MAX_EVENTS {
+            hub.events.pop_front();
+        }
+        hub.events.push_back(format!("{event}\n"));
+        self.changed.notify_all();
+    }
+
+    pub fn stopped(&self) -> bool {
+        self.hub().stopped
     }
 
     fn hub(&self) -> MutexGuard<'_, Hub> {
         self.hub.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn stop(&self) {
-        let mut hub = self.hub();
-        hub.stopped = true;
-        // SAFETY: дескриптор слушающего сокета жив, пока жив `self`. Вызов будит `accept` и освобождает порт.
-        unsafe { libc::shutdown(self.listener.as_raw_fd(), libc::SHUT_RDWR) };
-        for stream in hub.streams.values() {
-            _ = stream.shutdown(std::net::Shutdown::Both);
+    pub fn stop(&self) {
+        {
+            let mut hub = self.hub();
+            hub.stopped = true;
+            for stream in hub.streams.values() {
+                _ = stream.shutdown(std::net::Shutdown::Both);
+            }
+            self.changed.notify_all();
         }
-        self.changed.notify_all();
+        // Слушающий поток спит, пока к нему не подключатся.
+        _ = UnixStream::connect(&self.path);
+        _ = fs::remove_file(&self.path);
     }
 
     fn accept(self: Arc<Self>, core: &Shared) {
-        for stream in self.listener.incoming() {
-            if self.hub().stopped {
+        for (id, stream) in (0u64..).zip(self.listener.incoming()) {
+            if self.stopped() {
                 return;
             }
             let Ok(stream) = stream else {
@@ -294,19 +180,13 @@ impl Server {
                 thread::sleep(Duration::from_millis(200));
                 continue;
             };
-            if !self.welcome(&stream) {
-                continue;
-            }
-            let id = {
+            {
                 let mut hub = self.hub();
                 let Some(copy) = stream.try_clone().ok().filter(|_| !hub.stopped && hub.streams.len() < MAX_CONNECTIONS) else { continue };
-                hub.next += 1;
-                let id = hub.next;
                 hub.streams.insert(id, copy);
-                id
-            };
+            }
             let (server, core) = (self.clone(), core.clone());
-            let started = thread::Builder::new().name("web".into()).spawn(move || {
+            let started = thread::Builder::new().name("mod-api".into()).spawn(move || {
                 _ = server.serve(&core, stream);
                 server.hub().streams.remove(&id);
             });
@@ -316,67 +196,89 @@ impl Server {
         }
     }
 
-    /// Сам телефон или соседи по Wi‑Fi. Из мобильной сети не пускаем, даже когда слушаем все адреса.
-    fn welcome(&self, stream: &TcpStream) -> bool {
-        let (Ok(from), Ok(to)) = (stream.peer_addr(), stream.local_addr()) else { return false };
-        let near = |ip: IpAddr| matches!(ip, IpAddr::V4(ip) if addresses().contains(&ip));
-        (from.ip().is_loopback() && to.ip().is_loopback()) || (self.settings.wifi && near(to.ip()))
-    }
-
-    fn serve(&self, core: &Shared, mut out: TcpStream) -> io::Result<()> {
+    fn serve(&self, core: &Shared, mut out: UnixStream) -> io::Result<()> {
         out.set_read_timeout(Some(Duration::from_secs(60)))?;
         out.set_write_timeout(Some(Duration::from_secs(20)))?;
-        out.set_nodelay(true)?;
         let mut input = BufReader::new(out.try_clone()?);
         const TEXT: &str = "text/plain; charset=utf-8";
+        const JSON: &str = "application/json";
         while let Some(request) = http::read(&mut input)? {
-            if !request.is_ours() {
-                return http::reply(&mut out, "403 Forbidden", TEXT, b"address");
-            }
+            let body = request.body(&mut input)?;
             let (path, query) = request.path.split_once('?').unwrap_or((&request.path, ""));
-            let file: Option<(&str, &[u8])> = match path {
-                "/" => Some(("text/html; charset=utf-8", include_bytes!("remote/page.html"))),
-                "/page.js" => Some(("text/javascript; charset=utf-8", include_bytes!("remote/page.js"))),
-                "/page.css" => Some(("text/css; charset=utf-8", include_bytes!("remote/page.css"))),
-                _ => None,
-            };
-            if let (Some((kind, body)), true, 0) = (file, request.get, request.length) {
-                http::reply(&mut out, "200 OK", kind, body)?;
-                continue;
-            }
-            if !self.settings.opens(&request.key) {
-                // Подбирать ключ должно быть долго.
-                thread::sleep(Duration::from_millis(500));
-                return http::reply(&mut out, "401 Unauthorized", TEXT, b"key");
-            }
             match (path, request.get) {
                 ("/api/stream", true) => return self.stream(core, out, query.strip_prefix("tab=").and_then(|t| t.parse().ok())),
-                ("/font", true) => {
+                ("/api/events", true) => return self.events(out),
+                ("/api/font", true) => {
                     let font = lock(core).config.custom_font.clone();
                     match font {
                         Some(font) => http::reply(&mut out, "200 OK", "font/ttf", &font)?,
                         None => http::reply(&mut out, "404 Not Found", TEXT, b"")?,
                     }
                 }
-                ("/api/do", false) => match serde_json::from_slice::<Order>(&request.body(&mut input)?) {
-                    Ok(order) => http::reply(&mut out, "200 OK", "application/json", self.obey(core, order).to_string().as_bytes())?,
-                    Err(e) => return http::reply(&mut out, "400 Bad Request", TEXT, e.to_string().as_bytes()),
+                ("/api/do", false) => match serde_json::from_slice::<Order>(&body) {
+                    Ok(order) => http::reply(&mut out, "200 OK", JSON, self.obey(core, order).to_string().as_bytes())?,
+                    Err(e) => http::reply(&mut out, "400 Bad Request", TEXT, e.to_string().as_bytes())?,
                 },
-                _ => return http::reply(&mut out, "404 Not Found", TEXT, b""),
+                ("/api/app", false) => match serde_json::from_slice::<Ask>(&body) {
+                    Ok(ask) => {
+                        self.help(core, ask);
+                        http::reply(&mut out, "200 OK", JSON, b"{}")?;
+                    }
+                    Err(e) => http::reply(&mut out, "400 Bad Request", TEXT, e.to_string().as_bytes())?,
+                },
+                _ => http::reply(&mut out, "404 Not Found", TEXT, b"")?,
             }
         }
         Ok(())
     }
 
-    /// Держит страницу в курсе, пока её не закроют.
-    fn stream(&self, core: &Shared, mut out: TcpStream, tab: Option<u64>) -> io::Result<()> {
+    /// Просьбы мода к самому приложению.
+    fn help(&self, core: &Shared, ask: Ask) {
+        match ask {
+            Ask::Page { cards } => {
+                let mut c = lock(core);
+                c.mod_host.show(self, cards);
+                c.repaint();
+            }
+            // Другие схемы открывали бы чужие приложения с чужими данными.
+            Ask::Url { url } if url.starts_with("http://") || url.starts_with("https://") => crate::android::open_url(&url),
+            Ask::Url { .. } => {}
+            Ask::Clipboard { text } => crate::android::set_clipboard(&text),
+            Ask::Toast { text } => crate::jni_bridge::toast(&text),
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn events(&self, mut out: UnixStream) -> io::Result<()> {
+        http::open(&mut out)?;
+        loop {
+            let hub = self.hub();
+            let (mut hub, _) = self
+                .changed
+                .wait_timeout_while(hub, LONG, |hub| hub.events.is_empty() && !hub.stopped)
+                .unwrap_or_else(|e| e.into_inner());
+            if hub.stopped || gone(&out) {
+                return Ok(());
+            }
+            let all: String = hub.events.drain(..).collect();
+            drop(hub);
+            if !all.is_empty() {
+                http::chunk(&mut out, &all)?;
+            }
+        }
+    }
+
+    /// Держит мод в курсе, пока он не закроет соединение.
+    fn stream(&self, core: &Shared, mut out: UnixStream, tab: Option<u64>) -> io::Result<()> {
         http::open(&mut out)?;
         let id = {
             let c = lock(core);
             let tab = tab.or_else(|| c.sessions.active().map(|s| s.id)).unwrap_or(0);
             let mut hub = self.hub();
-            hub.next += 1;
-            let id = hub.next;
+            let id = NEXT.fetch_add(1, Relaxed);
             hub.views.insert(id, View { tab, ..Default::default() });
             self.views.store(hub.views.len(), Relaxed);
             drop(hub);
@@ -398,7 +300,7 @@ impl Server {
         c.repaint();
     }
 
-    fn feed(&self, core: &Shared, out: &mut TcpStream, id: u64) -> io::Result<()> {
+    fn feed(&self, core: &Shared, out: &mut UnixStream, id: u64) -> io::Result<()> {
         http::chunk(out, &format!("{{\"view\":{id}}}\n"))?;
         let mut sent = Sent::default();
         let mut seen;
@@ -428,7 +330,7 @@ impl Server {
 
     /// Чем экран, вкладки и оформление отличаются от уже отправленного.
     fn news(&self, core: &Shared, id: u64, sent: &mut Sent) -> Option<String> {
-        let _p = crate::prof::scope("web.news");
+        let _p = crate::prof::scope("api.news");
         let now = Instant::now();
         let old = |at: &mut Option<Instant>, age: u64| {
             let old = at.is_none_or(|at| now - at >= Duration::from_secs(age));
@@ -492,8 +394,8 @@ impl Server {
     }
 }
 
-/// Закрыл ли собеседник соединение. Страница по потоку ничего не присылает.
-fn gone(stream: &TcpStream) -> bool {
+/// Закрыл ли собеседник соединение. По потоку он ничего не присылает.
+fn gone(stream: &UnixStream) -> bool {
     let mut byte = 0u8;
     // SAFETY: один байт пишется в живую переменную, дескриптор принадлежит `stream`.
     unsafe { libc::recv(stream.as_raw_fd(), (&raw mut byte).cast(), 1, libc::MSG_PEEK | libc::MSG_DONTWAIT) == 0 }
@@ -541,11 +443,24 @@ fn look(c: &Core) -> String {
     .to_string()
 }
 
-// ---- команды страницы -------------------------------------------------------------------------
+// ---- команды мода -----------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+#[serde(tag = "do", rename_all = "lowercase")]
+enum Ask {
+    /// Что показать на странице мода в приложении.
+    Page { cards: Vec<Card> },
+    Url { url: String },
+    Clipboard { text: String },
+    Toast { text: String },
+}
 
 #[derive(Deserialize)]
 struct Order {
+    /// Номер просмотра из потока. Без него команды идут во вкладку `tab`, а если и её нет, в открытую.
+    #[serde(default)]
     view: u64,
+    tab: Option<u64>,
     all: Vec<Op>,
 }
 
@@ -610,11 +525,11 @@ enum Op {
     Copy,
     Clear,
     Kill,
-    /// Страницу закрывают.
+    /// Просмотр закрывают.
     Bye,
 }
 
-/// Занимает размер сеанса: пока печатают в браузере, терминал шириной с его окно.
+/// Занимает размер сеанса: пока печатают через мод, терминал того размера, который ему нужен.
 fn claim(s: &mut Session, id: u64, size: Option<(u16, u16)>) {
     if let Some((rows, cols)) = size.filter(|_| s.window.is_none()) {
         s.held = Some(id);
@@ -622,7 +537,7 @@ fn claim(s: &mut Session, id: u64, size: Option<(u16, u16)>) {
     }
 }
 
-/// Возвращает телефону сеансы, размер которых держала эта страница.
+/// Возвращает телефону сеансы, размер которых держал этот просмотр.
 fn release(c: &mut Core, id: u64) {
     c.sessions.iter_mut().filter(|s| s.held == Some(id)).for_each(|s| s.held = None);
 }
@@ -631,7 +546,7 @@ impl Server {
     fn obey(&self, core: &Shared, order: Order) -> Value {
         let mut answer = json!({});
         for op in order.all {
-            match self.one(core, order.view, op) {
+            match self.one(core, order.view, order.tab, op) {
                 Some(Ok(value)) => answer = value,
                 Some(Err(text)) => return json!({"error": text}),
                 None => {}
@@ -640,9 +555,11 @@ impl Server {
         answer
     }
 
-    fn one(&self, core: &Shared, id: u64, op: Op) -> Option<Result<Value, String>> {
+    fn one(&self, core: &Shared, id: u64, tab: Option<u64>, op: Op) -> Option<Result<Value, String>> {
         let refuse = |text: &str| Some(Err(text.to_string()));
-        let (tab, size, offset) = {
+        let (tab, size, offset) = if id == 0 {
+            (tab.or_else(|| lock(core).sessions.active().map(|s| s.id))?, None, 0)
+        } else {
             let hub = self.hub();
             let Some(view) = hub.views.get(&id) else { return refuse("view") };
             (view.tab, view.size, view.offset)
@@ -761,6 +678,8 @@ impl Server {
                 }
             }
             Op::Scroll { offset } => scroll(offset),
+            // Без просмотра размер некому было бы вернуть.
+            Op::Size { .. } if id == 0 => {}
             Op::Size { rows, cols } => {
                 let size = (rows.clamp(2, 240), cols.clamp(2, 320));
                 if let Some(view) = self.hub().views.get_mut(&id) {

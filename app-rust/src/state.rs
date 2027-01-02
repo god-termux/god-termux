@@ -36,8 +36,10 @@ pub(crate) struct Ui {
     pub updates: bool,
     /// Об этой сборке просили не напоминать.
     pub skipped_build: u64,
-    /// Терминал в браузере.
-    pub web: crate::remote::Settings,
+    /// Имена включённых модов.
+    pub mods: std::collections::BTreeSet<String>,
+    /// Репозитории с модами.
+    pub mod_repos: Vec<crate::mods::Repo>,
 }
 
 impl Default for Ui {
@@ -62,7 +64,8 @@ impl Default for Ui {
             asked_background: false,
             updates: true,
             skipped_build: 0,
-            web: Default::default(),
+            mods: Default::default(),
+            mod_repos: crate::mods::repos(),
         }
     }
 }
