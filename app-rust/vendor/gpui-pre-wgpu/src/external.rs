@@ -95,9 +95,9 @@ struct Part { origin: vec2<f32>, target_origin: vec2<f32>, opaque: f32 }
 }
 @fragment fn fs(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let c = textureLoad(image, vec2<i32>(at.xy - part.target_origin + part.origin), 0);
-    if (part.opaque > 0.5 || c.a >= 1.0) { return vec4<f32>(c.rgb, 1.0); }
-    if (c.a <= 0.0) { return vec4<f32>(0.0); }
-    return vec4<f32>(min(c.rgb / c.a, vec3<f32>(1.0)), c.a);
+    // Wayland и атлас хранят цвет уже умноженным на прозрачность.
+    if (part.opaque > 0.5) { return vec4<f32>(c.rgb, 1.0); }
+    return vec4<f32>(min(c.rgb, c.aaa), c.a);
 }";
 
 /// Рисует чужие кадры в свою текстуру.
