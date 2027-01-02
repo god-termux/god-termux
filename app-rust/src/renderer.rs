@@ -284,10 +284,13 @@ pub fn render_terminal_canvas(
             if let Ok(mut guard) = session_arc.lock() {
                 if let Some(target) = guard.as_mut() {
                     target.with_active_session(|session| {
-                        if !input.defer_resize && session.parser.screen().size() != (rows, cols) {
+                        if !input.defer_resize && session.held.is_none() && session.parser.screen().size() != (rows, cols) {
                             session.resize(rows, cols);
                         }
-                        if let Some(top) = input.cover.filter(|_| input.focused) {
+                        if session.held.is_some() {
+                            // Терминал шириной с окно браузера: виден его низ, где курсор.
+                            shift = (f32::from(session.parser.screen().size().0) * ch - bounds.size.height.as_f32()).max(0.0);
+                        } else if let Some(top) = input.cover.filter(|_| input.focused) {
                             let up = lift(session, (top - bounds.origin.y).as_f32(), ch);
                             if !input.glass {
                                 shift = up;
@@ -1437,6 +1440,10 @@ fn register_canvas_gestures(
                 target.with_active_session(|session| {
                     session.report_mouse(MouseReportKind::Up(button), report_mods(&ev.modifiers), row, col);
                 });
+            }
+            // Программа с мышью забирает касание себе, но без клавиатуры в ней ничего не набрать.
+            if button == 0 && window.last_input_was_touch() && hitbox.is_hovered(window) {
+                on_action(CanvasAction::ShowIme, window, cx);
             }
             return cx.stop_propagation();
         }

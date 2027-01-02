@@ -4,6 +4,7 @@
 #[macro_use]
 mod i18n;
 mod android;
+mod api;
 mod bootstrap;
 mod config;
 mod fastcard;
@@ -20,6 +21,7 @@ mod layouts;
 mod line_cache;
 mod packages;
 mod macros;
+mod mods;
 mod macro_player;
 mod caret;
 mod draft_field;
@@ -162,6 +164,8 @@ struct Core {
     back: bool,
     /// Новая сборка, о которой ещё не спросили.
     offer: Option<update::News>,
+    /// Моды: какие стоят, какие работают.
+    mod_host: mods::Slot,
 }
 
 type Shared = Arc<Mutex<Core>>;
@@ -185,6 +189,7 @@ fn now_ms() -> u64 {
 impl Core {
     fn repaint(&self) {
         let _ = self.repaint.try_send(());
+        self.mod_host.poke();
     }
 
     /// Готовит состояние прошлого окна к новому.
@@ -245,6 +250,8 @@ impl Core {
             }
             return;
         }
+        // Печатают на телефоне: терминал снова шириной с его экран.
+        s.held = None;
         s.send_bytes(bytes);
         self.repaint();
     }
@@ -609,7 +616,8 @@ fn spawn_session_inner(
             let Some(s) = c.sessions.by_id_mut(id) else { return };
             s.mark_exited(code);
             if s.finished_cleanly() && !c.quit {
-                c.close_session(id);
+                drop(c);
+                api::close(&exit_core, id);
             } else {
                 c.repaint();
             }
@@ -688,6 +696,8 @@ struct Root {
     /// Своя клавиатура была открыта, когда ушли из терминала: по возвращении она откроется снова.
     keyboard_back: bool,
     keyboard_shown: bool,
+    /// Занимала ли клавиатура Android место на экране в прошлом кадре.
+    android_keys: bool,
     blink_on: bool,
     radial: Option<RadialState>,
     macro_view: macro_ui::View,
@@ -758,6 +768,7 @@ impl Root {
             was_own: None,
             keyboard_back: false,
             keyboard_shown: false,
+            android_keys: false,
             blink_on: true,
             radial: None,
             macro_view: Default::default(),
@@ -856,6 +867,14 @@ impl Root {
             gpui_mobile::show_keyboard();
         } else {
             gpui_mobile::hide_keyboard();
+        }
+    }
+
+    /// Клавиатуру Android закрывают и без нас: жестом «Назад» или её же кнопкой. Иначе следующее нажатие
+    /// «прятало» бы уже спрятанную.
+    fn android_keyboard(&mut self, open: bool) {
+        if std::mem::replace(&mut self.android_keys, open) != open && !softkeys::shown() {
+            self.keyboard_shown = open;
         }
     }
 
@@ -1088,6 +1107,12 @@ impl Root {
     fn canvas_action(&mut self, action: CanvasAction, cx: &mut Context<Self>) {
     let _p = prof::scope("ui.canvas_act");
         self.input_at.get_or_insert_with(Instant::now);
+        if !matches!(action, CanvasAction::Repaint) {
+            // К терминалу прикоснулись: он снова шириной с экран телефона, а не с окно браузера.
+            if let Some(s) = lock(&self.core).sessions.active_mut() {
+                s.held = None;
+            }
+        }
         match action {
             CanvasAction::OpenUrlPrompt(url) => self.modal = ModalState::SelectUrlAction { url },
             CanvasAction::ShowIme => {
@@ -1536,8 +1561,7 @@ impl Root {
             }
             UiCommand::AskClose(id) => {
                 let mut c = lock(&self.core);
-                let home = c.home.clone();
-                let busy = c.sessions.by_id_mut(id).filter(|s| s.command_running()).map(|s| s.describe(&home)).is_some();
+                let busy = c.sessions.by_id_mut(id).filter(|s| s.command_running()).map(|s| s.describe()).is_some();
                 self.modal = if busy { ModalState::ConfirmClose(id) } else { ModalState::None };
                 if !busy {
                     c.close_session(id);
@@ -1914,8 +1938,7 @@ impl Root {
             self.described = None;
         } else if self.described.is_none_or(|at| at.elapsed() >= Duration::from_secs(1)) {
             self.described = Some(Instant::now());
-            let home = c.home.clone();
-            c.sessions.iter_mut().for_each(|s| s.describe(&home));
+            c.sessions.iter_mut().for_each(|s| s.describe());
         }
     }
 
@@ -2121,6 +2144,7 @@ impl Render for Root {
         }
         let vp = window.viewport_size();
         self.viewport = (vp.width.into(), vp.height.into());
+        self.android_keyboard(jni_bridge::insets_px().2 > 0);
         self.sync_keyboard(cx);
         self.scale = window.scale_factor();
         let w3 = weak.clone();
@@ -2149,6 +2173,10 @@ impl Render for Root {
             let c = lock(&self.core);
             if c.pages.kind.is_some() { c.pages.clone() } else { PageData::default() }
         };
+        if matches!(page_data.kind, Some(pages::PageKind::Mods | pages::PageKind::Mod | pages::PageKind::Repos)) {
+            let c = lock(&self.core);
+            page_data.mods = c.mod_host.view(&c.ui);
+        }
         if matches!(page_data.kind, Some(pages::PageKind::Settings | pages::PageKind::Update | pages::PageKind::Rakit)) {
             let c = lock(&self.core);
             page_data.settings = pages::SettingsInfo {
@@ -2574,6 +2602,7 @@ fn android_main(app: android_activity::AndroidApp) {
             back: false,
             fullscreen: false,
             offer: None,
+            mod_host: Default::default(),
         }))
     }).clone();
     if !started {
@@ -2582,6 +2611,7 @@ fn android_main(app: android_activity::AndroidApp) {
         lock(&core).reopen(tx.clone());
     }
     update::auto(&core);
+    mods::start(&core);
     gpu_driver::start(&app, &core);
     let (blink_ms, alive) = {
         let c = lock(&core);

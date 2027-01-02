@@ -72,10 +72,17 @@ impl Player {
 }
 
 pub fn start(core: &Shared, index: usize, trigger: Trigger) {
+    let active = lock(core).sessions.active().map_or(0, |s| s.id);
+    start_in(core, active, index, trigger);
+}
+
+/// Запускает макрос в этом сеансе, даже если на телефоне открыт другой.
+pub fn start_in(core: &Shared, session: u64, index: usize, trigger: Trigger) {
     let mut c = lock(core);
-    let book = c.macros().clone();
+    let target = c.sessions.by_id(session);
+    let book = if target.is_some_and(|s| s.window.is_some()) { &c.config.window_macros } else { &c.config.macros }.clone();
     let Some(button) = book.items.get(index) else { return };
-    let sid = c.sessions.active().filter(|s| s.running).map(|s| s.id);
+    let sid = target.filter(|s| s.running).map(|s| s.id);
     let p = &mut c.player;
     let Some(mode) = p.gesture(index, trigger, button.mode) else {
         c.repaint();

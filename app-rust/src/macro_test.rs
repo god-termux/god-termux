@@ -1626,6 +1626,137 @@ fn widget_cards_open_and_close() {
     });
 }
 
+/// Закрытая клавиатура открывается касанием и в программе, которая сама следит за мышью.
+#[test]
+fn a_tap_brings_the_keyboard_back() {
+    screen(|s| {
+        let tap = |s: &mut Screen| {
+            s.touch(Started, 180., 300.);
+            s.touch(Ended, 180., 300.);
+            s.draw();
+        };
+        for (own, mouse) in [(false, false), (true, false), (false, true), (true, true)] {
+            lock(&s.core).sessions.active_mut().unwrap().feed(if mouse { b"\x1b[?1000h\x1b[?1006h" } else { b"\x1b[?1000l" });
+            s.root(|r, _| { r.own_keyboard = own; r.set_keyboard(true) });
+            s.draw();
+            s.root(|r, _| r.set_keyboard(false));
+            s.draw();
+            tap(s);
+            assert!(s.root(|r, _| r.keyboard_shown) && softkeys::shown() == own, "своя: {own}, мышь: {mouse}");
+        }
+        // Клавиатуру Android закрыли жестом: кнопка должна открыть её с первого раза.
+        s.root(|r, cx| {
+            softkeys::show(false);
+            r.own_keyboard = false;
+            r.set_keyboard(true);
+            r.android_keyboard(true);
+            r.android_keyboard(false);
+            assert!(!r.keyboard_shown);
+            r.handle(UiCommand::ToggleKeyboard, cx);
+            assert!(r.keyboard_shown);
+        });
+    });
+}
+
+/// Каталог, установленный мод, который просит обновления, и страница, которую нарисовал он сам.
+#[test]
+fn mods_come_from_the_catalogue_and_draw_their_pages() {
+    screen(|s| {
+        let about = |name: &str, version: u64, title: &str, text: &str| {
+            format!(r#""name": "{name}", "version": {version}, "icon": "@", "title": {{"ru": "{title}", "en": "{title}"}}, "about": "{text}""#)
+        };
+        let offer = |about: String| format!(r#"{{{about}, "files": {{"any": {{"url": "v2/x.tar.gz", "size": 250000, "sha256": "{}"}}}}}}"#, "0".repeat(64));
+        let browser = |version| about("browser", version, "Терминал в браузере", "Вкладки, клавиши и макросы на странице, открытой на этом телефоне или на компьютере");
+        let clock = about("clock", 1, "Часы", "Ещё один мод из каталога");
+        let cards = r#"[[
+            {"is": "title", "text": "Адрес"}, {"is": "code", "text": "http://127.0.0.1:23456/"},
+            {"is": "title", "text": "Ключ"}, {"is": "code", "text": "abcd-efgh-2345"},
+            {"is": "text", "text": "С ключом можно выполнить любую команду от вашего имени."},
+            {"is": "button", "id": "open", "text": "Открыть на этом телефоне", "main": true},
+            {"is": "button", "id": "copy", "text": "Скопировать ссылку с ключом"},
+            {"is": "text", "text": "Открыто страниц: 1", "tone": "ok"}
+        ], [{"is": "switch", "id": "wifi", "text": "Доступ по Wi‑Fi", "about": "Страницу смогут открыть устройства из той же сети", "on": false}]]"#;
+        {
+            let mut c = lock(&s.core);
+            let manifest = format!(r#"{{{}, "run": ["bin/browser"]}}"#, browser(1));
+            c.mod_host.pretend(&manifest, cards, &format!(r#"{{"mods": [{}, {}]}}"#, offer(browser(2)), offer(clock)));
+            c.ui.mods.insert("browser".into());
+        }
+        pages::open(&s.core, pages::PageKind::Mods);
+        s.draw();
+        s.shot("b1-mods");
+        let view = { let c = lock(&s.core); c.mod_host.view(&c.ui) };
+        assert_eq!((view.installed.len(), view.offers.len(), view.installed[0].update), (1, 1, Some(250000)));
+        {
+            let mut c = lock(&s.core);
+            c.ui.mod_repos.push(mods::Repo { at: "https://friend.github.io/mods/".into(), on: false });
+        }
+        pages::handle(&s.core, pages::PageCmd::OpenMod(pages::PageKind::Repos));
+        s.draw();
+        s.shot("b4-repos");
+        lock(&s.core).pages.set_field("nonsense".into());
+        pages::handle(&s.core, pages::PageCmd::RepoAdd);
+        assert!(!lock(&s.core).pages.output.is_empty());
+        lock(&s.core).pages.set_field("someone/else".into());
+        pages::handle(&s.core, pages::PageCmd::RepoAdd);
+        assert_eq!(lock(&s.core).ui.mod_repos.len(), 3);
+        pages::handle(&s.core, pages::PageCmd::RepoDrop("https://someone.github.io/else/".into()));
+        assert_eq!(lock(&s.core).ui.mod_repos.len(), 2);
+        pages::close(&s.core);
+        pages::handle(&s.core, pages::PageCmd::ModOpen("browser".into()));
+        s.draw();
+        s.shot("b2-mod");
+        pages::handle(&s.core, pages::PageCmd::ModDrop("browser".into()));
+        s.root(|r, _| r.dark = false);
+        s.draw();
+        let e = gpui::ScrollEvent { position: point(px(180.), px(500.)), delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-5000.))), ..Default::default() };
+        s.w.dispatch_event(PlatformInput::Scroll(e), s.cx);
+        s.draw();
+        s.shot("b3-delete");
+        // Назад: к списку модов, потом в настройки.
+        pages::close(&s.core);
+        assert_eq!(lock(&s.core).pages.kind, Some(pages::PageKind::Mods));
+        pages::close(&s.core);
+        assert_eq!(lock(&s.core).pages.kind, Some(pages::PageKind::Settings));
+    });
+}
+
+/// Картинки для README каталога модов, на двух языках.
+#[test]
+fn mods_pictures() {
+    screen(|s| {
+        let about = r#""name": "browser", "version": 1, "icon": "@", "title": {"ru": "Терминал в браузере", "en": "Terminal in a browser"},
+            "about": {"ru": "Вкладки, клавиши и макросы на странице, открытой на этом телефоне или на компьютере", "en": "Tabs, keys and macros on a page opened on this phone or on a computer"}"#;
+        let cards = r#"[[
+            {"is": "title", "text": {"ru": "Адрес", "en": "Address"}}, {"is": "code", "text": "http://127.0.0.1:23456/"},
+            {"is": "title", "text": {"ru": "Ключ", "en": "Key"}}, {"is": "code", "text": "abcd-efgh-2345"},
+            {"is": "text", "text": {"ru": "С ключом можно выполнить любую команду от вашего имени. Никому его не отправляйте.", "en": "With the key anyone can run any command as you. Do not send it to anyone."}},
+            {"is": "button", "id": "open", "text": {"ru": "Открыть на этом телефоне", "en": "Open on this phone"}, "main": true},
+            {"is": "button", "id": "copy", "text": {"ru": "Скопировать ссылку с ключом", "en": "Copy the link with the key"}},
+            {"is": "button", "id": "renew", "text": {"ru": "Новый адрес и ключ", "en": "New address and key"}},
+            {"is": "text", "text": {"ru": "Новый ключ отключает все открытые страницы.", "en": "A new key disconnects all open pages."}}
+        ], [{"is": "switch", "id": "wifi", "on": false, "text": {"ru": "Доступ по Wi‑Fi", "en": "Access over Wi‑Fi"}, "about": {"ru": "Страницу смогут открыть устройства из той же сети", "en": "Devices on the same network can open the page"}}]]"#;
+        {
+            let mut c = lock(&s.core);
+            c.mod_host.pretend(&format!(r#"{{{about}, "run": ["bin/browser"]}}"#), cards, r#"{"mods": []}"#);
+            c.ui.mods.insert("browser".into());
+            c.ui.mod_repos.push(mods::Repo { at: "https://owner.github.io/mods/".into(), on: false });
+        }
+        for (lang, end) in [(i18n::Lang::En, ""), (i18n::Lang::Ru, "-ru")] {
+            i18n::set(lang);
+            pages::open(&s.core, pages::PageKind::Mods);
+            s.draw();
+            s.shot(&format!("mods-list{end}"));
+            pages::handle(&s.core, pages::PageCmd::ModOpen("browser".into()));
+            s.draw();
+            s.shot(&format!("mods-page{end}"));
+            pages::open(&s.core, pages::PageKind::Repos);
+            s.draw();
+            s.shot(&format!("mods-repos{end}"));
+        }
+    });
+}
+
 /// Раскрывать нечего: касание выполняет команду виджета в новой вкладке.
 #[test]
 fn widget_tap_runs_its_command() {

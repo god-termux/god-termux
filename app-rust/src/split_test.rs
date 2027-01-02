@@ -47,6 +47,7 @@ pub(crate) fn test_core(
         back: false,
         fullscreen: false,
         offer: None,
+        mod_host: Default::default(),
     }))
 }
 

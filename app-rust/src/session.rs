@@ -1,7 +1,7 @@
 //! Управление сеансами терминала (`Session`, `SessionManager`), обработка OSC/BEL, выделения, URL и мыши.
 
 use crate::i18n::tr;
-use std::sync::mpsc::Sender;
+use std::{os::unix::fs::MetadataExt, sync::mpsc::Sender};
 
 use vt100::{Callbacks, MouseProtocolEncoding, MouseProtocolMode};
 
@@ -215,6 +215,8 @@ pub struct Session {
     pub about: String,
     /// Праздничный снег на первых строках, пока он идёт.
     pub snow: Option<crate::snow::Snow>,
+    /// Страница браузера, под окно которой подогнан терминал. Телефон его размер пока не меняет.
+    pub held: Option<u64>,
 }
 
 /// Имя программы из `/proc/PID/cmdline`. Программы Arch запускает `ld-linux`, их имя стоит дальше.
@@ -264,6 +266,7 @@ impl Session {
             commands: Default::default(),
             about: String::new(),
             snow: None,
+            held: None,
         }
     }
 
@@ -490,7 +493,7 @@ impl Session {
     }
 
     /// Обновляет `about`. Читает /proc, поэтому зовётся, только пока список на экране.
-    pub(crate) fn describe(&mut self, home: &std::path::Path) {
+    pub(crate) fn describe(&mut self) {
         self.about.clear();
         if self.window.is_some() || !self.running {
             return;
@@ -499,8 +502,11 @@ impl Session {
         let front = unsafe { libc::tcgetpgrp(self.fd) };
         let busy = self.command_running() && front > 0;
         let dir = busy.then(|| crate::state::cwd(front)).flatten().or_else(|| crate::state::cwd(self.pid));
+        // У папки данных два пути, /data/data и /data/user/0, поэтому сравниваем сами папки.
+        let place = |path: &std::path::Path| std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()));
+        let home = place(crate::paths::paths().home.as_ref());
         let dir = dir.map(|dir| match dir.file_name() {
-            Some(name) if dir != home => name.to_string_lossy().into_owned(),
+            Some(name) if place(&dir) != home => name.to_string_lossy().into_owned(),
             Some(_) => "~".into(),
             None => "/".into(),
         });

@@ -21,7 +21,7 @@ so=$CARGO_TARGET_DIR/$rust/release/libterminal_demo.so
 "$bin/llvm-strip" --strip-unneeded "$so"
 "$bin/llvm-readelf" -hd "$so" | grep -E "Class|Machine|NEEDED"
 if [[ ${GODTTY_TESTS:-} == 1 ]]; then
-    tests=$(cargo test --release --locked --lib --no-run --target "$rust" --message-format=json |
+    tests=$(cargo test --release --locked --lib --no-run --target "$rust" --message-format=json-render-diagnostics |
         python3 -c 'import json, sys; print(*filter(None, (json.loads(line).get("executable") for line in sys.stdin)))')
     "$bin/llvm-strip" --strip-unneeded -o "${so%/*}/app-tests" "$tests"
     # Крейт не входит в наш workspace, поэтому его тесты собираются отдельно, с тем же рендером и версиями.

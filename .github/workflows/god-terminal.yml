@@ -1,7 +1,7 @@
 name: God Terminal library
 
 # Запускается вручную. Собирает libterminal_demo.so для каждого процессора и APK для всех, кроме arm64:
-# его среду Termux собирает app-rust/bootstrap/source.py. APK без подписи, подписывает app-rust/sign.sh у владельца ключа.
+# его среду Termux собирает app-rust/bootstrap/source.py, а для проверки годится прошлый выпуск с новой библиотекой. APK без подписи, подписывает app-rust/sign.sh у владельца ключа.
 on:
   workflow_dispatch:
     inputs:
@@ -61,8 +61,19 @@ jobs:
             app-rust/package.sh --standalone "$id"
             mv "app-rust/target/standalone-$GODTTY_ARCH/unsigned.apk" "apk/$id-$GODTTY_ARCH-unsigned.apk"
           done
+      # Среду Termux для arm64 здесь не собрать, поэтому для проверки берётся последний выпуск с новой библиотекой.
+      - name: APK для проверки
+        if: matrix.arch == 'aarch64'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p apk swap/lib/arm64-v8a
+          gh release download -R "$GITHUB_REPOSITORY" -p '*aarch64.apk' -O apk/dev.godtty-aarch64-unsigned.apk
+          cp target/${{ matrix.target }}/release/libterminal_demo.so swap/lib/arm64-v8a/
+          cd swap
+          unzip -v ../apk/*.apk lib/arm64-v8a/libterminal_demo.so
+          zip -q ../apk/dev.godtty-aarch64-unsigned.apk lib/arm64-v8a/libterminal_demo.so
       - uses: actions/upload-artifact@v4
-        if: matrix.arch != 'aarch64'
         with:
           name: apk-${{ matrix.arch }}
           path: |
