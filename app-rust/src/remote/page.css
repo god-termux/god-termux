@@ -1,0 +1,93 @@
+/* Цвета приходят из приложения, эти видны до подключения. */
+:root {
+  --bg: #0e0f12; --surface: #1a1c21; --surface2: #23262d; --outline: #2c2f36;
+  --text: #edeef0; --text2: #9aa0aa; --accent: #7aa7ff; --on-accent: #0b1220;
+  --accent-soft: #7aa7ff33; --danger: #ff5a66;
+  --term-fg: #fff; --term-bg: #000; --cursor: #fff;
+  --font: "JetBrains Mono", "Cascadia Mono", Consolas, Menlo, "DejaVu Sans Mono", "Noto Sans Mono", monospace;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { height: 100%; margin: 0; }
+body {
+  height: 100dvh; display: flex; flex-direction: column; overflow: hidden;
+  background: var(--bg); color: var(--text); font: 14px/1.35 system-ui, sans-serif;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+button, input { font: inherit; color: inherit; }
+button { border: 0; background: none; cursor: pointer; touch-action: manipulation; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+header { display: flex; align-items: center; gap: 4px; padding: 4px 6px; background: var(--surface); border-bottom: 1px solid var(--outline); }
+#tabs { display: flex; gap: 4px; flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.tab {
+  display: flex; align-items: center; flex: 0 1 220px; min-width: 104px; height: 36px; padding-left: 12px;
+  border-radius: 10px; color: var(--text2); cursor: pointer; user-select: none;
+}
+.tab:hover { background: var(--surface2); }
+.tab[aria-selected=true] { background: var(--accent-soft); color: var(--text); }
+.tab span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tab small { color: var(--text2); margin-left: 6px; }
+.tab button { width: 32px; height: 36px; color: var(--text2); flex: none; }
+.tab button:hover { color: var(--danger); }
+.tool { width: 38px; height: 36px; border-radius: 10px; font-size: 18px; flex: none; }
+.tool:hover, .tool[aria-pressed=true] { background: var(--surface2); }
+
+#term {
+  position: relative; flex: 1; min-height: 0; overflow: hidden; cursor: text;
+  background: var(--term-bg); color: var(--term-fg); font-family: var(--font); font-variant-ligatures: none;
+  touch-action: none;
+}
+#term.mouse { cursor: default; }
+#screen { position: absolute; left: 4px; top: 2px; white-space: pre; }
+#screen ::selection { background: #7aa7ff80; }
+/* Знак из запасного шрифта не должен сдвигать соседей, а цвет фона — оставлять щели между строками. */
+#screen div { height: 1lh; }
+#screen span { display: inline-block; height: 1lh; vertical-align: top; }
+#screen .alone { width: 1ch; }
+#screen .wide { width: 2ch; }
+#cursor, #hint { position: absolute; white-space: pre; pointer-events: none; }
+#hint { opacity: .45; overflow: hidden; }
+#cursor.block { background: var(--cursor); color: var(--term-bg); }
+#cursor.line { border-bottom: 2px solid var(--cursor); color: transparent; }
+#cursor.bar { border-left: 2px solid var(--cursor); color: transparent; }
+#term.away #cursor { background: none; border: 1px solid var(--cursor); color: transparent; }
+/* Поле ввода стоит у курсора: там же открываются подсказки IME. */
+#input {
+  position: absolute; width: 1px; height: 1em; padding: 0; border: 0; outline: 0; resize: none; overflow: hidden;
+  opacity: 0; font-size: 16px; caret-color: transparent; pointer-events: none;
+}
+#bar { position: absolute; right: 0; top: 0; bottom: 0; width: 12px; cursor: default; }
+#thumb { position: absolute; right: 2px; width: 5px; border-radius: 3px; background: var(--text2); opacity: .45; }
+#bar:hover #thumb { opacity: .9; }
+#down {
+  position: absolute; right: 20px; bottom: 16px; width: 40px; height: 40px; border-radius: 20px;
+  background: var(--accent); color: var(--on-accent); font-size: 18px;
+}
+#window { position: absolute; inset: 0; margin: 0; padding: 32px; background: var(--bg); color: var(--text2); font: 15px/1.5 system-ui, sans-serif; }
+
+footer { background: var(--surface); border-top: 1px solid var(--outline); padding: 4px; user-select: none; }
+footer .row { display: flex; gap: 4px; margin: 2px 0; }
+footer .macros { overflow-x: auto; scrollbar-width: none; }
+footer button { flex: 1; min-width: 0; height: 36px; border-radius: 9px; background: var(--surface2); font-size: 13px; overflow: hidden; }
+footer .macros button { flex: none; padding: 0 12px; color: var(--accent); }
+footer button:active, footer button[aria-pressed=true] { background: var(--accent); color: var(--on-accent); }
+
+#menu {
+  position: fixed; right: 8px; top: 48px; min-width: 230px; max-width: calc(100vw - 16px); max-height: calc(100dvh - 60px); overflow: auto;
+  padding: 6px; border: 1px solid var(--outline); border-radius: 14px; background: var(--surface); box-shadow: 0 8px 30px #0006; z-index: 2;
+}
+#menu button { display: block; width: 100%; padding: 10px 12px; border-radius: 9px; text-align: left; }
+#menu button:hover, #menu button:focus { background: var(--surface2); }
+#note {
+  position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); max-width: calc(100vw - 32px);
+  padding: 10px 16px; border-radius: 12px; background: var(--surface2); border: 1px solid var(--outline); z-index: 3;
+}
+dialog { width: min(400px, calc(100vw - 32px)); padding: 20px; border: 1px solid var(--outline); border-radius: 18px; background: var(--surface); color: var(--text); }
+dialog::backdrop { background: #0009; }
+dialog label { font-size: 17px; font-weight: 600; }
+dialog p { margin: 8px 0 0; color: var(--text2); }
+dialog input { width: 100%; margin-top: 14px; padding: 11px 12px; border: 1px solid var(--outline); border-radius: 10px; background: var(--bg); font-size: 16px; }
+dialog .row { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+dialog button { padding: 10px 16px; border-radius: 10px; background: var(--surface2); }
+dialog .main { background: var(--accent); color: var(--on-accent); font-weight: 600; }

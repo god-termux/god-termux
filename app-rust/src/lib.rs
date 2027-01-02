@@ -33,6 +33,7 @@ mod prof;
 mod paths;
 mod pty;
 mod radial;
+mod remote;
 mod rakit_page;
 mod rakit_view;
 #[cfg(test)]
@@ -162,6 +163,8 @@ struct Core {
     back: bool,
     /// Новая сборка, о которой ещё не спросили.
     offer: Option<update::News>,
+    /// Терминал в браузере, если он включён.
+    remote: remote::Slot,
 }
 
 type Shared = Arc<Mutex<Core>>;
@@ -185,6 +188,7 @@ fn now_ms() -> u64 {
 impl Core {
     fn repaint(&self) {
         let _ = self.repaint.try_send(());
+        self.remote.poke();
     }
 
     /// Готовит состояние прошлого окна к новому.
@@ -245,6 +249,8 @@ impl Core {
             }
             return;
         }
+        // Печатают на телефоне: терминал снова шириной с его экран.
+        s.held = None;
         s.send_bytes(bytes);
         self.repaint();
     }
@@ -609,7 +615,8 @@ fn spawn_session_inner(
             let Some(s) = c.sessions.by_id_mut(id) else { return };
             s.mark_exited(code);
             if s.finished_cleanly() && !c.quit {
-                c.close_session(id);
+                drop(c);
+                remote::close(&exit_core, id);
             } else {
                 c.repaint();
             }
@@ -1088,6 +1095,12 @@ impl Root {
     fn canvas_action(&mut self, action: CanvasAction, cx: &mut Context<Self>) {
     let _p = prof::scope("ui.canvas_act");
         self.input_at.get_or_insert_with(Instant::now);
+        if !matches!(action, CanvasAction::Repaint) {
+            // К терминалу прикоснулись: он снова шириной с экран телефона, а не с окно браузера.
+            if let Some(s) = lock(&self.core).sessions.active_mut() {
+                s.held = None;
+            }
+        }
         match action {
             CanvasAction::OpenUrlPrompt(url) => self.modal = ModalState::SelectUrlAction { url },
             CanvasAction::ShowIme => {
@@ -2149,6 +2162,10 @@ impl Render for Root {
             let c = lock(&self.core);
             if c.pages.kind.is_some() { c.pages.clone() } else { PageData::default() }
         };
+        if page_data.kind == Some(pages::PageKind::Browser) {
+            let c = lock(&self.core);
+            page_data.browser = (c.ui.web.clone(), c.remote.pages(), c.remote.error().into());
+        }
         if matches!(page_data.kind, Some(pages::PageKind::Settings | pages::PageKind::Update | pages::PageKind::Rakit)) {
             let c = lock(&self.core);
             page_data.settings = pages::SettingsInfo {
@@ -2574,6 +2591,7 @@ fn android_main(app: android_activity::AndroidApp) {
             back: false,
             fullscreen: false,
             offer: None,
+            remote: Default::default(),
         }))
     }).clone();
     if !started {
@@ -2582,6 +2600,7 @@ fn android_main(app: android_activity::AndroidApp) {
         lock(&core).reopen(tx.clone());
     }
     update::auto(&core);
+    remote::start(&core);
     gpu_driver::start(&app, &core);
     let (blink_ms, alive) = {
         let c = lock(&core);

@@ -38,6 +38,8 @@ pub enum PageKind {
     Arch,
     Glibc,
     Widgets,
+    /// Терминал в браузере.
+    Browser,
     /// Языки своей клавиатуры.
     Keyboard,
     Update,
@@ -122,6 +124,8 @@ pub struct PageData {
     pub apks: Vec<(String, String)>,
     /// Папка, в которой стоит активный сеанс, если это не домашняя.
     pub folder: Option<String>,
+    /// Терминал в браузере: настройки, сколько страниц открыто и почему не запустился.
+    pub browser: (crate::remote::Settings, usize, String),
 }
 
 impl PageData {
@@ -202,6 +206,7 @@ pub enum PageCmd {
     /// Проверять обновления при запуске.
     UpdateAuto(bool),
     Snow(bool),
+    Browser(crate::remote::Act),
     OpenMod(PageKind),
     CopyModsPath,
     RequestStorage,
@@ -254,10 +259,11 @@ fn home_file(rel: &str) -> PathBuf {
 
 type Builtin = (&'static str, &'static str, &'static str, &'static str, bool, Option<PageKind>, Option<&'static str>);
 
-fn builtins() -> [Builtin; 6] {
+fn builtins() -> [Builtin; 7] {
     [
     ("modsmgr", tr("М", "M"), tr("Моды", "Mods"), tr("Список модов, включение и выключение, папка с модами", "List of mods, turning them on and off, the mods folder"), false, Some(PageKind::Mods), None),
     (crate::widgets::MOD, "▤", tr("Виджеты", "Widgets"), tr("Полоска сверху: память, процессор, сеть, часы и свои виджеты из Linux", "A strip at the top: memory, processor, network, clock and your own widgets from Linux"), true, Some(PageKind::Widgets), None),
+    (crate::remote::MOD, "@", tr("Терминал в браузере", "Terminal in a browser"), tr("Вкладки, клавиши и макросы на странице, открытой на этом телефоне или на компьютере", "Tabs, keys and macros on a page opened on this phone or on a computer"), true, Some(PageKind::Browser), None),
     ("adbfind", "A", tr("Привилегированный шелл", "Privileged shell"), tr("Встроенный ADB вместо Shizuku (команда gsh)", "Built-in ADB instead of Shizuku (gsh command)"), true, Some(PageKind::Adb), None),
     ("glibcrt", "G", tr("Совместимость Linux", "Linux compatibility"), tr("Запуск Linux-программ с glibc Arch, пути FHS", "Running Linux programs with Arch glibc, FHS paths"), true, Some(PageKind::Glibc), None),
     ("gldemo", "GL", "GL demo", tr("Окно с EGL-контекстом на GPU", "A window with an EGL context on the GPU"), true, None, Some(tr("В версии на GPUI пока нет", "Not in the GPUI version yet"))),
@@ -290,7 +296,7 @@ fn json_field(obj: &[(String, JsonValue)], key: &str) -> Option<JsonValue> {
     obj.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())
 }
 
-fn load_mods() -> Vec<ModItem> {
+fn load_mods(browser: bool) -> Vec<ModItem> {
     let off = disabled_builtins(&fs::read_to_string(home_file(".termux/builtin-mods.disabled")).unwrap_or_default());
     let log = loaded_from_log(&fs::read_to_string(termux_file("tmp/god-mods.log")).unwrap_or_default());
     let mut out = Vec::new();
@@ -302,9 +308,10 @@ fn load_mods() -> Vec<ModItem> {
             icon: icon.to_string(),
             builtin: true,
             toggleable,
-            enabled: !off.contains(name),
-            // Виджеты включаются сразу, без перезапуска.
-            loaded: name == crate::widgets::MOD || log.contains(&format!("builtin:{name}")),
+            // Браузер выключен, пока его не включат сами, и записан среди настроек.
+            enabled: if name == crate::remote::MOD { browser } else { !off.contains(name) },
+            // Виджеты и браузер включаются сразу, без перезапуска.
+            loaded: [crate::widgets::MOD, crate::remote::MOD].contains(&name) || log.contains(&format!("builtin:{name}")),
             openable: open,
             note: note.map(str::to_string),
         });
@@ -609,7 +616,7 @@ pub fn refresh(core: &Shared) {
     std::thread::spawn(move || {
         let _p = crate::prof::scope("page.load");
         match kind {
-            PageKind::Prefix | PageKind::Keyboard => {}
+            PageKind::Prefix | PageKind::Keyboard | PageKind::Browser => {}
             // Номер сборки узнаётся здесь, чтобы не спрашивать Android при рисовании.
             PageKind::Update => {
                 crate::update::installed();
@@ -629,7 +636,8 @@ pub fn refresh(core: &Shared) {
                 c.pages.settings.background = background;
             }
             PageKind::Mods => {
-                let mods = load_mods();
+                let browser = lock(&core).ui.web.on;
+                let mods = load_mods(browser);
                 let mut c = lock(&core);
                 c.pages.mods = mods;
             }
@@ -825,6 +833,10 @@ pub fn handle(core: &Shared, cmd: PageCmd) -> PageEffect {
         PageCmd::FocusField => {
             lock(core).pages.field_focused = true;
         }
+        PageCmd::ToggleMod { name, builtin: true, on } if name == crate::remote::MOD => {
+            crate::remote::handle(core, crate::remote::Act::On(on));
+            refresh(core);
+        }
         PageCmd::ToggleMod { name, builtin, on } => {
             let r = if builtin { set_builtin_enabled(&name, on) } else { set_external_enabled(&name, on) };
             let mut c = lock(core);
@@ -856,6 +868,7 @@ pub fn handle(core: &Shared, cmd: PageCmd) -> PageEffect {
         PageCmd::UpdateDsu => crate::update::download(core, true),
         PageCmd::UpdateAuto(on) => lock(core).ui.updates = on,
         PageCmd::Snow(on) => lock(core).ui.snow = on,
+        PageCmd::Browser(act) => crate::remote::handle(core, act),
         PageCmd::OpenMod(kind) => open(core, kind),
         PageCmd::SavePrefix | PageCmd::ResetPrefix => {
             let files = lock(core).home.clone();
@@ -1327,6 +1340,8 @@ const ENTRIES: &[Entry] = &[
     entry("st-mods", TOOLS, ("Моды", "Mods"), ("Встроенные модули и ваши плагины", "Built-in modules and your plugins"), "дополнения расширения addons extensions wayland"),
     entry("st-widgets", TOOLS, ("Виджеты", "Widgets"), ("Полоска сверху: память, процессор, сеть, часы", "A strip at the top: memory, processor, network, clock"),
         "панель статус мониторинг загрузка время ram cpu panel status bar monitor load time"),
+    entry("st-browser", TOOLS, ("Терминал в браузере", "Terminal in a browser"),
+        ("Сервер на телефоне, по умолчанию выключен", "A server on the phone, off by default"), "веб сервер компьютер пк удалённый доступ сеть localhost web server computer pc remote access network"),
     entry("st-adb", TOOLS, ("Привилегированный шелл", "Privileged shell"),
         ("Встроенный ADB вместо Shizuku (dsu)", "Built-in ADB instead of Shizuku (dsu)"), "беспроводная отладка сопряжение код gsh wireless debugging pairing code"),
     entry("st-arch", TOOLS, ("Arch Linux ARM", "Arch Linux ARM"), ("Оболочка и пакеты pacman", "Shell and pacman packages"),
@@ -1480,6 +1495,7 @@ fn settings(p: &Pal, d: &PageData, mut col: gpui::Div, on: PageSink) -> gpui::Di
             "st-rakit" => page(PageKind::Rakit),
             "st-mods" => page(PageKind::Mods),
             "st-widgets" => page(PageKind::Widgets),
+            "st-browser" => page(PageKind::Browser),
             "st-adb" => page(PageKind::Adb),
             "st-arch" => page(PageKind::Arch),
             "st-glibc" => page(PageKind::Glibc),
@@ -1564,6 +1580,7 @@ fn page(d: &PageData, dark: bool, scroll: &ScrollHandle, safe_top: Pixels, safe_
         PageKind::Arch => ("Arch Linux ARM", tr("Оболочка по умолчанию и пакеты", "Default shell and packages")),
         PageKind::Glibc => (tr("Совместимость Linux", "Linux compatibility"), tr("glibc Arch Linux ARM и пути FHS", "Arch Linux ARM glibc and FHS paths")),
         PageKind::Widgets => (tr("Виджеты", "Widgets"), tr("Полоска над терминалом", "A strip above the terminal")),
+        PageKind::Browser => (tr("Терминал в браузере", "Terminal in a browser"), tr("Страница с вашими сеансами", "A page with your sessions")),
         PageKind::Keyboard => (tr("Языки клавиатуры", "Keyboard languages"), tr("Глобус на клавиатуре переключает их по кругу", "The globe on the keyboard cycles through them")),
         PageKind::Update | PageKind::Rakit => return None,
     };
@@ -1677,6 +1694,48 @@ fn page(d: &PageData, dark: bool, scroll: &ScrollHandle, safe_top: Pixels, safe_
                 .when(some[1], |c| c.child(section(&p, tr("МОЖНО СКАЧАТЬ", "AVAILABLE"))).child(rest))
                 .when(some == [false; 2], |c| c.child(label(tr("Ничего не нашлось", "Nothing found"), 15.0, p.sub, false).pt(px(24.0)).pl(px(4.0))))
                 .child(label(tr("Раскладки берутся с GitHub из проекта HeliBoard, один язык — несколько килобайт.", "Layouts come from the HeliBoard project on GitHub, a language is a few kilobytes."), 12.0, p.sub, false).pt(px(12.0)).pl(px(4.0)));
+        }
+        PageKind::Browser => {
+            use crate::remote::{address, addresses, Act};
+            let (web, pages, error) = &d.browser;
+            let act = |id: &'static str, title: &str, main: bool, act: Act| button(id, title, main, &p, PageCmd::Browser(act), on.clone());
+            let toggle = |id: &'static str, title: &str, sub: &str, now: bool, act: Act| toggle_row(&p, id, title, sub, now, PageCmd::Browser(act), on.clone());
+            let note = |text: &'static str| label(text, 13.0, p.sub, false).pt(px(8.0));
+            col = col.child(
+                card(&p)
+                    .child(toggle("web-on", tr("Включить", "Turn on"), tr("Пока выключено, сервер не запущен", "While it is off, no server is running"), web.on, Act::On(!web.on)))
+                    .when(!error.is_empty(), |c| c.child(label(trf!("Не запустился: {error}", "Could not start: {error}"), 13.0, p.err, false))),
+            );
+            if web.on && error.is_empty() {
+                let mut ips = vec![std::net::Ipv4Addr::LOCALHOST];
+                if web.wifi {
+                    ips.extend(addresses());
+                }
+                let lonely = web.wifi && ips.len() == 1;
+                let mut open = card(&p).child(label(tr("Адрес", "Address"), 16.0, p.text, true));
+                for ip in ips {
+                    open = open.child(mono(&p, &address(ip, web.port)));
+                }
+                col = col.child(
+                    open.when(lonely, |c| c.child(note(tr("Телефон сейчас не подключён к Wi‑Fi.", "The phone is not connected to Wi‑Fi now."))))
+                        .child(label(tr("Ключ", "Key"), 16.0, p.text, true).pt(px(12.0)))
+                        .child(mono(&p, &web.key))
+                        .child(note(tr("С ключом можно выполнить любую команду от вашего имени. Никому его не отправляйте.", "With the key anyone can run any command as you. Do not send it to anyone.")))
+                        .child(act("web-open", tr("Открыть на этом телефоне", "Open on this phone"), true, Act::Open))
+                        .child(act("web-copy", tr("Скопировать ссылку с ключом", "Copy the link with the key"), false, Act::Copy))
+                        .child(act("web-renew", tr("Новый адрес и ключ", "New address and key"), false, Act::Renew))
+                        .child(note(tr("Новый ключ отключает все открытые страницы.", "A new key disconnects all open pages.")))
+                        .when(*pages > 0, |c| c.child(label(trf!("Открыто страниц: {pages}", "Pages open: {pages}"), 13.0, p.ok, true).pt(px(8.0)))),
+                );
+                col = col.child(
+                    card(&p)
+                        .child(toggle("web-wifi", tr("Доступ по Wi‑Fi", "Access over Wi‑Fi"), tr("Страницу смогут открыть устройства из той же сети", "Devices on the same network can open the page"), web.wifi, Act::Wifi(!web.wifi)))
+                        .child(note(tr("Соединение не шифруется: в чужой сети ключ и всё на экране могут подсмотреть. Включайте только дома.", "The connection is not encrypted: on someone else's network the key and the screen can be seen by others. Use it only at home.")))
+                        .child(note(tr("Без Wi‑Fi страницу открывает и компьютер, подключённый по USB с отладкой. На нём выполните:", "Without Wi‑Fi a computer connected by USB with debugging can open the page too. Run on it:")))
+                        .child(mono(&p, &format!("adb forward tcp:{0} tcp:{0}", web.port)))
+                        .child(note(tr("Чтобы телефон не засыпал, включите в настройках «Не усыплять процессор».", "To stop the phone from falling asleep, turn on “Keep the processor awake” in Settings."))),
+                );
+            }
         }
         PageKind::Widgets => {
             let on_now = crate::widgets::enabled();

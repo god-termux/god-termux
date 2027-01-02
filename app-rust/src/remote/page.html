@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<title>God Termux</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="page.css">
+</head>
+<body>
+<header>
+  <div id="tabs" role="tablist"></div>
+  <button id="new" class="tool">+</button>
+  <button id="panel" class="tool">⌨</button>
+  <button id="more" class="tool">⋯</button>
+</header>
+<main id="term">
+  <div id="screen"></div>
+  <div id="hint"></div>
+  <div id="cursor"></div>
+  <textarea id="input" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"></textarea>
+  <div id="bar"><div id="thumb"></div></div>
+  <button id="down" hidden>↓</button>
+  <p id="window" hidden></p>
+</main>
+<footer id="keys" hidden></footer>
+<div id="menu" role="menu" hidden></div>
+<div id="note" role="status" hidden></div>
+<dialog id="ask">
+  <form method="dialog">
+    <label id="ask-title" for="ask-text"></label>
+    <p id="ask-about"></p>
+    <input id="ask-text" autocapitalize="off" autocomplete="off" spellcheck="false">
+    <div class="row">
+      <button id="ask-no" value="no" type="button"></button>
+      <button id="ask-yes" value="yes" class="main"></button>
+    </div>
+  </form>
+</dialog>
+<script src="page.js"></script>
+</body>
+</html>

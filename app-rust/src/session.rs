@@ -215,6 +215,8 @@ pub struct Session {
     pub about: String,
     /// Праздничный снег на первых строках, пока он идёт.
     pub snow: Option<crate::snow::Snow>,
+    /// Страница браузера, под окно которой подогнан терминал. Телефон его размер пока не меняет.
+    pub held: Option<u64>,
 }
 
 /// Имя программы из `/proc/PID/cmdline`. Программы Arch запускает `ld-linux`, их имя стоит дальше.
@@ -264,6 +266,7 @@ impl Session {
             commands: Default::default(),
             about: String::new(),
             snow: None,
+            held: None,
         }
     }
 
