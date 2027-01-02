@@ -1630,7 +1630,7 @@ fn page(d: &PageData, dark: bool, scroll: &ScrollHandle, safe_top: Pixels, safe_
         let page = div().absolute().inset_0().bg(p.bg).pt(safe_top).pb(safe_bottom).occlude();
         return Some(page.child(crate::news_view::render(None, dark, auto, act)).into_any_element());
     }
-    let row = d.mods.installed.iter().find(|r| r.it.about.name == d.mod_name);
+    let opened = d.mods.installed.iter().find(|r| r.it.about.name == d.mod_name);
     let (title, subtitle) = match kind {
         PageKind::Prefix => (tr("Путь окружения", "Environment path"), tr("Программы и библиотеки терминала", "Terminal programs and libraries")),
         PageKind::Settings => (tr("Настройки", "Settings"), tr("Интерфейс, режимы работы, моды и инструменты", "Interface, behaviour, mods and tools")),
@@ -1639,7 +1639,7 @@ fn page(d: &PageData, dark: bool, scroll: &ScrollHandle, safe_top: Pixels, safe_
         PageKind::Arch => ("Arch Linux ARM", tr("Оболочка по умолчанию и пакеты", "Default shell and packages")),
         PageKind::Glibc => (tr("Совместимость Linux", "Linux compatibility"), tr("glibc Arch Linux ARM и пути FHS", "Arch Linux ARM glibc and FHS paths")),
         PageKind::Widgets => (tr("Виджеты", "Widgets"), tr("Полоска над терминалом", "A strip above the terminal")),
-        PageKind::Mod => match row {
+        PageKind::Mod => match opened {
             Some(row) => (row.it.about.title.text(), row.it.about.about.text()),
             None => return None,
         },
@@ -1669,7 +1669,7 @@ fn page(d: &PageData, dark: bool, scroll: &ScrollHandle, safe_top: Pixels, safe_
         }
         PageKind::Mods => col = mods_page(&p, d, col, on.clone()),
         PageKind::Repos => col = repos_page(&p, d, col, on.clone()),
-        PageKind::Mod => col = row.into_iter().fold(col, |col, row| mod_page(&p, d, row, col, on.clone())),
+        PageKind::Mod => col = opened.into_iter().fold(col, |col, row| mod_page(&p, d, row, col, on.clone())),
         PageKind::Keyboard => {
             let state = crate::layouts::state();
             let english = crate::i18n::english();

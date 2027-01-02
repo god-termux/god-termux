@@ -19,6 +19,7 @@ use crate::{
     i18n::tr,
     keymap::{KeyOutput, ModState, ModifiersState},
     lock, macro_player,
+    mods::Card,
     pty::SessionKind,
     session::{MouseReportKind, Session},
     spawn_session_inner,
