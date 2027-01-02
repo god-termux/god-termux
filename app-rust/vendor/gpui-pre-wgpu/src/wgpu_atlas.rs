@@ -338,7 +338,7 @@ impl WgpuAtlasTextures {
         let data = self
             .storage
             .get(id)
-            .map(|texture| swizzle_upload_data(bytes, texture.format))
+            .map(|texture| upload_data(bytes, texture.format, id.kind))
             .unwrap_or_else(|| bytes.to_vec());
 
         self.pending_uploads
@@ -490,17 +490,27 @@ impl WgpuAtlasTexture {
     }
 }
 
-fn swizzle_upload_data(bytes: &[u8], format: wgpu::TextureFormat) -> Vec<u8> {
-    match format {
-        wgpu::TextureFormat::Rgba8Unorm => {
-            let mut data = bytes.to_vec();
-            for pixel in data.chunks_exact_mut(4) {
-                pixel.swap(0, 2);
-            }
-            data
-        }
-        _ => bytes.to_vec(),
+/// Reorders channels for the texture. Images also get their color multiplied by alpha:
+/// linear filtering mixes channels separately, and transparent pixels would tint their neighbors.
+fn upload_data(bytes: &[u8], format: wgpu::TextureFormat, kind: AtlasTextureKind) -> Vec<u8> {
+    let swap = format == wgpu::TextureFormat::Rgba8Unorm;
+    let multiply = kind == AtlasTextureKind::Polychrome;
+    let mut data = bytes.to_vec();
+    if !swap && !multiply {
+        return data;
     }
+    for pixel in data.chunks_exact_mut(4) {
+        if swap {
+            pixel.swap(0, 2);
+        }
+        let alpha = u16::from(pixel[3]);
+        if multiply && alpha != 255 {
+            for channel in &mut pixel[..3] {
+                *channel = ((u16::from(*channel) * alpha + 127) / 255) as u8;
+            }
+        }
+    }
+    data
 }
 
 #[cfg(all(test, not(target_family = "wasm")))]
@@ -723,19 +733,32 @@ mod tests {
     }
 
     #[test]
-    fn swizzle_upload_data_preserves_bgra_uploads() {
+    fn upload_data_preserves_subpixel_glyphs() {
         let input = vec![0x10, 0x20, 0x30, 0x40];
         assert_eq!(
-            swizzle_upload_data(&input, wgpu::TextureFormat::Bgra8Unorm),
+            upload_data(&input, wgpu::TextureFormat::Bgra8Unorm, AtlasTextureKind::Subpixel),
             input
         );
     }
 
     #[test]
-    fn swizzle_upload_data_converts_bgra_to_rgba() {
+    fn upload_data_multiplies_images_by_alpha() {
+        let input = vec![10, 20, 30, 255, 200, 100, 1, 128, 255, 255, 255, 0];
+        assert_eq!(
+            upload_data(&input, wgpu::TextureFormat::Bgra8Unorm, AtlasTextureKind::Polychrome),
+            vec![10, 20, 30, 255, 100, 50, 1, 128, 0, 0, 0, 0]
+        );
+        assert_eq!(
+            upload_data(&input, wgpu::TextureFormat::Rgba8Unorm, AtlasTextureKind::Polychrome),
+            vec![30, 20, 10, 255, 1, 50, 100, 128, 0, 0, 0, 0]
+        );
+    }
+
+    #[test]
+    fn upload_data_converts_bgra_to_rgba() {
         let input = vec![0x10, 0x20, 0x30, 0x40, 0xAA, 0xBB, 0xCC, 0xDD];
         assert_eq!(
-            swizzle_upload_data(&input, wgpu::TextureFormat::Rgba8Unorm),
+            upload_data(&input, wgpu::TextureFormat::Rgba8Unorm, AtlasTextureKind::Subpixel),
             vec![0x30, 0x20, 0x10, 0x40, 0xCC, 0xBB, 0xAA, 0xDD]
         );
     }

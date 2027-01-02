@@ -225,6 +225,33 @@ fn translucent_lines_keep_their_opacity() {
     }
 }
 
+/// Halfway between opaque red and transparent blue is half-opaque red, not purple.
+#[test]
+fn enlarged_images_have_no_colored_fringe() {
+    for naive in [false, true] {
+        let mut renderer = Renderer::new(naive);
+        let side = size(DevicePixels(2), DevicePixels(1));
+        let key = AtlasKey::Image(RenderImageParams { image_id: ImageId(7), frame_index: 0 });
+        let mut build = || Ok(Some((side, Cow::Borrowed(&[0, 0, 255, 255, 255, 0, 0, 0][..]))));
+        let tile = renderer.inner.core.atlas.get_or_insert_with(key, &mut build).unwrap().unwrap();
+        for (opacity, expected) in [(1., 128u8), (0.5, 64)] {
+            let sprite = PolychromeSprite {
+                order: 0,
+                pad: 0,
+                grayscale: false.into(),
+                opacity,
+                bounds: rect(0., 0., 160., 80.),
+                content_mask: ContentMask { bounds: screen() },
+                corner_radii: Corners::default(),
+                tile,
+            };
+            let picture = renderer.picture(&scene(black(), [sprite.into()]));
+            let [r, g, b, _] = picture.get_pixel(80, 40).0;
+            assert!(r.abs_diff(expected) <= 3 && g <= 1 && b <= 1, "{r} {g} {b} at opacity {opacity}");
+        }
+    }
+}
+
 #[test]
 fn outlines_without_fill_have_no_dark_fringe() {
     for naive in [false, true] {

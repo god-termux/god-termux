@@ -1475,7 +1475,8 @@ fn fs_poly_sprite(input: PolySpriteVarying) -> @location(0) vec4<f32> {
         let grayscale = dot(color.rgb, GRAYSCALE_FACTORS);
         color = vec4<f32>(vec3<f32>(grayscale), sample.a);
     }
-    return blend_color(color, sprite.opacity * saturate(0.5 - distance));
+    // Images are premultiplied in the atlas.
+    return color * (sprite.opacity * saturate(0.5 - distance));
 }
 
 // --- surfaces --- //
