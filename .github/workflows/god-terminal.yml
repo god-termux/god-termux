@@ -87,8 +87,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { arch: x86_64, abi: x86_64, api: 34 }
-          - { arch: i686, abi: x86, api: 30 }
+          - { arch: x86_64, abi: x86_64, api: 34, image: default }
+          - { arch: i686, abi: x86, api: 30, image: google_apis }
     steps:
       - uses: actions/checkout@v6
       - uses: actions/download-artifact@v4
@@ -104,6 +104,7 @@ jobs:
         with:
           api-level: ${{ matrix.api }}
           arch: ${{ matrix.abi }}
+          target: ${{ matrix.image }}
           cores: 4
           ram-size: 4096M
           disk-size: 6G

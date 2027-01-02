@@ -9,6 +9,8 @@ adb root >/dev/null; sleep 3; adb wait-for-device
 adb shell getprop ro.product.cpu.abi
 adb install "$apk" || exit 1
 adb shell pm grant $id android.permission.POST_NOTIFICATIONS 2>/dev/null
+# Иначе Android спросит о работе в фоне, и окно вопроса заберёт ввод.
+adb shell dumpsys deviceidle whitelist +$id
 adb logcat -c
 adb shell am start -W -n $id/dev.gpui.mobile.TerminalActivity
 shot() { adb exec-out screencap -p >"$out/$1.png"; }
