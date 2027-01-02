@@ -1440,7 +1440,7 @@ dependencies = [
 [[package]]
 name = "gpui-mobile"
 version = "0.1.0"
-source = "git+https://github.com/god-termux/gpui-mobile?rev=83b9164f5c95193cf672ddac8a438e0d40369550#83b9164f5c95193cf672ddac8a438e0d40369550"
+source = "git+https://github.com/god-termux/gpui-mobile?rev=b5a157edc85d397a9525e287b05144d9620b98f5#b5a157edc85d397a9525e287b05144d9620b98f5"
 dependencies = [
  "accesskit_android",
  "android-activity",

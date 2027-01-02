@@ -8,7 +8,7 @@ crate-type=["cdylib"]
 [dependencies]
 # Наши форки: gpui (ветка god) и gpui-mobile (ветка gpui-main). Номер версии у gpui должен
 # совпадать с тем, что стоит в gpui-mobile, иначе в программу попадут две разные библиотеки.
-gpui-mobile={git="https://github.com/god-termux/gpui-mobile",rev="83b9164f5c95193cf672ddac8a438e0d40369550",default-features=false}
+gpui-mobile={git="https://github.com/god-termux/gpui-mobile",rev="b5a157edc85d397a9525e287b05144d9620b98f5",default-features=false}
 gpui={git="https://github.com/god-termux/gpui",rev="790d9bc6327bd92936576e8164239f2776f33794",default-features=false}
 gpui_wgpu={package="gpui_renderer_wgpu",git="https://github.com/god-termux/gpui",rev="790d9bc6327bd92936576e8164239f2776f33794"}
 android-activity={version="0.6.1",features=["native-activity"]}

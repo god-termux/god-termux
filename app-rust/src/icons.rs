@@ -108,7 +108,7 @@ pub fn icon_settings(size_px: f32, color: Hsla) -> impl IntoElement {
         |_, _, _| (),
         move |bounds, _, window, _| {
             let mut builder = PathBuilder::fill().with_style(PathStyle::Fill(
-                FillOptions::default().with_fill_rule(FillRule::EvenOdd),
+                FillOptions { fill_rule: FillRule::EvenOdd },
             ));
             let Some(mut pen) = SvgPen::new(&mut builder, bounds) else {
                 return;

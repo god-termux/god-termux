@@ -12,9 +12,8 @@ pub use server::{Button, Command, WindowId};
 pub use view::{render, window_bar, Open, Panel};
 
 use crate::{i18n::tr, lock, paths::paths, split::PaneManager, Core, Shared};
-use gpui::RenderImage;
+use gpui::{ImageFrame, RenderImage};
 use gpui_wgpu::external::{self, ExternalFrame};
-use image::{Frame, RgbaImage};
 use server::{Event, Layer};
 use smithay::reexports::calloop::channel::Sender;
 use std::{
@@ -25,6 +24,7 @@ use std::{
         atomic::{AtomicU32, Ordering},
         Arc, Mutex, OnceLock,
     },
+    time::Duration,
 };
 
 struct Server {
@@ -48,9 +48,8 @@ pub struct Picture {
 
 impl Picture {
     fn from_bgra(w: u32, h: u32, data: Vec<u8>) -> Option<Self> {
-        // GPUI ждёт BGRA, хотя тип называется RGBA.
-        let frame = Frame::new(RgbaImage::from_raw(w, h, data)?);
-        Some(Self { image: Arc::new(RenderImage::new(vec![frame])), size: (w, h) })
+        let frame = ImageFrame::from_bgra(w, h, data, Duration::ZERO).ok()?;
+        Some(Self { image: Arc::new(RenderImage::from_frames([frame])), size: (w, h) })
     }
 
     fn from_gpu(frame: ExternalFrame) -> Option<Self> {

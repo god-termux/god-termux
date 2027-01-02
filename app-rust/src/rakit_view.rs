@@ -171,8 +171,7 @@ fn image(pix: rakit::raster::Pixmap) -> Arc<RenderImage> {
             }
         }
     }
-    let buffer = image::RgbaImage::from_raw(w, h, data).unwrap_or_default();
-    Arc::new(RenderImage::new(vec![image::Frame::new(buffer)]))
+    Arc::new(RenderImage::from_frames(ImageFrame::from_bgra(w, h, data, Duration::ZERO)))
 }
 
 fn color(c: Color) -> Hsla {
@@ -264,7 +263,7 @@ fn listen(slot: Slot, hitbox: Hitbox, at: Point<Pixels>, on: Typing, window: &mu
     let area = hitbox.clone();
     window.on_mouse_event(move |ev: &ScrollEvent, phase, window, cx| {
         if phase == DispatchPhase::Bubble && area.is_hovered(window) {
-            let d = ev.delta.pixel_delta(px(20.0));
+            let d = ev.delta.pixel_delta(px(20.0), area.size);
             let (x, y) = local(ev.position);
             with(slot, |s| {
                 s.ui.set_pointer(0, false);

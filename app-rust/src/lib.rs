@@ -2673,7 +2673,7 @@ fn android_main(app: android_activity::AndroidApp) {
             start_session(&run_core, 24, 80);
         }
         let window_core = run_core.clone();
-        cx.open_window(WindowOptions::default(), move |_, cx| {
+        let window = cx.open_window(WindowOptions::default(), move |_, cx| {
             cx.new(|cx| {
                 cx.spawn(async move |weak, cx| {
                     while rx.recv().await.is_ok() {
@@ -2778,8 +2778,8 @@ fn android_main(app: android_activity::AndroidApp) {
                 }
                 root
             })
-        })
-        .expect("terminal window");
+        });
+        cx.spawn(async move |_| window.await.expect("terminal window")).detach();
     });
     // Сеансы остаются: их держит служба, пока не нажат «Выход».
     lock(&core).save_state();

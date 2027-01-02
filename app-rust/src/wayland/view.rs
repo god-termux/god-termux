@@ -470,6 +470,10 @@ fn register_input(
         let ((dx, dy), source) = match ev.delta {
             ScrollDelta::Pixels(p) => ((p.x.as_f32() / unit(), p.y.as_f32() / unit()), AxisSource::Continuous),
             ScrollDelta::Lines(p) => ((p.x * 5.0, p.y * 5.0), AxisSource::Wheel),
+            ScrollDelta::Pages(p) => {
+                let page = hitbox.size.map(|side| side.as_f32() / unit());
+                ((p.x * page.width, p.y * page.height), AxisSource::Continuous)
+            }
         };
         act(&hand, window, |h| h.wheel(local(ev.position), (-dx, -dy), source));
     });

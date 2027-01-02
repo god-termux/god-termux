@@ -1040,6 +1040,7 @@ fn register_canvas_gestures(
             let dy_lines = match ev.delta {
                 ScrollDelta::Pixels(p) => p.y.as_f32() / ch.max(1.0),
                 ScrollDelta::Lines(p) => p.y,
+                ScrollDelta::Pages(p) => p.y * rows as f32,
             };
             if dy_lines.abs() < 1e-4 {
                 return;
