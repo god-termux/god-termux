@@ -27,7 +27,7 @@ thread_local! {
 }
 /// Платформа для окна без экрана. Её задачи запускает `run_tasks`.
 pub(crate) fn offscreen(gpu: Option<Gpu>, text: Arc<dyn gpui::PlatformTextSystem>) -> Rc<platform_wrap::TerminalPlatform> {
-    let renderer = gpu.map(|gpu| Box::new(move || Ok(Some(Box::new(Lent(gpu.clone())) as _))) as _);
+    let renderer = gpu.map(|gpu| -> gpui::HeadlessRendererFactory { Box::new(move || Ok(Some(Box::new(Lent(gpu.clone())) as _))) });
     let (platform, run) = gpui::bench_platform(renderer, text).into_parts();
     TASKS.set(Some(Box::new(run)));
     platform_wrap::TerminalPlatform::wrap(platform)

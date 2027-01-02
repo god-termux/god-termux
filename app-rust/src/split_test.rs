@@ -180,8 +180,7 @@ fn check_selection_edges(root: &gpui::Entity<Root>, w: &mut Window, cx: &mut App
                 id: TouchId(7),
                 phase,
                 position: point(px(tx), px(ty)),
-                predicted_position: None,
-                force: None,
+                ..Default::default()
             }),
             cx,
         );
@@ -418,8 +417,7 @@ fn split_touch_survives_redraw_and_cancel() {
                             id: TouchId(1),
                             phase,
                             position: point(px(x), px(y)),
-                            predicted_position: None,
-                            force: None,
+                            ..Default::default()
                         }),
                         cx,
                     );
@@ -550,8 +548,7 @@ fn split_touch_survives_redraw_and_cancel() {
                             id: TouchId(2),
                             phase,
                             position: point(px(b.x + 45.), px(b.y + 15.)),
-                            predicted_position: None,
-                            force: None,
+                            ..Default::default()
                         }),
                         cx,
                     );
@@ -651,8 +648,7 @@ fn split_touch_survives_redraw_and_cancel() {
                             id: TouchId(41),
                             phase,
                             position: point(px(x), px(y)),
-                            predicted_position: None,
-                            force: None,
+                            ..Default::default()
                         }),
                         cx,
                     );
