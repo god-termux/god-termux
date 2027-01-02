@@ -75,6 +75,7 @@ pub use raw_window_handle;
 // ── shared modules ───────────────────────────────────────────────────────────
 
 pub mod components;
+pub mod fingers;
 #[cfg_attr(not(any(target_os = "ios", target_os = "android")), allow(dead_code))]
 pub(crate) mod fling_guard;
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
@@ -83,6 +84,8 @@ pub(crate) mod frame_demand;
 pub(crate) mod frame_pacer;
 pub mod momentum;
 pub mod packages;
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) mod pinch;
 pub mod platform_view;
 pub mod target_platform;
 
@@ -295,6 +298,55 @@ pub fn show_keyboard_with_type(keyboard_type: KeyboardType) {
     {
         let _ = keyboard_type;
     }
+}
+
+/// Set what the focused text field asks of the soft keyboard: its layout,
+/// whether the entry is secure and the action of the return key.
+///
+/// On iOS this configures the text input view; call it before the field takes
+/// focus (GPUI then opens the keyboard itself), or while the keyboard is up to
+/// change it in place. On other platforms this is a no-op.
+pub fn set_keyboard_input(
+    keyboard_type: KeyboardType,
+    secure: bool,
+    action: gpui::TextInputAction,
+) {
+    #[cfg(target_os = "ios")]
+    {
+        if let Some(wrapper) = ios::ffi::IOS_WINDOW_LIST.get() {
+            unsafe {
+                let windows = &*wrapper.0.get();
+                if let Some(&window) = windows.last() {
+                    (*window).set_keyboard_input(keyboard_type, secure, action);
+                }
+            }
+        }
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        let _ = (keyboard_type, secure, action);
+    }
+}
+
+/// Show the soft keyboard with the traits last set by [`set_keyboard_input`],
+/// where [`show_keyboard`] resets them to the default.
+///
+/// On iOS this makes the text input view first responder. On other platforms
+/// this is [`show_keyboard`].
+pub fn show_keyboard_as_configured() {
+    #[cfg(target_os = "ios")]
+    {
+        if let Some(wrapper) = ios::ffi::IOS_WINDOW_LIST.get() {
+            unsafe {
+                let windows = &*wrapper.0.get();
+                if let Some(&window) = windows.last() {
+                    (*window).show_keyboard_as_configured();
+                }
+            }
+        }
+    }
+    #[cfg(not(target_os = "ios"))]
+    show_keyboard();
 }
 
 /// Hide the software keyboard.

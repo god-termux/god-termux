@@ -24,4 +24,7 @@ if [[ ${GODTTY_TESTS:-} == 1 ]]; then
     tests=$(cargo test --release --locked --lib --no-run --target "$rust" --message-format=json |
         python3 -c 'import json, sys; print(*filter(None, (json.loads(line).get("executable") for line in sys.stdin)))')
     "$bin/llvm-strip" --strip-unneeded -o "${so%/*}/app-tests" "$tests"
+    tests=$(cargo test --release --locked --lib --no-run -p gpui-mobile --target "$rust" --message-format=json |
+        python3 -c 'import json, sys; print(*filter(None, (json.loads(line).get("executable") for line in sys.stdin)))')
+    "$bin/llvm-strip" --strip-unneeded -o "${so%/*}/mobile-tests" "$tests"
 fi

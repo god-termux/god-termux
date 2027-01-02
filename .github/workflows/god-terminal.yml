@@ -76,6 +76,7 @@ jobs:
           path: |
             target/${{ matrix.target }}/release/libterminal_demo.so
             target/${{ matrix.target }}/release/app-tests
+            target/${{ matrix.target }}/release/mobile-tests
           if-no-files-found: error
 
   emulator:

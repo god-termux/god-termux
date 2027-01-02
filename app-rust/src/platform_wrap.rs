@@ -46,8 +46,12 @@ impl PinchFilter {
         input: PlatformInput,
         mut emit: impl FnMut(PlatformInput) -> DispatchEventResult,
     ) -> DispatchEventResult {
-        let PlatformInput::Touch(ev) = input else {
-            return emit(input);
+        let ev = match input {
+            PlatformInput::Touch(ev) => ev,
+            // gpui-mobile тоже собирает щипок из тех же касаний. Здесь он свой: знает о своей
+            // клавиатуре и отменяет касание первого пальца.
+            PlatformInput::Pinch(_) => return DispatchEventResult::default(),
+            input => return emit(input),
         };
         // Своя клавиатура берёт каждый палец отдельно, щипка на ней нет.
         if crate::softkeys::touch(&ev) {
@@ -670,9 +674,8 @@ impl PlatformWindow for TerminalWindow {
         let [left, right] = jni_bridge::side_insets_px().map(|v| px(v as f32 / scale));
         ins.safe_area.left = ins.safe_area.left.max(left);
         ins.safe_area.right = ins.safe_area.right.max(right);
-        if ime_dp > ins.ime.bottom {
-            ins.ime.bottom = ime_dp;
-        }
+        // Не наибольшее из двух: gpui-mobile узнаёт о скрытой клавиатуре не всегда.
+        ins.ime = Edges { bottom: ime_dp, ..Default::default() };
         ins
     }
     fn on_insets_changed(&self, callback: Box<dyn FnMut(WindowInsets)>) {
@@ -737,6 +740,12 @@ mod tests {
         out.clear();
         send(&mut filter, &mut out, touch(2, TouchPhase::Moved, 300.0, 200.0));
         assert!(out.iter().any(|e| matches!(e, PlatformInput::Pinch(p) if p.phase == TouchPhase::Moved && p.delta > 0.9)));
+
+        // Щипок от самой gpui-mobile по тем же касаниям не удваивает масштаб.
+        out.clear();
+        let extra = PinchEvent { position: point(px(0.0), px(0.0)), delta: 1.0, modifiers: Modifiers::default(), phase: TouchPhase::Moved };
+        send(&mut filter, &mut out, PlatformInput::Pinch(extra));
+        assert!(out.is_empty());
 
         // Оба пальца сдвинуты на одно расстояние: масштаб не меняется, центр меняется.
         out.clear();

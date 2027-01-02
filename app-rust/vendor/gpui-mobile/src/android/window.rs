@@ -321,6 +321,9 @@ struct WindowState {
     /// and the bottom inset accounts for the navigation bar / gesture area.
     safe_area_insets: SafeAreaInsets,
 
+    /// The region the soft keyboard covers, in physical (device) pixels.
+    ime_insets: SafeAreaInsets,
+
     /// Current appearance.
     appearance: WindowAppearance,
 
@@ -448,6 +451,7 @@ impl AndroidWindow {
             height,
             scale_factor,
             safe_area_insets: SafeAreaInsets::default(),
+            ime_insets: SafeAreaInsets::default(),
             appearance: WindowAppearance::Light,
             is_active: true,
             transparent,
@@ -485,6 +489,7 @@ impl AndroidWindow {
             height,
             scale_factor,
             safe_area_insets: SafeAreaInsets::default(),
+            ime_insets: SafeAreaInsets::default(),
             appearance: WindowAppearance::Light,
             is_active: false,
             transparent: false,
@@ -617,14 +622,15 @@ impl AndroidWindow {
         state.native_window = Some(native_window);
         state.width = width;
         state.height = height;
-        state.is_active = true;
-        self.active
-            .store(true, std::sync::atomic::Ordering::Relaxed);
         // The swapchain behind this surface is empty — make the next frame repaint
         // everything instead of only what GPUI currently considers dirty.
         self.force_render_once
             .store(true, std::sync::atomic::Ordering::Relaxed);
         drop(state);
+        // Go through `set_active` so that GPUI hears about it. Storing `active`
+        // here would make the `Resume` that follows a new surface a no-op, and
+        // GPUI drops focus events for a window it believes is inactive.
+        self.set_active(true);
         // That repaint is not something GPUI knows it wants: ask the loop for
         // the frame ourselves.
         super::frame_source::resume();
@@ -1203,10 +1209,42 @@ impl AndroidWindow {
             insets.left,
             insets.right,
         );
+        self.notify_insets_changed(logical);
+    }
+
+    /// The region the soft keyboard covers, in logical pixels.
+    pub fn ime_insets_logical(&self) -> SafeAreaInsets {
+        let state = self.state.lock();
+        state.ime_insets.to_logical(state.scale_factor)
+    }
+
+    /// Update the region the soft keyboard covers: `(left, top, right, bottom)` in
+    /// physical pixels, all zero while it is hidden.
+    /// Fires the safe-area callback when the result changes.
+    pub fn update_ime_insets(&self, (left, top, right, bottom): (i32, i32, i32, i32)) {
+        let insets = SafeAreaInsets {
+            top: top as f32,
+            bottom: bottom as f32,
+            left: left as f32,
+            right: right as f32,
+        };
+        let safe_area = {
+            let mut state = self.state.lock();
+            if insets == state.ime_insets {
+                return;
+            }
+            state.ime_insets = insets;
+            state.safe_area_insets.to_logical(state.scale_factor)
+        };
+        log::info!("ime_insets updated: bottom={bottom} (physical px)");
+        self.notify_insets_changed(safe_area);
+    }
+
+    fn notify_insets_changed(&self, safe_area: SafeAreaInsets) {
         // Fire the callback outside the lock: it calls back into GPUI.
         let cb = self.state.lock().safe_area_callback.take();
         if let Some(mut cb) = cb {
-            cb(logical);
+            cb(safe_area);
             let mut state = self.state.lock();
             if state.safe_area_callback.is_none() {
                 state.safe_area_callback = Some(cb);
@@ -1304,7 +1342,7 @@ impl AndroidWindow {
         self.state.lock().appearance_callback = Some(Box::new(cb));
     }
 
-    /// Register a callback invoked when the safe area changes.
+    /// Register a callback invoked when the safe area or the keyboard's region changes.
     pub fn on_safe_area_change<F>(&self, cb: F)
     where
         F: FnMut(SafeAreaInsets) + Send + 'static,
@@ -1413,15 +1451,17 @@ fn merge_safe_area(
     }
 }
 
-/// The safe area as GPUI's window insets.
-fn window_insets(safe_area: SafeAreaInsets) -> gpui::WindowInsets {
+/// The safe area and the keyboard's region as GPUI's window insets.
+fn window_insets(safe_area: SafeAreaInsets, ime: SafeAreaInsets) -> gpui::WindowInsets {
+    let edges = |insets: SafeAreaInsets| gpui::Edges {
+        top: gpui::px(insets.top),
+        right: gpui::px(insets.right),
+        bottom: gpui::px(insets.bottom),
+        left: gpui::px(insets.left),
+    };
     gpui::WindowInsets {
-        safe_area: gpui::Edges {
-            top: gpui::px(safe_area.top),
-            right: gpui::px(safe_area.right),
-            bottom: gpui::px(safe_area.bottom),
-            left: gpui::px(safe_area.left),
-        },
+        safe_area: edges(safe_area),
+        ime: edges(ime),
         ..Default::default()
     }
 }
@@ -1498,6 +1538,22 @@ impl HasDisplayHandle for AndroidPlatformWindow {
         // SAFETY: Android display handle has no lifetime requirements.
         Ok(unsafe { raw_window_handle::DisplayHandle::borrow_raw(raw) })
     }
+}
+
+/// Extract printable text from a `KeyDown` event without shortcut modifiers.
+fn key_down_text(event: &gpui::PlatformInput) -> Option<&str> {
+    let gpui::PlatformInput::KeyDown(key_down) = event else {
+        return None;
+    };
+    let mods = &key_down.keystroke.modifiers;
+    if mods.control || mods.alt || mods.platform || mods.function {
+        return None;
+    }
+    let key_char = key_down.keystroke.key_char.as_deref()?;
+    if key_char.is_empty() || key_char.chars().any(char::is_control) {
+        return None;
+    }
+    Some(key_char)
 }
 
 impl PlatformWindow for AndroidPlatformWindow {
@@ -1717,7 +1773,28 @@ impl PlatformWindow for AndroidPlatformWindow {
                     super::text_input::drain(&input_handler, &mut callback);
                     super::text_input::finish_composition(&input_handler);
                 }
-                callback(event)
+                let key_text = key_down_text(&event).map(str::to_owned);
+                let result = callback(event);
+                if result.propagate {
+                    if let Some(text) = key_text {
+                        if input_handler.borrow().is_some() {
+                            super::text_input::finish_composition(&input_handler);
+                            let handler = input_handler.borrow_mut().take();
+                            if let Some(mut handler) = handler {
+                                handler.replace_text_in_range(None, &text);
+                                let mut slot = input_handler.borrow_mut();
+                                if slot.is_none() {
+                                    *slot = Some(handler);
+                                }
+                            }
+                            return DispatchEventResult {
+                                propagate: false,
+                                default_prevented: true,
+                            };
+                        }
+                    }
+                }
+                result
             },
         );
         // Bridge AndroidWindow touch/key callbacks → gpui::PlatformInput.
@@ -1745,6 +1822,8 @@ impl PlatformWindow for AndroidPlatformWindow {
             };
             let mut active_touches = HashMap::new();
             let mut fling_guard = crate::fling_guard::FlingGuard::new();
+            // Pinch is derived from the same pointers; the raw touches still go out as touches.
+            let mut pinch = crate::pinch::PinchTracker::new();
             self.window.on_touch(move |touch| {
                 let phase = match touch.action {
                     0 => gpui::TouchPhase::Started,
@@ -1775,11 +1854,51 @@ impl PlatformWindow for AndroidPlatformWindow {
                     predicted_position: None,
                     force: None,
                 };
+                let pointer_phase = match phase {
+                    gpui::TouchPhase::Started => crate::pinch::PointerPhase::Down,
+                    gpui::TouchPhase::Moved => crate::pinch::PointerPhase::Move,
+                    gpui::TouchPhase::Ended => crate::pinch::PointerPhase::Up,
+                    gpui::TouchPhase::Cancelled => crate::pinch::PointerPhase::Cancel,
+                };
+                let pinch_step = pinch
+                    .update(
+                        touch.id as i32,
+                        pointer_phase,
+                        touch.x / scale,
+                        touch.y / scale,
+                    )
+                    .map(|step| {
+                        use crate::pinch::PinchPhase;
+                        gpui::PlatformInput::Pinch(gpui::PinchEvent {
+                            position: gpui::point(gpui::px(step.x), gpui::px(step.y)),
+                            delta: step.delta,
+                            modifiers: Default::default(),
+                            phase: match step.phase {
+                                PinchPhase::Started => gpui::TouchPhase::Started,
+                                PinchPhase::Moved => gpui::TouchPhase::Moved,
+                                PinchPhase::Ended => gpui::TouchPhase::Ended,
+                                PinchPhase::Cancelled => gpui::TouchPhase::Cancelled,
+                            },
+                        })
+                    });
+                let ending = matches!(phase, gpui::TouchPhase::Ended | gpui::TouchPhase::Cancelled);
+                crate::fingers::note(touch.id as i32, ending, touch.x / scale, touch.y / scale);
                 let mut cb = cb.lock();
+                // A pinch that ends goes out before the touch that ends it, so a view that
+                // ignores the first finger's drag while pinching ends the pinch first.
+                let mut pinch_step = pinch_step;
+                if ending {
+                    if let Some(input) = pinch_step.take() {
+                        cb(input);
+                    }
+                }
                 fling_guard.relay(event, &mut next_touch_id, |event| {
                     cb(gpui::PlatformInput::Touch(event));
                 });
-                if matches!(phase, gpui::TouchPhase::Ended | gpui::TouchPhase::Cancelled) {
+                if let Some(input) = pinch_step {
+                    cb(input);
+                }
+                if ending {
                     active_touches.remove(&touch.id);
                 }
             });
@@ -1939,7 +2058,10 @@ impl PlatformWindow for AndroidPlatformWindow {
     }
 
     fn insets(&self) -> gpui::WindowInsets {
-        window_insets(self.window.safe_area_insets_logical())
+        window_insets(
+            self.window.safe_area_insets_logical(),
+            self.window.ime_insets_logical(),
+        )
     }
 
     fn on_insets_changed(&self, callback: Box<dyn FnMut(gpui::WindowInsets)>) {
@@ -1947,9 +2069,14 @@ impl PlatformWindow for AndroidPlatformWindow {
         let send_callback: Box<dyn FnMut(gpui::WindowInsets) + Send> =
             unsafe { std::mem::transmute(callback) };
         let send_callback = Mutex::new(send_callback);
+        // Weak: the window owns this callback.
+        let window = Arc::downgrade(&self.window);
         self.window.on_safe_area_change(move |safe_area| {
+            let Some(window) = window.upgrade() else {
+                return;
+            };
             let mut cb = send_callback.lock();
-            cb(window_insets(safe_area));
+            cb(window_insets(safe_area, window.ime_insets_logical()));
         });
     }
 
@@ -2318,6 +2445,26 @@ mod tests {
     }
 
     #[test]
+    fn keyboard_is_an_ime_inset_and_fires_once_per_change() {
+        let w = AndroidWindow::headless(1080, 2400, 2.0);
+        let fired = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let fired_clone = fired.clone();
+        w.on_safe_area_change(move |_| {
+            fired_clone.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        });
+
+        w.update_ime_insets((0, 0, 0, 800));
+        w.update_ime_insets((0, 0, 0, 800));
+        let insets = window_insets(w.safe_area_insets_logical(), w.ime_insets_logical());
+        assert_eq!(insets.ime.bottom, gpui::px(400.0));
+        assert_eq!(insets.safe_area.bottom, gpui::px(0.0));
+
+        w.update_ime_insets((0, 0, 0, 0));
+        assert_eq!(w.ime_insets_logical(), SafeAreaInsets::default());
+        assert_eq!(fired.load(std::sync::atomic::Ordering::Relaxed), 2);
+    }
+
+    #[test]
     fn window_appearance_callback_fires() {
         let w = AndroidWindow::headless(1080, 1920, 2.0);
 
@@ -2546,5 +2693,63 @@ mod tests {
         assert_eq!(ids[0], ids[2]);
         assert_ne!(ids[0], ids[3]);
         assert_ne!(ids[1], ids[3]);
+    }
+
+    #[test]
+    fn key_down_text_accepts_printable_and_rejects_controls_or_shortcuts() {
+        let key_down = |key: &str, key_char: Option<&str>, modifiers| {
+            gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                keystroke: gpui::Keystroke {
+                    modifiers,
+                    key: key.into(),
+                    key_char: key_char.map(Into::into),
+                },
+                is_held: false,
+                prefer_character_input: true,
+            })
+        };
+
+        assert_eq!(
+            key_down_text(&key_down("1", Some("1"), gpui::Modifiers::none())),
+            Some("1")
+        );
+        assert_eq!(
+            key_down_text(&key_down("a", Some("a"), gpui::Modifiers::none())),
+            Some("a")
+        );
+        assert_eq!(
+            key_down_text(&key_down("1", Some("!"), gpui::Modifiers::shift())),
+            Some("!")
+        );
+        assert_eq!(
+            key_down_text(&key_down("å", Some("å"), gpui::Modifiers::none())),
+            Some("å")
+        );
+        assert_eq!(
+            key_down_text(&key_down("c", Some("c"), gpui::Modifiers::control())),
+            None
+        );
+        assert_eq!(
+            key_down_text(&key_down("a", Some("a"), gpui::Modifiers::alt())),
+            None
+        );
+        assert_eq!(
+            key_down_text(&key_down("enter", Some("\n"), gpui::Modifiers::none())),
+            None
+        );
+        assert_eq!(
+            key_down_text(&key_down("backspace", None, gpui::Modifiers::none())),
+            None
+        );
+        assert_eq!(
+            key_down_text(&gpui::PlatformInput::KeyUp(gpui::KeyUpEvent {
+                keystroke: gpui::Keystroke {
+                    modifiers: gpui::Modifiers::none(),
+                    key: "1".into(),
+                    key_char: Some("1".into()),
+                },
+            })),
+            None
+        );
     }
 }
