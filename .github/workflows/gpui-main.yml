@@ -1,0 +1,22 @@
+# Проверка приложения на новом ядре gpui. Собирается только ветка gpui-main.
+name: gpui main check
+on: { push: { branches: [gpui-main] }, workflow_dispatch: {} }
+permissions: { contents: read }
+env: { CARGO_TERM_COLOR: never }
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@1.100.0
+        with: { targets: aarch64-linux-android }
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: app-rust }
+      - working-directory: app-rust
+        run: |
+          export PATH="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH" ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=aarch64-linux-android31-clang CC_aarch64_linux_android=aarch64-linux-android31-clang AR_aarch64_linux_android=llvm-ar
+          cargo check --lib --target aarch64-linux-android
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: lock, path: app-rust/Cargo.lock }
