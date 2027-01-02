@@ -696,6 +696,8 @@ struct Root {
     /// Своя клавиатура была открыта, когда ушли из терминала: по возвращении она откроется снова.
     keyboard_back: bool,
     keyboard_shown: bool,
+    /// Занимала ли клавиатура Android место на экране в прошлом кадре.
+    android_keys: bool,
     blink_on: bool,
     radial: Option<RadialState>,
     macro_view: macro_ui::View,
@@ -766,6 +768,7 @@ impl Root {
             was_own: None,
             keyboard_back: false,
             keyboard_shown: false,
+            android_keys: false,
             blink_on: true,
             radial: None,
             macro_view: Default::default(),
@@ -864,6 +867,14 @@ impl Root {
             gpui_mobile::show_keyboard();
         } else {
             gpui_mobile::hide_keyboard();
+        }
+    }
+
+    /// Клавиатуру Android закрывают и без нас: жестом «Назад» или её же кнопкой. Иначе следующее нажатие
+    /// «прятало» бы уже спрятанную.
+    fn android_keyboard(&mut self, open: bool) {
+        if std::mem::replace(&mut self.android_keys, open) != open && !softkeys::shown() {
+            self.keyboard_shown = open;
         }
     }
 
@@ -2133,6 +2144,7 @@ impl Render for Root {
         }
         let vp = window.viewport_size();
         self.viewport = (vp.width.into(), vp.height.into());
+        self.android_keyboard(jni_bridge::insets_px().2 > 0);
         self.sync_keyboard(cx);
         self.scale = window.scale_factor();
         let w3 = weak.clone();

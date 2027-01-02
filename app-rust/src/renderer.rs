@@ -1441,6 +1441,10 @@ fn register_canvas_gestures(
                     session.report_mouse(MouseReportKind::Up(button), report_mods(&ev.modifiers), row, col);
                 });
             }
+            // Программа с мышью забирает касание себе, но без клавиатуры в ней ничего не набрать.
+            if button == 0 && window.last_input_was_touch() && hitbox.is_hovered(window) {
+                on_action(CanvasAction::ShowIme, window, cx);
+            }
             return cx.stop_propagation();
         }
         if select == MouseSelect::Selecting {

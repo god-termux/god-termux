@@ -256,7 +256,8 @@ pub fn keyboard(env: &mut Env, act: &Activity, request: Keyboard) -> Result<()> 
             if !editing {
                 manager.restart_input(env, field.as_view())?;
             }
-            manager.show_soft_input(env, field.as_view(), 1)?;
+            // Ноль — просьба самого пользователя. Неявную (1) Android вправе пропустить, например с подключённой клавиатурой.
+            manager.show_soft_input(env, field.as_view(), 0)?;
         }
         Keyboard::Hide => {
             if let Some(field) = terminal.as_ref().or(draft.as_ref()) {

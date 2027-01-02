@@ -1626,6 +1626,38 @@ fn widget_cards_open_and_close() {
     });
 }
 
+/// Закрытая клавиатура открывается касанием и в программе, которая сама следит за мышью.
+#[test]
+fn a_tap_brings_the_keyboard_back() {
+    screen(|s| {
+        let tap = |s: &mut Screen| {
+            s.touch(Started, 180., 300.);
+            s.touch(Ended, 180., 300.);
+            s.draw();
+        };
+        for (own, mouse) in [(false, false), (true, false), (false, true), (true, true)] {
+            lock(&s.core).sessions.active_mut().unwrap().feed(if mouse { b"\x1b[?1000h\x1b[?1006h" } else { b"\x1b[?1000l" });
+            s.root(|r, _| { r.own_keyboard = own; r.set_keyboard(true) });
+            s.draw();
+            s.root(|r, _| r.set_keyboard(false));
+            s.draw();
+            tap(s);
+            assert!(s.root(|r, _| r.keyboard_shown) && softkeys::shown() == own, "своя: {own}, мышь: {mouse}");
+        }
+        // Клавиатуру Android закрыли жестом: кнопка должна открыть её с первого раза.
+        s.root(|r, cx| {
+            softkeys::show(false);
+            r.own_keyboard = false;
+            r.set_keyboard(true);
+            r.android_keyboard(true);
+            r.android_keyboard(false);
+            assert!(!r.keyboard_shown);
+            r.handle(UiCommand::ToggleKeyboard, cx);
+            assert!(r.keyboard_shown);
+        });
+    });
+}
+
 /// Каталог, установленный мод, который просит обновления, и страница, которую нарисовал он сам.
 #[test]
 fn mods_come_from_the_catalogue_and_draw_their_pages() {
