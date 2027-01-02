@@ -36,18 +36,26 @@ fn stand() -> Stand {
     Stand { core, server, port, typed }
 }
 
+fn connect(port: u16) -> BufReader<TcpStream> {
+    let s = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    BufReader::new(s)
+}
+
+/// Первая строка ответа и его тело.
+fn ask(port: u16, start: &str, headers: &str, body: &str) -> (String, String) {
+    let mut s = connect(port);
+    write!(s.get_mut(), "{start} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{headers}Content-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+    answer(&mut s)
+}
+
 impl Stand {
     fn connect(&self) -> BufReader<TcpStream> {
-        let s = TcpStream::connect((Ipv4Addr::LOCALHOST, self.port)).unwrap();
-        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-        BufReader::new(s)
+        connect(self.port)
     }
 
-    /// Первая строка ответа и его тело.
     fn ask(&self, start: &str, headers: &str, body: &str) -> (String, String) {
-        let mut s = self.connect();
-        write!(s.get_mut(), "{start} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n{headers}Content-Length: {}\r\n\r\n{body}", self.port, body.len()).unwrap();
-        answer(&mut s)
+        ask(self.port, start, headers, body)
     }
 
     fn act(&self, view: u64, ops: Value) -> Value {
@@ -162,8 +170,8 @@ fn without_the_key_only_the_page_itself_opens() {
             ("POST /api/do", "Authorization: Bearer abcd-efgh-2346\r\n"),
             ("GET /nothing", ""),
         ] {
-            let s = &s;
-            all.spawn(move || assert!(s.ask(start, headers, "").0.contains("401"), "{start}"));
+            let port = s.port;
+            all.spawn(move || assert!(ask(port, start, headers, "").0.contains("401"), "{start}"));
         }
     });
     // Чужой сайт: своё имя в Host или свой адрес в Origin. Даже верный ключ не помогает.
