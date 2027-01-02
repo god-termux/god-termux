@@ -2,7 +2,7 @@
 use super::*;
 use crate::{session::SessionManager, split::{PaneManager, SplitRect}, split_test::test_core};
 use std::{
-    io::{BufRead, Write},
+    io::{BufRead, Read, Write},
     sync::mpsc::{channel, Receiver},
 };
 
