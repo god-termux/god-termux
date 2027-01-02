@@ -8,9 +8,9 @@ crate-type=["cdylib"]
 [dependencies]
 # Наши форки: gpui (ветка god) и gpui-mobile (ветка gpui-main). Номер версии у gpui должен
 # совпадать с тем, что стоит в gpui-mobile, иначе в программу попадут две разные библиотеки.
-gpui-mobile={git="https://github.com/god-termux/gpui-mobile",rev="b5a157edc85d397a9525e287b05144d9620b98f5",default-features=false}
-gpui={git="https://github.com/god-termux/gpui",rev="790d9bc6327bd92936576e8164239f2776f33794",default-features=false}
-gpui_wgpu={package="gpui_renderer_wgpu",git="https://github.com/god-termux/gpui",rev="790d9bc6327bd92936576e8164239f2776f33794"}
+gpui-mobile={git="https://github.com/god-termux/gpui-mobile",rev="04c47f9b81e37303b31ad8378c0d2cb4aa5a0da8",default-features=false}
+gpui={git="https://github.com/god-termux/gpui",rev="a6736b1d1b4bf13288e01fb7cff3e90ba5b55b02",default-features=false}
+gpui_wgpu={package="gpui_renderer_wgpu",git="https://github.com/god-termux/gpui",rev="a6736b1d1b4bf13288e01fb7cff3e90ba5b55b02"}
 android-activity={version="0.6.1",features=["native-activity"]}
 android_logger="0.15"
 log="0.4"
@@ -31,8 +31,8 @@ smithay={git="https://github.com/smithay/smithay",rev="8a270232f1bfc416c781273c9
 # Рисование в память для тестов и примеров. В приложении этот режим держал бы около 6 МБ
 # замеров самой GPUI, поэтому `--lib` и `--example` собираются отдельными командами.
 [dev-dependencies]
-gpui={git="https://github.com/god-termux/gpui",rev="790d9bc6327bd92936576e8164239f2776f33794",default-features=false,features=["bench-support"]}
-gpui_wgpu={package="gpui_renderer_wgpu",git="https://github.com/god-termux/gpui",rev="790d9bc6327bd92936576e8164239f2776f33794",features=["bench-support"]}
+gpui={git="https://github.com/god-termux/gpui",rev="a6736b1d1b4bf13288e01fb7cff3e90ba5b55b02",default-features=false,features=["bench-support"]}
+gpui_wgpu={package="gpui_renderer_wgpu",git="https://github.com/god-termux/gpui",rev="a6736b1d1b4bf13288e01fb7cff3e90ba5b55b02",features=["bench-support"]}
 tiny-skia="0.11.4"
 
 # Библиотека для APK: на 4 МБ меньше, но собирается дольше и требует много памяти, поэтому отдельно от release.
