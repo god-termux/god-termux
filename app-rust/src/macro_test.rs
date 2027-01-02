@@ -1630,18 +1630,15 @@ fn widget_cards_open_and_close() {
 #[test]
 fn a_tap_brings_the_keyboard_back() {
     screen(|s| {
-        let tap = |s: &mut Screen| {
-            s.touch(Started, 180., 300.);
-            s.touch(Ended, 180., 300.);
-            s.draw();
-        };
-        for (own, mouse) in [(false, false), (true, false), (false, true), (true, true)] {
+        // Каждый раз новая точка: два касания подряд в одну были бы двойным, оно выделяет слово.
+        for (y, own, mouse) in [(200., false, false), (300., true, false), (400., false, true), (500., true, true)] {
             lock(&s.core).sessions.active_mut().unwrap().feed(if mouse { b"\x1b[?1000h\x1b[?1006h" } else { b"\x1b[?1000l" });
             s.root(|r, _| { r.own_keyboard = own; r.set_keyboard(true) });
             s.draw();
             s.root(|r, _| r.set_keyboard(false));
             s.draw();
-            tap(s);
+            s.touch(Started, 180., y);
+            s.touch(Ended, 180., y);
             assert!(s.root(|r, _| r.keyboard_shown) && softkeys::shown() == own, "своя: {own}, мышь: {mouse}");
         }
         // Клавиатуру Android закрыли жестом: кнопка должна открыть её с первого раза.
